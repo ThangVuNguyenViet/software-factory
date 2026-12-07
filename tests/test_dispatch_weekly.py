@@ -67,5 +67,32 @@ class ProblemText(unittest.TestCase):
         self.assertIn('- a/b#7: $6.00\n- a/b#8: $3.00', weekly.problem_text(spend, '2026-12-06'))
 
 
+
+class Speed(unittest.TestCase):
+    """Owner, 7 Dec 2026: `metrics --since 24h` took over 400 s (586 gh calls one after another)."""
+
+    def test_a_timeline_is_read_once_per_updatedAt_and_a_502_is_retried(self):
+        import json as j, tempfile
+        from unittest import mock
+        calls = []
+        listed = [0]
+
+        def gh(*argv):
+            calls.append(argv[0:2])
+            if argv[:2] == ('issue', 'list'):
+                listed[0] += 1
+                if listed[0] == 1:
+                    raise RuntimeError('HTTP 502: 502 Bad Gateway')
+                return j.dumps([{'number': 5, 'labels': [{'name': 'step:build'}], 'updatedAt': '2026-12-07T01:00:00Z'}])
+            return '{"at": "2026-12-07T00:00:00Z", "event": "labeled", "label": "step:build"}'
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(weekly.time, 'sleep'):
+            cache = weekly.Cache(d)
+            first = weekly.issues('acme/app', 0, gh, cache)
+            cache.save()
+            again = weekly.issues('acme/app', 0, gh, weekly.Cache(d))
+        self.assertEqual(first, again)
+        self.assertEqual(first[0]['labelEvents'][0]['label'], 'step:build')
+        self.assertEqual(sum(1 for c in calls if c == ('api', '--paginate')), 1)      # the second read came from the cache
+
 if __name__ == '__main__':
     unittest.main()

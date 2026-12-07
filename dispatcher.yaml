@@ -3,7 +3,7 @@
 repos:
   - ThangVuNguyenViet/software-factory
   - ThangVuNguyenViet/baron
-  - ThangVuNguyenViet/braise
+  # ThangVuNguyenViet/braise (Flutter kiosk): paused and being sunset (owner, 7 Dec 2026); no work starts there. Its wt_cap entries stay so old worktrees are still cleaned.
   - Braise-Lab/carehub
   - Braise-Lab/kfc
   - Braise-Lab/recsys

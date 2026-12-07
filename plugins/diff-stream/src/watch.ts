@@ -5,8 +5,8 @@
 // commit is the diff. Runs in the plugin worker on the Mac and, through watch-cli.ts, on brother-vm.
 // Safety: secret files and dependency/build folders are never listed, hashed or stored.
 import { execFile } from 'node:child_process'
-import { existsSync, lstatSync, realpathSync, watch, type FSWatcher } from 'node:fs'
-import { lstat, mkdir, readdir } from 'node:fs/promises'
+import { existsSync, lstatSync, readdirSync, realpathSync, watch, type FSWatcher } from 'node:fs'
+import { lstat, mkdir, readdir, rm } from 'node:fs/promises'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { kindOf, splitGitDiff, type Kind } from './lib.ts'
 import { isSecretPath } from './secrets.ts'
@@ -18,6 +18,8 @@ export type WatchRoot = {
   skip?: RegExp[]
   /** Changes here sit under the panel's "scratch" filter. */
   scratch?: boolean
+  /** A repo's main checkout: a folder below it that holds its own `.git` (a worktree, a nested repo) is never walked, watched or shown. */
+  mainCheckout?: boolean
 }
 
 export type WatchChange = {
@@ -45,6 +47,8 @@ export type WatchOptions = {
   rescanMs?: number
   /** Old snapshot objects are pruned this often (default hourly). 0 turns it off. */
   gcMs?: number
+  /** Removes snapshots in `stateDir` of folders no longer watched (brother-vm after its roots narrowed). */
+  dropOtherSnapshots?: boolean
 }
 
 export const SKIP_DIRS = new Set([
@@ -74,6 +78,38 @@ export function defaultRoots(home: string): WatchRoot[] {
     { path: join(home, 'AGENTS.md') },
     { path: join(home, 'tmp'), scratch: true }
   ]
+}
+
+/**
+ * The roots on brother-vm (ADR 0035 item 6): each repo's main checkout in `~/Workspace` (its `.git` is a folder),
+ * never its worktrees.
+ */
+export function mainCheckoutRoots(home: string): WatchRoot[] {
+  const ws = join(home, 'Workspace')
+  let names: string[] = []
+  try {
+    names = readdirSync(ws).sort()
+  } catch {
+    return []
+  }
+  return names
+    .filter((n) => {
+      try {
+        return lstatSync(join(ws, n)).isDirectory() && lstatSync(join(ws, n, '.git')).isDirectory()
+      } catch {
+        return false
+      }
+    })
+    .map((n) => ({ path: join(ws, n), skip: [/^\.?worktrees(\/|$)/], mainCheckout: true }))
+}
+
+/** True when `rel` (a path in a main checkout) lies in a folder below it that has its own `.git`: a worktree or a nested repo. */
+function inNestedRepo(workTree: string, rel: string): boolean {
+  const parts = rel.split('/')
+  for (let i = 1; i <= parts.length; i++) {
+    if (existsSync(join(workTree, ...parts.slice(0, i), '.git'))) return true
+  }
+  return false
 }
 
 /** True when a path (relative to its root) never shows: dependency and build folders, secrets, noise, binaries. */
@@ -173,8 +209,12 @@ export function startWatcher(o: WatchOptions): { ready: Promise<void>; gc: () =>
   const eligibleRel = (u: Unit, rel: string): boolean => {
     if (!rel || rel.startsWith('..')) return false
     if (u.only) return rel === u.only && !isSecretPath(absOf(u, rel))
-    return !skipRel(rel, absOf(u, rel), u.root)
+    if (skipRel(rel, absOf(u, rel), u.root)) return false
+    return !(u.root.mainCheckout && inNestedRepo(u.workTree, rel))
   }
+  /** A folder never walked or watched: a dependency or build folder, a skipped path, or a worktree inside a main checkout. */
+  const skipDir = (u: Unit, rel: string): boolean =>
+    SKIP_DIRS.has(basename(rel)) || skipRel(rel + '/x', join(u.workTree, rel, 'x'), u.root) || Boolean(u.root.mainCheckout && existsSync(join(u.workTree, rel, '.git')))
 
   async function isEligibleFile(u: Unit, rel: string): Promise<boolean> {
     if (!eligibleRel(u, rel)) return false
@@ -236,7 +276,7 @@ export function startWatcher(o: WatchOptions): { ready: Promise<void>; gc: () =>
       const rel = relDir === '.' ? e.name : join(relDir, e.name)
       if (SKIP_DIRS.has(e.name) || e.isSymbolicLink()) continue
       if (e.isDirectory()) {
-        if (!skipRel(rel + '/x', join(u.workTree, rel, 'x'), u.root)) out.push(...(await listFiles(u, rel, plain)))
+        if (!skipDir(u, rel)) out.push(...(await listFiles(u, rel, plain)))
       } else if (e.isFile() && eligibleRel(u, rel)) out.push(rel)
     }
     return out
@@ -293,7 +333,7 @@ export function startWatcher(o: WatchOptions): { ready: Promise<void>; gc: () =>
         } catch {}
         if (st?.isFile()) touch.add(p)
         else if (st?.isDirectory()) {
-          if (SKIP_DIRS.has(basename(p))) continue
+          if (skipDir(u, p)) continue
           for (const f of await listFiles(u, p)) touch.add(f)
           for (const f of await indexed(u, [p])) known.add(f)
         } else {
@@ -382,6 +422,7 @@ export function startWatcher(o: WatchOptions): { ready: Promise<void>; gc: () =>
     if (stopped || !rel) return
     if (u.only ? rel !== u.only : !eligibleRel(u, rel) && !existsSync(absOf(u, rel))) return
     if (!u.only && rel.split('/').some((s) => SKIP_DIRS.has(s))) return
+    if (u.root.mainCheckout && inNestedRepo(u.workTree, rel)) return
     if (!dirty.has(u)) dirty.set(u, new Set())
     dirty.get(u)!.add(rel)
     scheduled()
@@ -398,7 +439,7 @@ export function startWatcher(o: WatchOptions): { ready: Promise<void>; gc: () =>
         mark(u, rel)
         void lstat(join(u.workTree, rel)).then(
           (st) => {
-            if (st.isDirectory() && !SKIP_DIRS.has(String(name))) void watchDirs(u, rel)
+            if (st.isDirectory() && !skipDir(u, rel)) void watchDirs(u, rel)
           },
           () => {}
         )
@@ -415,9 +456,9 @@ export function startWatcher(o: WatchOptions): { ready: Promise<void>; gc: () =>
       entries = await readdir(join(u.workTree, relDir), { withFileTypes: true })
     } catch {}
     for (const e of entries) {
-      if (!e.isDirectory() || SKIP_DIRS.has(e.name)) continue
+      if (!e.isDirectory()) continue
       const rel = relDir === '.' ? e.name : join(relDir, e.name)
-      if (skipRel(rel + '/x', join(u.workTree, rel, 'x'), u.root)) continue
+      if (skipDir(u, rel)) continue
       await watchDirs(u, rel)
     }
   }
@@ -443,6 +484,15 @@ export function startWatcher(o: WatchOptions): { ready: Promise<void>; gc: () =>
         }
       } catch (err) {
         log(`watch ${u.root.path}: ${(err as Error).message}`)
+      }
+    }
+    if (o.dropOtherSnapshots) {
+      const mine = new Set(units.map((u) => basename(u.gitDir)))
+      const all = await readdir(o.stateDir).catch(() => [] as string[])
+      for (const n of all) {
+        if (!n.endsWith('.git') || mine.has(n)) continue
+        await rm(join(o.stateDir, n), { recursive: true, force: true })
+        log(`dropped the snapshot ${n}: its folder is no longer watched`)
       }
     }
     // the catch-up: what changed since the last snapshot, or the baseline when there is none

@@ -228,6 +228,43 @@ def god_items(sf: Path) -> List[Item]:
     return [("GOD's home", f'differs from god/ in the repo: {", ".join(stale)}', fix)]
 
 
+OPENER_LABEL = 'com.god.orca-opener'
+
+
+def opener_plist(sf: Path) -> str:
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>{OPENER_LABEL}</string>
+  <key>ProgramArguments</key><array><string>/usr/bin/python3</string><string>{sf / 'libexec' / 'orca-opener'}</string></array>
+  <key>EnvironmentVariables</key><dict><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:{Path.home()}/.local/bin</string></dict>
+  <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
+  <key>StandardErrorPath</key><string>{Path.home() / '.orca' / 'bots' / 'god' / 'orca-opener.log'}</string>
+</dict></plist>
+"""
+
+
+def opener_items(sf: Path) -> List[Item]:
+    """On the Mac only (owner, 7 Dec 2026, sf#831): libexec/orca-opener runs under launchd, so a page served on any machine can open its
+    session in the Mac's Orca (only the Mac's app can move the owner's view)."""
+    if sys.platform != 'darwin' or not (sf / 'libexec' / 'orca-opener').exists():
+        return []
+    plist = Path.home() / 'Library' / 'LaunchAgents' / f'{OPENER_LABEL}.plist'
+    want = opener_plist(sf)
+    loaded = subprocess.run(['launchctl', 'print', f'gui/{os.getuid()}/{OPENER_LABEL}'], capture_output=True, text=True, check=False).returncode == 0
+    if plist.is_file() and plist.read_text() == want and loaded:
+        return []
+
+    def fix():
+        plist.parent.mkdir(parents=True, exist_ok=True)
+        plist.write_text(want)
+        subprocess.run(['launchctl', 'bootout', f'gui/{os.getuid()}/{OPENER_LABEL}'], capture_output=True, check=False)
+        done = subprocess.run(['launchctl', 'bootstrap', f'gui/{os.getuid()}', str(plist)], capture_output=True, text=True, check=False)
+        if done.returncode:
+            raise RuntimeError((done.stderr or done.stdout).strip()[-300:])
+    return [('Open in Orca opener', 'not running under launchd' if not loaded else 'its launchd job differs', fix)]
+
+
 def _worker_tool_files(sf: Path) -> List[Tuple[Path, str]]:
     """god/worker's files and where each goes in GOD's home: templates/ to templates/, everything else to bin/."""
     src = sf / 'god' / 'worker'
@@ -496,7 +533,7 @@ def has_setup(repo: Path) -> bool:
 def drift(slugs: List[str]) -> List[Item]:
     sf = sf_dir()
     items = [*pi_items(sf), *claude_items(sf), *rules_items(), *subagent_items(), *subagent_package_items(), *automation_items(), *god_items(sf),
-             *sf_current_items(sf), *worker_tool_items(sf), *node_items(sf), *grill_css_items(sf)]
+             *opener_items(sf), *sf_current_items(sf), *worker_tool_items(sf), *node_items(sf), *grill_css_items(sf)]
     setups, error = orca_setups() if slugs else ([], '')
     for slug in slugs:
         items += repo_items(slug, setups, error)
