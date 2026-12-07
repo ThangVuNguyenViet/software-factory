@@ -136,9 +136,6 @@ def file(repo: str, failure: Failure, log: str, task_id: Optional[str], running:
     24 hours is known, whatever GitHub's search shows (it lags a new issue by seconds) or whether that issue was folded and closed
     (sf#731)."""
     record = _filed(state)
-    was = record.get(failure.signature) or {}
-    if was.get('issue') and time.time() - float(was.get('at') or 0) < FILE_EVERY:
-        return int(was['issue']), 'known'
     found = existing(repo, failure)
     if found:
         return found, 'known'
@@ -146,6 +143,9 @@ def file(repo: str, failure: Failure, log: str, task_id: Optional[str], running:
         fixed = closed_unloaded(repo, failure, running, code_root)
         if fixed:
             return fixed, 'not-loaded'
+    was = record.get(failure.signature) or {}
+    if was.get('issue') and time.time() - float(was.get('at') or 0) < FILE_EVERY and not _fixed_by_pr(repo, int(was['issue'])):
+        return int(was['issue']), 'known'       # filed today: still open (the search lags) or folded; a merged fix that failed files again
     ledger.ensure_label(repo, FIX)
     labels = [FIX]
     if failure.factory:
@@ -173,6 +173,16 @@ def file(repo: str, failure: Failure, log: str, task_id: Optional[str], running:
 
 
 FILE_EVERY = 24 * 3600      # one fix issue per failure signature a day at most (sf#731)
+
+
+def _fixed_by_pr(repo: str, number: int) -> bool:
+    """The issue was closed by a merged PR (its fix ran, since closed_unloaded let it through, and the failure came back). Open, folded
+    (closed by hand) or a gh error: False."""
+    try:
+        got = json.loads(ledger.gh('issue', 'view', str(number), '-R', repo, '--json', 'state,closedByPullRequestsReferences') or '{}')
+    except (ledger.GhError, ValueError):
+        return False
+    return str(got.get('state', '')).upper() == 'CLOSED' and bool(got.get('closedByPullRequestsReferences'))
 
 
 def _filed(state: Optional[Path]) -> dict:
