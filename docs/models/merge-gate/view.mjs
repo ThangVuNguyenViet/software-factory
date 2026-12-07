@@ -12,6 +12,7 @@ export const group = (v) => (v.phase === "merged" ? "done" : v.phase === "waitin
 export const colors = { done: "teal", owner: "blue", agents: "tan" };
 export const step = (action, from, to) => ({
   MainMoves: "another PR merges",
+  GitHubUpdates: "GitHub merges main into the branch",
   TickSeesConflict: to.phase === "updating" ? "a tick sees the conflict, back to build" : "a tick runs, sees nothing",
   OwnerMerge: "the owner clicks Merge",
   TryMerge: to.phase === "merged" ? "the merge runs" : "the merge fails, back to build",
@@ -21,6 +22,7 @@ export const step = (action, from, to) => ({
 })[action];
 export const short = {
   "another PR merges": "main moves",
+  "GitHub merges main into the branch": "branch update",
   "a tick sees the conflict, back to build": "tick: conflict",
   "a tick runs, sees nothing": "tick",
   "the owner clicks Merge": "Merge",
