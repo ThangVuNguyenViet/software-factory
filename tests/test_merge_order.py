@@ -88,6 +88,23 @@ class MergeTurn(unittest.TestCase):
                 self.assertIsNone(merge.turn(new, [new, old]))
 
 
+class MergeTurnCritic(unittest.TestCase):
+    """Critic of PR #785 (Must-Fix): an older approved PR that cannot merge first never holds a newer one up."""
+
+    def test_an_older_pr_waiting_on_a_third_ticket_holds_nothing_up(self):
+        base, new = task(5, 10, step='build'), task(7, 13)
+        for name, old in {'stacked on an open base': task(8, 12, stack_on=f'{REPO}#5', stack_base_pr='10'),
+                          'blocked by an open ticket': task(8, 12, body='## Blocked by\n\n- #5\n')}.items():
+            with self.subTest(name):
+                self.assertIsNone(merge.turn(new, [base, new, old]))
+
+    def test_a_docs_only_pr_keeps_only_the_one_per_tick_limit(self):
+        docs = task(7, 13, approved=False)
+        docs.docs_only = True
+        self.assertIsNone(merge.turn(docs, [docs, task(8, 12)]))
+        self.assertIn('merged', merge.turn(docs, [docs], merged={REPO}) or '')
+
+
 class OneMergeAtATime(Dispatch):
     """Two approved PRs of one repo at the merge gate, through bin/dispatch: one merge per tick, the older PR first."""
 

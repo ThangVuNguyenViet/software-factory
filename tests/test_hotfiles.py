@@ -74,6 +74,12 @@ class Judge(unittest.TestCase):
         self.assertEqual(row['stack'], [])
         self.assertEqual(len(row['refused']), 3)
 
+    def test_no_answer_from_the_model_is_no_judgement_and_is_asked_again(self):
+        # critic of PR #785: a timeout or a missing model counted for ever as "do not stack"
+        self.assertIsNone(hotfiles.judge(self.state, self.group, self.tasks, self.ask(None)))
+        row = hotfiles.judge(self.state, self.group, self.tasks, self.ask({'stack': [{'task': 8, 'on': 7}], 'why': 'same block'}))
+        self.assertEqual(row['stack'], [{'task': f'{REPO}#8', 'on': f'{REPO}#7'}])
+
     def test_a_group_is_judged_once(self):
         hotfiles.judge(self.state, self.group, self.tasks, self.ask({'stack': [], 'why': 'independent parts'}))
         self.assertIsNone(hotfiles.judge(self.state, self.group, self.tasks, self.ask({'stack': [], 'why': 'again'})))
