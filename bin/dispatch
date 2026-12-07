@@ -1335,7 +1335,7 @@ def gate_line(task, gate: str, url, reachable: bool):
 def still_listed(before: list, err) -> list:
     """#764: a task's tick that failed before its gate (its machine's Orca does not answer, a tunnel failed, a bug) lists what it listed the
     tick before: its pages still wait on the owner. Marked unreachable when the failure says the machine does not answer."""
-    down = isinstance(err, focus.FocusError) or isinstance(err, workers.MachineDown)
+    down = isinstance(err, focus.FocusError) or (isinstance(err, workers.OrcaError) and bool(workers.OUTAGE.search(str(err))))
     return [{**line, 'reachable': False} if down else dict(line) for line in before or []]
 
 
