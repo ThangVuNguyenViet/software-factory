@@ -69,3 +69,17 @@ test('the sync opens an item for a new waiting page and records what it did', as
   assert.deepEqual(orcas.map((a) => a.slice(0, 3)), [['bot', 'item', 'add'], ['bot', 'item', 'set']])
   assert.deepEqual(runs.map((r) => r.args), [['needs-you', '--plan'], ['needs-you', '--applied']])
 })
+// owner, 7 Dec 2026: an item shows its task's session thread and PR like default Orca, not only GOD's Home Chat (sf#786)
+test('the sync links the item to the task session and PR, and relinks a replaced worker', async () => {
+  const plan = [
+    { op: 'open', key: 'merge:a/b#7', title: 'X', line: 'Waiting on you', url: 'u', item: '9', item_key: 'a/b#7', links: ['dispatch:ctx_b', 'pr:a/b#12'] },
+    { op: 'link', item: '5', item_key: 'a/b#3', links: ['dispatch:ctx_fresh'] },
+  ]
+  const runs = [], orcas = []
+  const run = async (args, stdin) => { runs.push({ args, stdin }); return { code: 0, stdout: args[1] === '--plan' ? JSON.stringify(plan) : '{}' } }
+  const orca = async (args) => { orcas.push(args); return { code: 0, stdout: '' } }
+  const { syncNeedsYou } = await import('../god/router/core.mjs')
+  const results = await syncNeedsYou(run, orca)
+  assert.deepEqual(orcas.filter((a) => a[2] === 'link'), [['bot', 'item', 'link', '9', 'dispatch:ctx_b', 'pr:a/b#12'], ['bot', 'item', 'link', '5', 'dispatch:ctx_fresh']])
+  assert.deepEqual(results.map((r) => [r.op, r.item, r.ok, r.linked]), [['open', '9', true, ['dispatch:ctx_b', 'pr:a/b#12']], ['link', '5', true, ['dispatch:ctx_fresh']]])
+})

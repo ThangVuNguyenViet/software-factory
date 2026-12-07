@@ -103,6 +103,7 @@ except Exception as import_error:   # a python without yaml or with a broken pye
     raise SystemExit(1)
 from dispatcher import doctor  # noqa: E402
 from dispatcher import stack  # noqa: E402
+from dispatcher import hotfiles  # noqa: E402
 from dispatcher import resume  # noqa: E402
 
 
@@ -234,12 +235,15 @@ def tick(config, state: Path) -> int:
     reach.forget()                         # a machine is probed afresh each tick: one that answers again takes work again
     WAITING.clear()
     STOPPED_NOW.clear()
+    MERGED_NOW.clear()
     TASK_ACTIONS.clear()
     rows = gate.orca_rows(config)
     heads = gate.pr_heads(sorted({t.repo for t in tasks if t.artifacts.get('pr')})) if rows is not None else {}
     redirects(tasks, state)
     folded = fold_new(tasks, state, config)
     folded |= intake(tasks, state, config, folded)
+    if full and not dryrun.active():
+        hot_stacks(tasks, state)
     parents = ledger.trackers(tasks)      # a /to-tickets parent whose children are filed is a tracker, not a task
     end_trackers(tasks, parents)
     kept, counts = {}, {'checked': 0, 'changed': 0, 'skipped': 0}
@@ -260,7 +264,7 @@ def tick(config, state: Path) -> int:
             code |= tick_task(task, config, state, tasks, rows)
             said = TASK_ACTIONS.get(task.id, [])
             # a wait on something outside the task (a machine to free up, a critic decision in a file) is never quiet
-            quiet = bool(said) and all(a in gate.QUIET and not w.startswith(('held', 'verify waits', UNKNOWN_WAIT)) for a, w in said)
+            quiet = bool(said) and all(a in gate.QUIET and not w.startswith(('held', 'verify waits', UNKNOWN_WAIT, merge.TURN_WAIT)) for a, w in said)
             kept[task.id] = {'fp': fp, 'quiet': quiet, 'waiting': WAITING[waiting_before:]}
         except (ledger.GhError, workers.OrcaError, ledger.GateRefused, merge.MergeError, pages.PageError, focus.FocusError) as err:
             if workers.own_run_refusal(err):
@@ -291,6 +295,7 @@ def tick(config, state: Path) -> int:
         if not dryrun.active():
             clean_outbox(state)
         askpage.write_waiting(state, list(WAITING))
+        needsyou.write_links(state, tasks)      # sf#786: GOD's router links each task's item to its live session and PR
         keep_pages(state, tasks)
         tidy_pages(state, tasks)
     return code
@@ -515,7 +520,7 @@ def link_prose(task, tasks, config, state: Path, starting: bool = False):
                 except workers.OrcaError as err:
                     say(task, 'error', why=f'could not tell {ref.dispatch} about {on}: {str(err)[:200]}')
         say(task, 'link', on=on, via=via, told=told)
-    if ref is not None and not starting and not task.artifacts.get('stack-on') and any(k.startswith(PROSE) for k in task.artifacts):
+    if ref is not None and not starting and not task.artifacts.get('stack-on') and any(k.startswith((PROSE, hotfiles.HOT)) for k in task.artifacts):
         plan = stack.plan(task, tasks, ledger.gh)        # the blocker of a running build became ready: stack on it now
         if plan.kind == 'stack':
             task = ledger.record_artifacts(task, stack.artifacts(plan))
@@ -528,6 +533,38 @@ def link_prose(task, tasks, config, state: Path, starting: bool = False):
                 say(task, 'error', why=f'could not tell {ref.dispatch} to stack on {plan.on}: {str(err)[:200]}')
             say(task, 'stack', on=plan.on, branch=plan.branch, dispatch=ref.dispatch)
     return task
+
+
+def hot_stacks(tasks, state: Path) -> None:
+    """ADR 0035 (owner, 7 Dec 2026: "GOD stacks newer PRs on older ones when 3+ open PRs touch the same file, his judgement recorded
+    with a reason"): on a full tick, every new group of three or more open task PRs that change one file is put to GOD's judgement once
+    (hotfiles.judge, kept in stacks.jsonl). Each stack it names is linked as a blocked-by edge (ADR 0028, 0030), so the newer build
+    stacks on the older PR once that one is ready (link_prose) and merges after it (stack.merge_waits). GitHub's `pr list --json files`
+    gives at most 100 files per PR, and the list stops at 200 open PRs: a file past those limits makes no group."""
+    files = {}
+    for repo in sorted({t.repo for t in tasks if t.artifacts.get('pr')}):
+        try:
+            got = json.loads(ledger.gh('pr', 'list', '-R', repo, '--state', 'open', '--limit', '200', '--json', 'number,files') or '[]')
+            files[repo] = {str(p['number']): [f.get('path') for f in p.get('files') or []] for p in got}
+        except (ledger.GhError, ValueError, TypeError, KeyError):
+            continue
+    for group in hotfiles.groups(tasks, files):
+        hotfiles.judge(state, group, tasks, lambda text, key=group['key']: classify.ask(state, key, 'hot-stack', text))
+    # every judged stack not linked yet, new or one whose link failed on an earlier tick (second critic, PR #785)
+    for row in hotfiles.load(state):
+        for pair in row.get('stack', []):
+            at = next((n for n, t in enumerate(tasks) if t.id == pair['task']), None)
+            if at is None or tasks[at].artifacts.get(f'{hotfiles.HOT}{pair["on"]}') or tasks[at].step not in hotfiles.STACKABLE:
+                continue
+            newer = tasks[at]
+            try:
+                if pair['on'] not in stack.blockers(newer, ledger.gh):
+                    if stack.link(newer, pair['on'], ledger.gh) == 'section':
+                        newer = replace(newer, body=stack.section_body(newer.body, pair['on'], newer.repo))
+                tasks[at] = ledger.record_artifacts(newer, {f'{hotfiles.HOT}{pair["on"]}': row['why'][:200]})
+                say(newer, 'hot-stack', on=pair['on'], files=row['files'][:5], why=row['why'])
+            except ledger.GhError as err:
+                say(newer, 'error', why=f'hot-stack on {pair["on"]}: {str(err)[:200]}')
 
 
 def merge_fails_key(task) -> str:
@@ -551,6 +588,43 @@ def hand_back_conflict(task, why: str, config, state: Path, seen: str = 'merge')
     return task
 
 
+def pr_head(task) -> str:
+    """The PR's head as GitHub has it now (merge.turn: an older PR's three failed merges are counted per head)."""
+    try:
+        return prs.facts(task.repo, task.artifacts['pr']).get('headRefOid') or ''
+    except (ledger.GhError, ValueError):
+        return ''
+
+
+def update_key(task) -> str:
+    return f'branch-update-{(task.head or "")[:12]}'
+
+
+def try_branch_update(task, state: Path, seen: str):
+    """ADR 0035 (owner, 7 Dec 2026: "code tries GitHub's branch update first, the implementor only for a real overlap"): before a conflict
+    or an out-of-date branch goes back to the build worker, GitHub is asked to merge main into the PR's branch, once per head. 'updated':
+    the PR stays at the merge gate, its open page says it is being updated (Merge stays on, owner 7 Dec 2026), and the next tick reads
+    the new head; when its own change is the same the page is kept (keep_page) and a standing Merge runs. 'conflict': a real overlap, the
+    implementor's. 'failed', or 'tried' when this head was tried or handed back already: the old path."""
+    pr = task.artifacts.get('pr')
+    if task.head and pr and task.artifacts.get(update_key(task)) == 'updated' and not task.artifacts.get(update_key(task) + '-waited'):
+        # update-branch is asynchronous (202): the head GitHub moves may not show yet; one tick more before the old path (critic, #785)
+        task = ledger.record_artifacts(task, {update_key(task) + '-waited': 'yes'})
+        say(task, 'wait', why=f'{UNKNOWN_WAIT} whether its update of PR #{pr} with main landed; looking again next tick')
+        return task, 'updated'
+    if not task.head or not pr or task.artifacts.get(update_key(task)) or task.artifacts.get(conflict_key(task)):
+        return task, 'tried'
+
+    got = merge.update_branch(task.repo, pr, task.head)
+    task = ledger.record_artifacts(task, {update_key(task): got})
+    if got == 'updated':
+        PR_CACHE.pop(task.id, None)
+        if not dryrun.active():
+            reviewsession.hold(state, task, f'GitHub is merging main into PR #{pr}; nobody needs to touch it.')
+        say(task, 'branch-updated', pr=pr, head=task.head[:12], seen=seen)
+    return task, got
+
+
 UNKNOWN_WAIT = 'GitHub has not said yet'     # never a quiet wait: the change gate ticks it again next time (critic, PR #718)
 
 
@@ -567,6 +641,9 @@ def pre_merge_check(task, config, state: Path):
         return task, 'wait'
     if got == 'clean':
         return task, 'clean'
+    task, update = try_branch_update(task, state, 'pre-merge')
+    if update == 'updated':
+        return task, 'wait'
     if task.artifacts.get(conflict_key(task)):
         # handed back once already and still the same head: merge_failed's retry path counts it, and the third tick asks the owner
         if int(task.artifacts.get(merge_fails_key(task)) or 0) >= merge.FAILS_BEFORE_OWNER:
@@ -576,7 +653,9 @@ def pre_merge_check(task, config, state: Path):
                                                       'handed back to its build worker'), config, state)
         return task, 'wait'
     PR_CACHE.pop(task.id, None)
-    return hand_back_conflict(task, f'GitHub reports PR #{pr} conflicts with main (seen before the merge)', config, state, 'pre-merge'), 'handed'
+    why = (f'GitHub could not update PR #{pr} with main: the merge conflicts (seen before the merge)' if update == 'conflict'
+           else f'GitHub reports PR #{pr} conflicts with main (seen before the merge)')
+    return hand_back_conflict(task, why, config, state, 'pre-merge'), 'handed'
 
 
 def keep_page(task, state: Path):
@@ -604,7 +683,14 @@ def merge_failed(task, err, config, state: Path):
     is verified again. Anything else retries on the next tick; the third failure in a row asks the owner. Returns (task, go on this tick)."""
     PR_CACHE.pop(task.id, None)
     why = merge.reason(err)
-    if merge.conflict(err) and not task.artifacts.get(conflict_key(task)):
+    update = None
+    if merge.conflict(err) or merge.behind(err):
+        task, update = try_branch_update(task, state, 'merge')
+        if update == 'updated':
+            return task, False
+        if update == 'conflict':
+            why = f'GitHub could not update PR #{task.artifacts.get("pr")} with main: the merge conflicts ({why})'
+    if (merge.conflict(err) or update == 'conflict') and not task.artifacts.get(conflict_key(task)):
         # once per head: a worker that reports done without a new head would loop build -> merge-gate for ever; the same head conflicting
         # again takes the retry path below, which asks the owner on the third failure
         return hand_back_conflict(task, why, config, state), True
@@ -681,6 +767,7 @@ def guess_fold(task, tasks, known, state: Path):
     return ((pick, {f'the same change ({fmt.clip(str(got.get("why") or ""), 120)})'}) if pick else None), task
 
 
+MERGED_NOW = set()      # repos a PR merged into this tick: the next approved merge there waits for the next tick (ADR 0035)
 STOPPED_NOW = set()     # tasks this tick stopped itself (the list read at the start of the tick does not show the label yet)
 WAITING = []        # the gate pages (grill, merge) that wait on the owner this tick, for the waiting-list page (#605)
 
@@ -1441,6 +1528,10 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
             if int(task.artifacts.get(merge_fails_key(task)) or 0) >= merge.FAILS_BEFORE_OWNER:
                 say(task, 'wait', why=f'the merge failed {merge.FAILS_BEFORE_OWNER} times; waiting for the owner on its page')
                 return 0
+            after = merge.turn(task, tasks, MERGED_NOW, lambda other: stack.merge_waits(other, tasks, ledger.gh), pr_head)     # ADR 0035: one approved merge at a time per repo, oldest first
+            if after:
+                say(task, 'wait', why=after)
+                return 0
             try:
                 merge.run(task.repo, task.artifacts['pr'], task.head, task.docs_only)
             except merge.MergeError as err:
@@ -1448,6 +1539,7 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
                 if go_on:
                     continue
                 return 0
+            MERGED_NOW.add(task.repo)
             task = ledger.finish(task, act.reason)
             focus.close(state, task)
             reviewsession.stop(state, task)
@@ -1902,7 +1994,7 @@ def main(argv=None) -> int:
     ap_rt = sub.add_parser('route', help="GOD's routing decision: send an idea to an open design session, or record a new one (ADR 0026)")
     ap_rt.add_argument('idea', help="the idea, in the owner's words")
     ap_rt.add_argument('--repo', required=True)
-    ap_rt.add_argument('--to', required=True, help='the open design session\'s issue number, or new')
+    ap_rt.add_argument('--to', required=True, help='the open design session\'s issue number, new, or adhoc (no ticket fits: a check, ops, a readiness look)')
     ap_rt.add_argument('--why', required=True, help='one line: why this session (or why a new one)')
     ap_rt.add_argument('--from', dest='origin', required=True, help='GOD\'s chat or session id')
     ap_rt.add_argument('--redirect-of', help='the route id the owner corrected')
@@ -2137,6 +2229,10 @@ def main(argv=None) -> int:
             print(json.dumps(result, indent=1))
             return 0
         if args.cmd == 'route':
+            if args.to == 'adhoc':      # owner, 7 Dec 2026: no ticket fits; GOD does it itself or with one worker, and only the decision is kept
+                row = routemod.record(Path(args.state), args.idea, args.repo, 'adhoc', args.why, args.origin, args.redirect_of)
+                print(json.dumps({'ok': True, 'route': row['id'], 'next': 'do it yourself or with one worker in your Run; a change users see files a ticket'}))
+                return 0
             if args.to == 'new':
                 try:
                     facts = routemod.open_sessions(ledger.load([args.repo], config), args.repo, workers.status_or_gone,
