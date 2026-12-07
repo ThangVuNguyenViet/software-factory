@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
@@ -162,9 +163,69 @@ def _waits_on(other, task) -> bool:
             or task.id in from_body(other))
 
 
+CHECKS_WAIT = 'waits for its required check'    # never a quiet wait: the change gate ticks it again until the check settles (bin/dispatch)
+CHECKS_FAILED_NOTE = 'required check failed'     # merge-gate (or a docs-only verify) -> build: a rework round, the owner's Merge is cleared
+QUEUE_DOWN_SECONDS = 30 * 60                     # sf#805: queued this long with no runner is CI down (sf#787's fallback takes it)
+_EPOCH_2000 = 946684800
+
+
+def _time(text) -> Optional[float]:
+    """An ISO time from GitHub; None for its 0001-01-01 placeholder (a run that has not started) or anything unreadable."""
+    try:
+        when = datetime.fromisoformat(str(text or '').replace('Z', '+00:00')).timestamp()
+    except ValueError:
+        return None
+    return when if when > _EPOCH_2000 else None
+
+
+def _state(check: dict) -> tuple:
+    """(state, words) of one rollup entry: state is 'green', 'failed', 'running' or 'queued'."""
+    if check.get('__typename') == 'StatusContext' or ('context' in check and 'status' not in check):
+        state = str(check.get('state') or '').upper()
+        if state == 'SUCCESS':
+            return 'green', 'success'
+        if state in ('FAILURE', 'ERROR'):
+            return 'failed', state.lower()
+        return 'queued', (state or 'pending').lower()
+    status = str(check.get('status') or '').upper()
+    if status == 'COMPLETED':
+        conclusion = str(check.get('conclusion') or '').upper()
+        # a skipped or neutral required check checked nothing: only success is green
+        return ('green', 'success') if conclusion == 'SUCCESS' else ('failed', (conclusion or 'no conclusion').lower())
+    if status == 'IN_PROGRESS':
+        return 'running', 'running'
+    return 'queued', (status or 'queued').lower()
+
+
 def required_check(rollup, name: str, now: float, seen: Optional[float] = None) -> tuple:
-    """STUB(sf#805): the verdict of the repo's required check on the PR head."""
-    return 'green', ''
+    """(verdict, why) of the repo's required check `name` in the PR head's status rollup (sf#805; owner, 7 Dec 2026: "the merge waits
+    until CareHub required checks are green on that head, and a queue that does not start is reported"). 'green' merges. 'failed' goes
+    back to build. 'wait': it runs, or it (or, while it is not created yet, the head's other checks) is queued under 30 minutes.
+    'down': queued 30 minutes or more with nothing running, counted from GitHub's queue time or from `seen` (when the dispatcher first
+    read this head unsettled), whichever is earlier; no check at all on the head counts from `seen` too."""
+    checks = [c for c in rollup or [] if isinstance(c, dict)]
+    mine = [c for c in checks if (c.get('name') or c.get('context')) == name]
+    if mine:
+        newest = max(enumerate(mine), key=lambda ic: (_time(ic[1].get('startedAt')) or 0, ic[0]))[1]
+        state, words = _state(newest)
+        if state == 'green':
+            return 'green', f'{name}: success'
+        if state == 'failed':
+            return 'failed', f'{name}: {words}'
+        if state == 'running':
+            return 'wait', f'{name} is running'
+        queued = [newest]
+    else:
+        if any(_state(c)[0] == 'running' for c in checks):
+            return 'wait', f'{name} has not started; the checks it sums up are running'
+        queued = [c for c in checks if _state(c)[0] == 'queued'] or []
+    times = [t for t in [_time(c.get('startedAt')) for c in queued] + [seen] if t]
+    since = min(times) if times else None
+    what = f'{name} is queued' if mine else (f'{name} has not started; {len(queued)} checks are queued' if queued
+                                             else f'{name} has not started; the head has no checks yet')
+    if since is not None and now - since >= QUEUE_DOWN_SECONDS:
+        return 'down', f'{what} for {int((now - since) // 60)} minutes with no runner (30 minutes is CI down)'
+    return 'wait', what
 
 
 MERGEABLE = {'MERGEABLE': 'clean', 'CONFLICTING': 'conflicting'}
