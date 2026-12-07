@@ -1,11 +1,15 @@
 ---- MODULE Workspace ----
-\* A dispatcher task's workspace, its worker, its owner page and the owner's answer (sf#691).
-\* outside: libexec/wt-cap#judge - the git checks (dirty, unpushed) are folded into "removed"; merged-PR cleanup of a closed task is CloseTask
+\* A dispatcher task's workspace, its worker, its owner page and the owner's answer (sf#691, ADR 0030). Mode "today" is the flow before
+\* sf#701 (it breaks all three rules), "proposed" the flow after (it holds them): today.cfg and Workspace.cfg. Checked, tied to the code
+\* and replayed by tests/test_workspace_model.py (resume, sf#702) and tests/test_workspace_removal_model.py (removal, sf#701). Each action names the code it stands for; `statechart handlers` fails on a function
+\* that removes a workspace (`'worktree', 'rm'` / `'worktree', 'remove'`) and is in neither a handler nor an `outside` line.
+\* Left out: wt-cap's git checks (dirty, unpushed: such a workspace is kept, so it only removes less) and a waiting page holding a
+\* closed task's workspace ("page waits", tests/test_wt_cap.py), and a mistaken close and reopen (carehub#1135, sf#691 ticket 3).
 \* outside: loop/scripts/after_merge.py#cleanup - removes only after the PR merged and nothing is unpushed (task closing)
+\* outside: libexec/ui_baseline.py#_promote - its own throwaway worktree for a UI baseline, never a task's workspace
 \* outside: bin/dispatch#end_trackers - a tracker's design session ends once every ticket is closed; a tracker is no task
-\* Moved from docs/research/sf-691-model (sf#702). Actions with no handler line stand for code outside this repo or not built yet:
-\* DocMerges (a worker's own PR), SweepRemoves (a hand sweep), OwnerAnswers (grill-with-ui server.mjs: Send to Agent writes events.jsonl),
-\* KeeperRestores (the page keeper, sf#700).
+\* Moved from docs/research/sf-691-model (sf#701, sf#702). Actions with no handler line stand for code outside this repo or not built yet:
+\* DocMerges (a worker's own PR), OwnerAnswers (grill-with-ui server.mjs: Send to Agent writes events.jsonl), KeeperRestores (the page keeper, sf#700).
 EXTENDS TLC
 CONSTANT Mode            \* "today" or "proposed"
 VARIABLES task, docpr, worker, ws, page, answer
@@ -14,17 +18,18 @@ vars == <<task, docpr, worker, ws, page, answer>>
 Init == task = "open" /\ docpr = "none" /\ worker = "live" /\ ws = "present"
         /\ page = "up" /\ answer = "none"
 
-\* a grill worker merges its design doc PR before the task ends
+\* a grill worker merges its design doc PR before the task ends (the worker's own `gh pr merge`)
 DocMerges == task = "open" /\ docpr = "none" /\ docpr' = "merged" /\ UNCHANGED <<task, worker, ws, page, answer>>
 
-\* today a merged branch PR is enough; proposed: the task is closed
-\* handler: dispatcher/wtcap.py#run
+\* the cleanup on every tick (today: the branch's PR merged is enough; proposed: the task is closed)
+\* handler: libexec/wt-cap#judge, libexec/wt-cap#remove, dispatcher/wtcap.py#run
 WtCapRemoves == ws = "present" /\ (IF Mode = "today" THEN docpr = "merged" \/ task = "closed" ELSE task = "closed")
                 /\ ws' = "removed" /\ worker' = "gone"
                 /\ UNCHANGED <<task, docpr, page, answer>>
 
-\* a hand sweep by an agent: idle worker, clean, pushed; 6 Dec 07:04 UTC on brother-vm
-SweepRemoves == Mode = "today" /\ ws = "present" /\ worker = "gone"
+\* handler: hooks/claude/git-guardrail#open_task_refusal, hooks/pi/git-guardrail.ts#workspaceBlock, libexec/wt-cap#open_task
+\* (a hand sweep by an agent: idle worker, clean, pushed; 6 Dec 07:04 UTC on brother-vm; proposed: the hook refuses it while the task is open)
+SweepRemoves == ws = "present" /\ worker = "gone" /\ (Mode = "today" \/ task = "closed")
                 /\ ws' = "removed" /\ UNCHANGED <<task, docpr, worker, page, answer>>
 
 \* also an audit close, a crash, an owner close in Orca
