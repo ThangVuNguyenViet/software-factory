@@ -86,12 +86,14 @@ const obj = (properties: Record<string, unknown>, required: string[] = []) => ({
 const args = (what: string) => ({ type: "array", items: { type: "string" }, description: what })
 
 const SCHEMAS: Record<string, [string, unknown]> = {
-  orca: ["Run the Orca CLI with an argument list (no shell): bot item/reply/connectors, linear, slack, automations, orchestration check/reply/send/worker-show/worker-read, repo list, host list... Multiline text: pass files [{flag:'--text-file', content}]. Not available: terminal, agent, computer, worktree create, orchestration worker-start (workers start only through the dispatcher).",
+  orca: ["Run the Orca CLI with an argument list: bot items, orchestration (worker-start for a quick fix in your Run, send, check, worker-show, worker-read), terminal read/send, agent read, worktree ps, repo and host list... Multiline text: pass files [{flag:'--text-file', content}]. Not available: computer, worktree create (a worker's --worktree new-child makes one), automations create/run/edit.",
     obj({ args: args("Arguments after `orca`"), files: { type: "array", items: obj({ flag: { type: "string" }, content: { type: "string" } }, ["flag", "content"]) } }, ["args"])],
   gh: ["Run the GitHub CLI with an argument list (no shell): issue, pr, run verbs. File a request as `issue create --label step:grill`. gh api is not available.",
     obj({ args: args("Arguments after `gh`") }, ["args"])],
-  dispatch: ["Run the dispatcher (bin/dispatch, plain code) on GOD's state: status (every task, its step, machine and what it waits on), adopt <item> [...], state <owner/repo#n> --at GATE --decided T --done T --next T, event (text in stdin). Nothing else; --state and --config are fixed.",
+  dispatch: ["Run the dispatcher (bin/dispatch, plain code) on GOD's state: status, sessions --open, route, file-change, session, state, doctor, needs-you, pages, stats, adopt, event (text in stdin) and the rest. Not available: approve, review-answer, tick, loop, launchd; --state and --config are fixed.",
     obj({ args: args("Verb and its arguments, e.g. [\"status\"]"), stdin: str("Text for `event` (one mail)") }, ["args"])],
+  shell: ["Run a bash command on the Mac to check or fix something quickly: curl a page, ps, logs, git status/log, ssh brother-vm, restart a dead page. Look before you answer; never say you cannot check. Not available: merges, git push, the owner's gates, the dispatcher's tick or loop, rm -r.",
+    obj({ command: str("The bash command") }, ["command"])],
   relay_report: ["Post a worker's last report or question to the owner BYTE FOR BYTE (never re-type, summarise or shorten it). You choose only the dispatch and where it goes: item:<n> (item comment), reply (the thread or chat that woke you), or ask:<n> (Needs you: the worker's question as an ask line with quick-reply options, the recommended one first). A question with no options comes back needs_options and is not posted.",
     obj({ dispatch: str("ctx_... of the worker that reported"), target: str("item:<n>, reply, or ask:<n>"), message_id: str("msg_... of the exact mail, if you have it") }, ["dispatch", "target"])],
   wiki: ["GOD's memory, a dated wiki (~/.orca/bots/god/wiki). read: index.md (default) or a page by name; read index first. add: one dated claim to a page (supersedes eNN when it replaces an older claim). Never write MEMORY.md.",
