@@ -86,8 +86,23 @@ def others_spans(line: str, own: str):
 
 
 def doc_drift(script: Path, got: dict) -> list:
-    return []
-
+    """What the script's docstring and --help name that its code does not have: a flag no parser takes, a repo path that does not exist."""
+    name = script.name
+    every = {o for opts in got['options'].values() for o in opts}
+    doc = ast.get_docstring(ast.parse(script.read_text())) or ''
+    out = []
+    for line in (doc + '\n' + got['help']).splitlines():
+        skip = list(others_spans(line, name))
+        for m in FLAG.finditer(line):
+            flag = m.group(0)
+            if flag not in every and flag not in OTHER and not any(a <= m.start() < b for a, b in skip):
+                out.append(f'{script.relative_to(ROOT)}: names {flag}, which it does not take: {line.strip()[:140]}')
+    for line in doc.splitlines():
+        for m in PATH.finditer(line):
+            path = m.group(1).rstrip('.')
+            if not (any(ROOT.glob(path)) if '*' in path else (ROOT / path).exists()):
+                out.append(f'{script.relative_to(ROOT)}: names {path}, which does not exist: {line.strip()[:140]}')
+    return sorted(set(out))
 
 
 def texts(source: Path):
@@ -100,8 +115,26 @@ def texts(source: Path):
 
 
 def brief_drift(source: Path, known: dict) -> list:
-    return []
-
+    """Commands a brief quotes in backticks, `bin/<script> <sub> ... --flag`, with a flag that (sub)command does not take."""
+    out = []
+    for text in texts(source):
+        for span in re.findall(r'`([^`]*)`', text):
+            m = COMMAND.search(span)
+            if not m or Path(m.group(1)).name not in known:
+                continue
+            opts = known[Path(m.group(1)).name]['options']
+            words = m.group(2).split()
+            sub = ''
+            for i in range(len(words), 0, -1):          # the longest run of words that is a subcommand
+                if ' '.join(words[:i]) in opts:
+                    sub = ' '.join(words[:i])
+                    break
+            take = set(opts.get(sub, ())) | set(opts.get('', ()))
+            for flag in FLAG.findall(span[m.end():]):
+                if flag not in take:
+                    out.append(f'{source.relative_to(ROOT)}: `{span[:120]}` passes {flag}, which {m.group(1)}'
+                               f'{" " + sub if sub else ""} does not take')
+    return sorted(set(out))
 
 
 def drift() -> list:
