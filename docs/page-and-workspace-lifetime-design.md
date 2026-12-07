@@ -1,6 +1,6 @@
 # Owner pages and workspaces outlive their worker (sf#691)
 
-Design doc and spec for sf#691, from the design session of 7 Dec 2026. The logs of 5 and 6 Dec show three ways an open task lost its page, its workspace or the owner's answer. The dispatcher's tick gets three jobs to stop that: a **page keeper** that serves each waiting owner page again and reopens its tunnel, a **removal rule** that keeps a workspace until its task is closed (and a hook that refuses a hand removal of an open task's workspace), and a **resume** that starts a fresh worker for an open task whose worker or workspace is gone. A checked model (TLC) shows today's flow breaking all three rules and the proposed one holding them. The evidence is in `docs/research/2026-12-07-why-workspaces-and-pages-died.md`; the model in `docs/research/sf-691-model/`. The visual is `docs/page-and-workspace-lifetime-visual.html`.
+Design doc and spec for sf#691, from the design session of 7 Dec 2026. The logs of 5 and 6 Dec show three ways an open task lost its page, its workspace or the owner's answer. The dispatcher's tick gets three jobs to stop that: a **page keeper** that serves each waiting owner page again and reopens its tunnel, a **removal rule** that keeps a workspace until its task is closed (and a hook that refuses a hand removal of an open task's workspace), and a **resume** that starts a fresh worker for an open task whose worker or workspace is gone. A checked model (TLC) shows today's flow breaking all three rules and the proposed one holding them. The evidence is in `docs/research/2026-12-07-why-workspaces-and-pages-died.md`; the model in `models/workspace/` (moved from `docs/research/sf-691-model/` by sf#702). The visual is `docs/page-and-workspace-lifetime-visual.html`.
 
 Owner's answers (7 Dec 2026, 17:15 UTC, grill page round 1): accepted the recommendation on all four questions (Q1 A, Q2 A, Q3 A, Q4 A). ADR 0030 records them. STATUS: spec approved by the owner (7 Dec 2026, 19:17 UTC, "Approve spec").
 
@@ -85,7 +85,7 @@ def lost(task, rows) -> Optional[str]                # 'worker' | 'workspace' | 
 - `tests/test_wt_cap.py`: a worktree whose branch PR merged but whose task is open is refused ("task #n open"); a closed task's clean, pushed worktree is deleted; a worktree a waiting page points at is refused.
 - Hook tests (`hooks/claude/git-guardrail` test, `hooks/pi/git-guardrail.test.mjs`): `orca worktree rm --worktree path:<open task's workspace>` is refused with the task and the wt-cap command; the same on a closed task's workspace and an unrelated path runs.
 - `tests/test_dispatch_resume.py`: an open task with no live worker (Orca row gone) gets one resume start with the cold brief; a task on the owner's Hold does not; a second tick does not start a second worker.
-- Model: `docs/research/sf-691-model/Workspace.tla` moves to `models/` with its config, runs in `tests/run_all.py`, and each action's `handler:` line names the code above; the statechart `handlers` check runs on the PR head.
+- Model: `models/workspace/Workspace.tla` (moved from `docs/research/sf-691-model/`, sf#701) with its configs, runs in `tests/run_all.py`, and each action's `handler:` line names the code above; the statechart `handlers` check runs on the PR head.
 
 ## Verification (per ticket)
 

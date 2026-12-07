@@ -122,7 +122,9 @@ class HeldPage(unittest.TestCase):
         (page / 'index.html').write_text('<html><body>review</body></html>')
         self.task = SimpleNamespace(repo=REPO, number=7, title='Add the thing', artifacts={'pr': '12'})
         self.session = reviewsession.create(self.dir, self.task, page, HEAD1)
-        reviewsession.announce(self.dir, self.task, 'http://127.0.0.1:1/', HEAD1, page, self.session)   # this process is the listener
+        reviewsession.set_hook(self.session, ['true'], {'kind': 'review', 'task': f'{REPO}#7', 'head': HEAD1})
+        (self.session / 'server.json').write_text(json.dumps({'pid': os.getpid(), 'url': 'http://127.0.0.1:1/'}))   # this process serves it
+        reviewsession.announce(self.dir, self.task, 'http://127.0.0.1:1/', HEAD1, page, self.session)
 
     def q1(self):
         return reviewsession.read_state(self.session)['questions'][0]
@@ -143,7 +145,7 @@ class HeldPage(unittest.TestCase):
         self.assertEqual(st['intent'], '')
         self.assertIn(HEAD2[:8], self.q1()['body'])
         self.assertEqual(self.q1()['rec']['option'], 'A')
-        self.assertEqual(reviewsession.pinned(self.session, HEAD1), HEAD2)
+        self.assertEqual(reviewsession.who(self.session)['head'], HEAD2)       # a click on the page is answered at the new head
         self.assertEqual(reviewsession.live(self.dir, self.task)['head'], HEAD2)
 
 
