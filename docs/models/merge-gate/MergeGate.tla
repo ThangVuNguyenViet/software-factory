@@ -5,6 +5,9 @@ EXTENDS Naturals
 \* outside: bin/dispatch#updating_with_main - reads the hand-back so the held page's Send back and Hold go through; they leave by the lifecycle model's edges
 \* GitHub's "not computed yet" (UNKNOWN) is a tick that changes nothing (a stutter): the task waits and the page does not open.
 CONSTANT PROPOSED
+\* Red: the name of the rule whose guard is taken out ("none" in the checked config). Each red/<Rule>.cfg sets it, and
+\* tests/test_model_red_twins.py checks that TLC then reports that rule broken (ADR 0034: a rule no twin breaks proves nothing).
+CONSTANT Red
 VARIABLES phase, conflict, ticked, approved, moves, bad
 vars == <<phase, conflict, ticked, approved, moves, bad>>
 
@@ -28,7 +31,7 @@ OwnerMerge == phase \in {"waiting", "updating"} /\ ~approved /\ approved' = TRUE
     /\ UNCHANGED <<phase, conflict, ticked, moves, bad>>
 
 \* handler: bin/dispatch#tick_task, bin/dispatch#merge_failed, bin/dispatch#hand_back_conflict
-TryMerge == phase = "waiting" /\ approved
+TryMerge == phase = "waiting" /\ (approved \/ Red = "MergedOnlyOnMerge")
     /\ phase' = (IF conflict THEN "updating" ELSE "merged")
     /\ bad' = (bad \/ (~PROPOSED /\ conflict))
     /\ UNCHANGED <<conflict, ticked, approved, moves>>

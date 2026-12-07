@@ -1,0 +1,6 @@
+{
+ "proposed.cfg": {
+  "MergedOnlyOnMerge": "red/MergedOnlyOnMerge.cfg",
+  "NoMergeTriedOnConflict": "today.cfg"
+ }
+}

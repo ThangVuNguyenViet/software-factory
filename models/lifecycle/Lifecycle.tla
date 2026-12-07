@@ -18,6 +18,9 @@
 EXTENDS Naturals, FiniteSets
 
 CONSTANT MaxRework
+\* Red: the name of the rule whose guard is taken out ("none" in the checked config). Each red/<Rule>.cfg sets it, and
+\* tests/test_model_red_twins.py checks that TLC then reports that rule broken (ADR 0034: a rule no twin breaks proves nothing).
+CONSTANT Red
 
 VARIABLES step, ui, shown, stacked, docs, approvals, returns, built, pr, critic, verified, baseMerged, stopped
 
@@ -34,20 +37,22 @@ NextOf(s) == CASE s = "grill" -> "prototype"
                [] s = "verify" -> "merge-gate"
                [] OTHER -> "done"
 ResolveNext(s) == IF Applies(NextOf(s)) THEN NextOf(s) ELSE IF Applies(NextOf(NextOf(s))) THEN NextOf(NextOf(s)) ELSE "build"
+\* the rule a gate's answer guards (its red twin lets the step pass the gate unanswered)
+GateRule(s) == CASE s = "merge-gate" -> "MergeNeedsOwner" [] s = "prototype-gate" -> "ScreensNeedPrototype" [] OTHER -> "(the grill)"
 ReworkOf(s) == IF s = "prototype-gate" THEN "prototype" ELSE "build"
 
 \* What next_action decides for the task now (its order of checks).
 Decision ==
   IF stopped \/ step = "done" THEN "wait"
-  ELSE IF returns >= MaxRework /\ ~(step \in Gates /\ GateOf(step) \in approvals) THEN "stop"
+  ELSE IF returns >= MaxRework /\ Red # "ReworkCapped" /\ ~(step \in Gates /\ GateOf(step) \in approvals) THEN "stop"
   ELSE IF ~Applies(step) THEN "move"
   ELSE IF docs /\ pr /\ step \in {"verify", "merge-gate"} THEN "merge"
   ELSE IF step = "prototype" /\ "prototype" \in approvals THEN "move"
   ELSE IF step \in Gates THEN
-         IF GateOf(step) \notin approvals THEN "wait"
+         IF GateOf(step) \notin approvals /\ Red # GateRule(step) THEN "wait"
          ELSE IF step # "merge-gate" THEN "move"
          ELSE IF pr THEN "merge" ELSE "wait"
-  ELSE IF step = "verify" THEN IF critic = "small" \/ (critic = "big" /\ verified) THEN "move" ELSE "wait"
+  ELSE IF step = "verify" THEN IF critic = "small" \/ (critic = "big" /\ (verified \/ Red = "BigPRVerified")) THEN "move" ELSE "wait"
   ELSE IF built THEN "move" ELSE "wait"
 
 Rework(to) == /\ step' = to
@@ -137,7 +142,7 @@ TickMove == /\ Decision = "move"
             /\ UNCHANGED <<ui, shown, stacked, docs, approvals, returns, pr, critic, verified, baseMerged, stopped>>
 
 \* handler: dispatcher/steps.py#next_action, bin/dispatch#tick_task, dispatcher/ledger.py#finish
-TickMerge == /\ Decision = "merge" /\ (~stacked \/ baseMerged \/ docs)
+TickMerge == /\ Decision = "merge" /\ (~stacked \/ baseMerged \/ docs \/ Red = "StackMergesBottomUp")
              /\ step' = "done"
              /\ UNCHANGED <<ui, shown, stacked, docs, approvals, returns, built, pr, critic, verified, baseMerged, stopped>>
 
