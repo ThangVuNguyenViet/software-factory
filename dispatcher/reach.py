@@ -71,3 +71,21 @@ def say_once(machine: str, why: str, state: Optional[Path], now: Optional[float]
         mark.write_text(str(now))
     print(f'dispatch: machine {machine} is unreachable and skipped: {why}', file=sys.stderr, flush=True)
     return True
+
+
+def mark_down(machine: str, why: str, state: Optional[Path], now: Optional[float] = None) -> None:
+    """STUB(sf#731)"""
+
+
+def down(machine: str) -> bool:
+    """STUB(sf#731)"""
+    return False
+
+
+def back_up(machine: str, state: Optional[Path]) -> None:
+    """STUB(sf#731)"""
+
+
+def outages(state: Optional[Path], now: Optional[float] = None, after_minutes: int = 30, tasks: Optional[dict] = None) -> list:
+    """STUB(sf#731)"""
+    return []

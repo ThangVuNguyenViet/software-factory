@@ -8,15 +8,16 @@ MaxMin == 3
 
 Init == vm = "up" /\ minutes = 0 /\ line = FALSE /\ filed = FALSE /\ placed = FALSE
 
-\* handler: dispatcher/workers.py#_orca
+\* handler: dispatcher/workers.py#_orca, dispatcher/reach.py#mark_down
 OrcaGoesDown == vm = "up" /\ vm' = "down" /\ minutes' = 0 /\ UNCHANGED <<line, filed, placed>>
-\* handler: dispatcher/reach.py#orca_down
+\* handler: dispatcher/reach.py#back_up, bin/dispatch#tick
 OrcaComesBack == vm = "down" /\ vm' = "up" /\ line' = FALSE /\ minutes' = 0 /\ UNCHANGED <<filed, placed>>
 
-\* handler: bin/dispatch#tick (task on a down machine waits)
+\* a task on a down machine waits
+\* handler: bin/dispatch#tick, dispatcher/reach.py#outages
 TickWaits == vm = "down" /\ minutes < MaxMin /\ minutes' = minutes + 1
              /\ line' = (minutes + 1 >= Notice) /\ UNCHANGED <<vm, filed, placed>>
-\* handler: dispatcher/place.py#choose
+\* handler: dispatcher/place.py#read
 PlaceWork == vm = "up" /\ placed' = TRUE /\ UNCHANGED <<vm, minutes, line, filed>>
 Settle == placed /\ placed' = FALSE /\ UNCHANGED <<vm, minutes, line, filed>>
 

@@ -24,6 +24,14 @@ class OrcaError(Exception):
     pass
 
 
+class MachineDown(OrcaError):
+    """The machine's Orca runtime does not answer the Mac (sf#731, ADR 0034): raised by _orca for a call with --environment <machine>."""
+
+    def __init__(self, machine: str, message: str):
+        super().__init__(message)
+        self.machine = machine
+
+
 LOG_STATE = None        # the dispatcher's state dir (bin/dispatch sets it): every wake-up is logged there (dispatcher/gate.py)
 
 

@@ -9,6 +9,7 @@ import hashlib
 import json
 import re
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -129,7 +130,7 @@ def _contains(code_root: Path, running: str, commit: str) -> bool:
 
 
 def file(repo: str, failure: Failure, log: str, task_id: Optional[str], running: Optional[str] = None,
-         code_root: Optional[Path] = None) -> tuple[Optional[int], str]:
+         code_root: Optional[Path] = None, state: Optional[Path] = None) -> tuple[Optional[int], str]:
     """(issue number, 'filed' | 'known' | 'not-loaded'): the open fix issue for this signature, or a new one. A failure of the same
     signature files once."""
     found = existing(repo, failure)
