@@ -365,7 +365,7 @@ CRITIC_CHILD = ('Your critic decision was big, so the PR gets one independent re
                 'ticket; no separate verify session). Use the pi-subagents reviewer on the frozen head of PR {repo}#{pr}: a fresh child '
                 'with no history of this work (its model is pinned in ~/.pi/agent/settings.json), never an Orca worker. When the `subagent` tool is '
                 'not in your session, run `~/Workspace/software-factory/bin/critic-decide --pr {repo}#{pr} --decision big --why "<size and risk>" '
-                '--no-subagent-tool` and wait for the queued critic it starts; never improvise a critic with `pi -p` or `claude -p`. Run `bin/dispatch test-evidence {repo}#{n} '
+                '--no-subagent-tool` (and add `--no-subagent-tool` to a later `--fix-of` call) and wait for the queued critic it starts; never improvise a critic with `pi -p` or `claude -p`. Run `bin/dispatch test-evidence {repo}#{n} '
                 '--pr {pr}` first and give the critic the Tests section of ~/Workspace/software-factory/sdlc/roles/review.md as its rubric, with '
                 'the test-evidence.json it wrote (red check, static flags, mutation facts); the code-review skill on both axes (standards, spec) plus that rubric. Fix every Must-Fix it finds in this same session '
                 'and push, then run `~/Workspace/software-factory/bin/critic-decide --pr {repo}#{pr} --fix-of <the head the critic read>`: when '

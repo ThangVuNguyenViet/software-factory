@@ -340,7 +340,8 @@ def second_critic(a, repo, number):
     ledger_path = state_dir() / 'critic-decisions.json'
     ledger = load_ledger(ledger_path)
     key = f'{a.pr}@{head}'
-    if (ledger.get(key) or {}).get('fixOf'):
+    upgrade = a.no_subagent_tool and ((ledger.get(key) or {}).get('critic') or {}).get('status') == 'child'
+    if (ledger.get(key) or {}).get('fixOf') and not upgrade:
         prior = ledger[key]
         print(f'EXISTS {a.pr} at {head[:8]}: the fix of {prior["fixOf"][:8]} was decided at {prior.get("decidedAt")}; nothing started.')
         if a.json:
@@ -351,7 +352,7 @@ def second_critic(a, repo, number):
         print(f'critic-decide: cannot read the fix diff {base[:8]}..{head[:8]} of {a.pr}: {why}', file=sys.stderr)
         return 2
     touched = fix_touches(files, second_rules(repo, a.repo_dir))
-    earlier = [e for e in ledger.values() if isinstance(e, dict) and e.get('pr') == a.pr and e.get('fixOf')
+    earlier = [e for k, e in ledger.items() if isinstance(e, dict) and e.get('pr') == a.pr and e.get('fixOf') and k != key
                and (e.get('critic') or {}).get('status') not in (None, 'refused', 'uncertain')]
     entry = {
         'pr': a.pr,
@@ -461,7 +462,9 @@ def main(argv=None):
     ledger = load_ledger(ledger_path)
     key = f'{a.pr}@{head}'
     prior = ledger.get(key) or {}
-    if (prior.get('critic') or {}).get('status') in ('queued', 'started', 'exists', 'child'):
+    # a child critic the implementor cannot run (no subagent tool in its session) becomes GOD's queued reviewer (critic of #788)
+    upgrade = a.no_subagent_tool and (prior.get('critic') or {}).get('status') == 'child'
+    if (prior.get('critic') or {}).get('status') in ('queued', 'started', 'exists', 'child') and not upgrade:
         c = prior['critic']
         print(
             f'EXISTS {a.pr} at {head[:8]}: decided {prior.get("decision")} at {prior.get("decidedAt")}; critic {c.get("dispatch") or c.get("status")}. One critic per PR head; nothing started.'
