@@ -650,6 +650,47 @@ class DiskHold(Fixture):
         self.assertIn('would run pnpm store prune', out)
         self.assertFalse(self.pnpm_log.exists())
 
+    def test_build_folders_inside_dependency_folders_are_kept(self):
+        # critic on PR #861: npm packages, pip and CocoaPods ship their own build/ folders
+        p = self.worktree('deps')
+        inside = ('node_modules/pkg/build', 'node_modules/.pnpm/x/node_modules/y/build', '.venv/lib/pip/_internal/operations/build',
+                  'ios/Pods/Thing/build', 'vendor/lib/build', '.gradle/build')
+        for d in inside:
+            (p / d).mkdir(parents=True)
+            (p / d / 'index.js').write_text('dep')
+        self.run_hold(self.orca_ps([(self.repo, 'done', 0), (p, 'done', 120)]))
+        for d in inside:
+            self.assertTrue((p / d / 'index.js').exists(), d)
+
+    def test_a_terminal_with_output_in_the_last_hour_keeps_the_build_output(self):
+        # critic on PR #861: `flutter run` or a dev server in a plain terminal has no agent row
+        import time
+        p = self.with_build_output(self.worktree('server'))
+        fake = self.orca_ps([(self.repo, 'done', 0), (p, None, 0)])
+        listing = Path(self.tmp.name) / 'orca-ps.json'
+        answer = json.loads(listing.read_text())
+        answer['result']['worktrees'][1]['lastOutputAt'] = int((time.time() - 300) * 1000)
+        listing.write_text(json.dumps(answer))
+        out = self.run_hold(fake)
+        self.assertTrue((p / 'build' / 'out.bin').exists())
+        self.assertIn(f'keep build output in {p}: agent active', out)
+
+    def test_only_and_no_prune_skip_the_normal_pass_and_the_prune(self):
+        # critic on PR #861: the dispatcher's second run is the disk step only, and pnpm's store is pruned once per machine
+        done = self.worktree('done')
+        p = self.with_build_output(self.worktree('idle'))
+        out = self.run_hold(self.orca_ps([(self.repo, 'done', 0), (p, 'done', 120), (done, 'done', 120)]), '--disk-hold-only', '--no-prune')
+        self.assertTrue(done.exists())
+        self.assertNotIn('refuse', out)
+        self.assertFalse((p / 'build').exists())
+        self.assertFalse(self.pnpm_log.exists())
+
+    def test_build_output_is_kept_when_orca_leaves_out_the_main_checkout(self):
+        p = self.with_build_output(self.worktree('idle'))
+        out = self.run_hold(self.orca_ps([(p, 'done', 120)]))
+        self.assertTrue((p / 'build' / 'out.bin').exists())
+        self.assertIn('build output kept: Orca does not list the main checkout', out)
+
     def test_without_disk_hold_build_output_and_the_store_are_left_alone(self):
         p = self.with_build_output(self.worktree('idle'))
         subprocess.run([sys.executable, str(WT_CAP), '--repo', str(self.repo)], capture_output=True, text=True,
