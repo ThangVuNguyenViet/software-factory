@@ -219,6 +219,19 @@ class CriticDecide(FakeGod):
                 critic = self.ledger()[f'o/app#14@{SMALL_HEAD}']['critic']
                 self.assertEqual((critic['status'], critic['task']), ('started', 'o/app#5'))   # the issue PR 14 closes
 
+    def test_a_child_critic_without_the_tool_in_the_session_becomes_gods_queued_reviewer(self):
+        # critic of #788: the verify brief's fallback runs after critic-decide recorded a child critic for the head
+        code, out, err = self.decide('--pr', 'o/app#14', '--decision', 'big', '--why', 'new module')
+        self.assertIn('your own child', out)
+        code, out, err = self.decide('--pr', 'o/app#14', '--decision', 'big', '--why', 'new module', '--no-subagent-tool')
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"QUEUED o/app#14 at {SMALL_HEAD[:8]}: no reviewer tool here; GOD's reviewer reads this head", out)
+        self.assertEqual(len(self.enqueue_args()), 1)
+        self.assertEqual(self.ledger()[f'o/app#14@{SMALL_HEAD}']['critic']['status'], 'started')
+        code, out, err = self.decide('--pr', 'o/app#14', '--decision', 'big', '--why', 'new module', '--no-subagent-tool')
+        self.assertIn('EXISTS', out)
+        self.assertEqual(len(self.enqueue_args()), 1)
+
     def test_a_small_head_can_still_be_judged_big(self):
         self.decide('--pr', 'o/app#11', '--decision', 'small', '--why', 'looked small')
         code, out, _ = self.decide('--pr', 'o/app#11', '--decision', 'big', '--why', 'it touches auth after all')
@@ -370,6 +383,14 @@ class SecondCritic(FakeGod):
         [enq] = self.enqueue_args()
         self.assertIn(f'git diff {"9" * 40}..{SMALL_HEAD}', Path(enq[enq.index('--spec-file') + 1]).read_text())
         self.assertEqual(self.ledger()[f'o/app#14@{SMALL_HEAD}']['critic']['status'], 'started')
+
+    def test_a_child_second_critic_without_the_tool_becomes_gods_queued_reviewer(self):
+        self.fix('web/src/Panel.tsx', pr='o/app#14', base='9' * 40)
+        code, out, err = self.fix('web/src/Panel.tsx', '--no-subagent-tool', pr='o/app#14', base='9' * 40)
+        self.assertEqual(code, 0, err)
+        self.assertIn("QUEUED o/app#14", out)
+        [enq] = self.enqueue_args()
+        self.assertIn(f'git diff {"9" * 40}..{SMALL_HEAD}', Path(enq[enq.index('--spec-file') + 1]).read_text())
 
 
 @unittest.skipUnless((REAL_GOD / 'bin' / 'queue.mjs').exists() and shutil.which('node'), f'no GOD queue at {REAL_GOD}/bin/queue.mjs')
