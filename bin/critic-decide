@@ -33,8 +33,10 @@ critic.money, else dispatcher.yaml critic.second.tenant and .money. Test and doc
 one second critic on the fix head, told to read only the fix diff (on a dispatcher task the implementor runs it as its own child, as for
 the first); any other fix gets none. The second critic is the last: a later --fix-of on the same PR starts nothing.
 
-Keyed per PR head: the record is state/critic-decisions.json["<pr>@<head>"] in GOD's state, and the queue keys a reviewer by PR and head alone,
-so a second run for the same head (this script again, or GOD's router) starts no second critic. A new head is a new decision.
+One critic per PR (owner, 7 Dec 2026: "the cap IS PER PR"; sf#736): the record is state/critic-decisions.json["<pr>@<head>"] in GOD's
+state, and the queue keys a reviewer by PR and head alone, so a second run for the same head (this script again, or GOD's router) starts no
+second critic. A --decision on a new head of a PR that already has a decision (a conflict fix, a rebase, a Send back) starts nothing: the
+new head's record keeps the PR's decision with "reuse": "<the first head>", so verify reads it. The second and last critic is --fix-of's.
 
 Env: GOD_HOME (default ~/.orca/bots/god), GOD_STATE_DIR (default $GOD_HOME/state), GH_CLI_COMMAND, ORCA_CLI_COMMAND, NODE.
 Exit 0 when the decision is recorded (and for big, the critic queued, started or already there); 2 on a usage error or a big PR whose branch
@@ -225,6 +227,13 @@ def save_ledger(path, data):
     tmp = path.with_suffix(f'.{os.getpid()}.tmp')
     tmp.write_text(json.dumps(data, indent=2) + '\n')
     tmp.replace(path)
+
+
+def prior_decision(ledger, pr, head=None):
+    """The PR's newest first decision at another head (not a --fix-of record, not a critic that never started), or None."""
+    mine = [e for e in ledger.values() if isinstance(e, dict) and e.get('pr') == pr and e.get('head') != head and e.get('decision')
+            and not e.get('fixOf') and (e.get('critic') or {}).get('status') not in ('refused', 'uncertain')]
+    return max(mine, key=lambda e: e.get('decidedAt') or '') if mine else None
 
 
 def critic_from_queue(out, key_hint=None):
@@ -467,7 +476,7 @@ def main(argv=None):
     if (prior.get('critic') or {}).get('status') in ('queued', 'started', 'exists', 'child') and not upgrade:
         c = prior['critic']
         print(
-            f'EXISTS {a.pr} at {head[:8]}: decided {prior.get("decision")} at {prior.get("decidedAt")}; critic {c.get("dispatch") or c.get("status")}. One critic per PR head; nothing started.'
+            f'EXISTS {a.pr} at {head[:8]}: decided {prior.get("decision")} at {prior.get("decidedAt")}; critic {c.get("dispatch") or c.get("status")}. One critic per PR; nothing started.'
         )
         if a.decision == 'small':
             print(
@@ -475,6 +484,24 @@ def main(argv=None):
             )
         if a.json:
             print(json.dumps(prior, indent=2))
+        return 0
+
+    first = prior_decision(ledger, a.pr, head)
+    if first and not prior:
+        first_head = first.get('reuse') or first.get('head') or '?'
+        entry = {'pr': a.pr, 'head': head, 'branch': branch, 'decision': first['decision'], 'reuse': first_head,
+                 'why': f'one critic per PR: the decision at {first_head[:8]} stands ({a.why.strip()})',
+                 'implementorDispatch': a.implementor_dispatch,
+                 'decidedAt': datetime.datetime.now(datetime.UTC).isoformat(timespec='seconds'), 'critic': None}
+        ledger = load_ledger(ledger_path)
+        ledger[key] = entry
+        save_ledger(ledger_path, ledger)
+        print(f'DECIDED {a.pr} at {head[:8]}: the PR was judged {first["decision"]} at {first_head[:8]}; one critic per PR, nothing started. '
+              'A conflict fix needs no critic; after a Must-Fix push run --fix-of instead.')
+        if a.decision != first['decision']:
+            print(f'WARNING: you now judge it {a.decision}; the PR keeps its first decision, {first["decision"]}.', file=sys.stderr)
+        if a.json:
+            print(json.dumps(entry, indent=2))
         return 0
 
     if a.decision == 'small' and facts:
