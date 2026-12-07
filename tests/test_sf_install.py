@@ -216,6 +216,25 @@ class Install(unittest.TestCase):
                                                                  'hookSettings': {'commandSourcePolicy': 'local-only', 'scripts': {'setup': 'pnpm install'}}}]}}))
         self.assertIn('app Orca setup command: Orca runs its own "pnpm install" instead of orca.yaml', self.run_install('--check').stdout)
 
+    def test_a_clone_whose_own_config_carries_the_test_author_gets_the_owners_back(self):
+        """sf#768: a test run inside a hook wrote user.name t, user.email t@t into the shared checkout's config; 197 commits carried it."""
+        git = lambda *a: subprocess.run(['git', '-C', str(self.repo), *a], capture_output=True, text=True, check=False).stdout.strip()
+        git('config', 'user.name', 't')
+        git('config', 'user.email', 't@t')
+        self.assertIn('app git author: the clone\'s own config sets t <t@t>', self.run_install('--check').stdout)
+        self.assertEqual(git('config', '--local', 'user.email'), 't@t')
+        self.run_install()
+        self.assertEqual(git('config', '--local', 'user.name'), '')
+        self.assertEqual(git('config', '--local', 'user.email'), '')
+        self.assertNotIn('git author', self.run_install('--check').stdout)
+
+    def test_a_clone_with_an_author_of_its_own_is_left_alone(self):
+        subprocess.run(['git', '-C', str(self.repo), 'config', 'user.email', 'me@example.com'], check=True)
+        self.run_install()
+        self.assertNotIn('git author', self.run_install('--check').stdout)
+        done = subprocess.run(['git', '-C', str(self.repo), 'config', '--local', 'user.email'], capture_output=True, text=True, check=True)
+        self.assertEqual(done.stdout.strip(), 'me@example.com')
+
     def test_a_pre_push_hook_of_the_clones_own_is_left_alone(self):
         hook = self.repo / '.git' / 'hooks' / 'pre-push'
         hook.write_text('#!/bin/sh\necho mine\n')
