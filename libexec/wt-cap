@@ -22,7 +22,7 @@ exits 1, printing nothing, when it is not (or Orca says nothing matches: selecto
 when Orca gives no other answer (error, timeout, unreadable output) and the folder is not one on this machine read on disk (sf#744).
 The hooks let a removal run only on exit 1. The repos come from the checkout's origin, else dispatcher.yaml (WT_CAP_REPOS overrides).
 --save-leftovers DIR: a finished worktree (task closed, or PR merged) that still has uncommitted files (a worker's leftovers), and no
-unpushed commits, is deleted too,
+unpushed commits (a branch with no upstream counts as unpushed unless its HEAD is in the default branch, sf#744), is deleted too,
 after its changes are saved to DIR/<branch>-<time>.patch (git diff HEAD, untracked files included): the owner's rule is that a
 task's worktree goes as soon as its PR merges (4 Dec 2026), and nothing is lost.
 --dry-run prints `would delete` lines and changes nothing. --cap N (default WT_CAP, else 12) makes it report `over cap` when the
@@ -146,9 +146,12 @@ def judge(repo, path, branch, base, task_state=task_state, holds=(), repos=None)
             return f'task #{task.partition("#")[2]} open'
     if any(h in tasks or ('#' not in h and inside(h, path)) for h in holds):
         return 'page waits'
-    if git(path, 'status', '--porcelain').stdout.strip():
-        if git(path, 'rev-parse', '--verify', '-q', '@{u}').returncode == 0 and git(path, 'log', '@{u}..').stdout.strip():
-            return 'uncommitted files and unpushed commits'    # the saved patch holds only the files, so this one is never forced
+    if git(path, 'status', '--porcelain').stdout.strip():     # the saved patch holds only the files, so unpushed commits are never forced
+        if git(path, 'rev-parse', '--verify', '-q', '@{u}').returncode == 0:
+            if git(path, 'log', '@{u}..').stdout.strip():
+                return 'uncommitted files and unpushed commits'
+        elif not base or git(path, 'merge-base', '--is-ancestor', 'HEAD', base).returncode != 0:
+            return 'uncommitted files and unpushed commits (no upstream)'    # sf#744
         if tasks:
             return CLOSED_LEFTOVERS[1]
         return CLOSED_LEFTOVERS[0] if pr_merged(repo, branch) else 'uncommitted files'
