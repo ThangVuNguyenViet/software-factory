@@ -30,7 +30,7 @@
                                                                a fresh session after a lost primary thread is briefed from it, the PR and git
   dispatch event [--file F]                                    one piece of mail or a nudge from the router (text on stdin): worker_done is recorded and a tick runs;
                                                                prints {"handled": true|false}; false = needs GOD's judgement (ask, escalation, decision_gate, owner text)
-  dispatch review-serve <owner/repo#n> --head SHA              serve the task's review page on localhost with Merge, Send back and Hold buttons (started by a tick)
+  dispatch page-event <session>                                handle a review or ask page's saved clicks (run by the page server on each click; the tick handles any left)
   dispatch review-answer <owner/repo#n> --head SHA --choice merge|send-back|hold [--note T]
                                                                what a button does: merge records approved:merge and merges at that head (a moved head is refused),
                                                                send-back sends the note to the primary thread, hold records it
@@ -92,10 +92,11 @@ import time
 import traceback
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 try:
-    from dispatcher import adopt as adoptmod, askpage, pagekeeper, bench, askrelay, checks, classify, dryrun, feedback, gate, judge, outcome, reach, trust, fixes, fmt, focus, fold, frontdesk, host, install, launchd, ledger, merge, metrics, pages, place, prs, retro, reviewsession, weekly, needsyou, route as routemod, sdlcsync, shouldfix, sessions, status, steps, sync, ui, wiki, workers, wtcap, machines as machinecheck  # noqa: E402
+    from dispatcher import adopt as adoptmod, askgrill, askpage, pagekeeper, bench, askrelay, checks, classify, dryrun, feedback, gate, judge, outcome, reach, trust, fixes, fmt, focus, fold, frontdesk, host, install, launchd, ledger, merge, metrics, pages, place, prs, retro, reviewsession, weekly, needsyou, route as routemod, sdlcsync, shouldfix, sessions, status, steps, sync, ui, wiki, workers, wtcap, machines as machinecheck  # noqa: E402
 except Exception as import_error:   # a python without yaml or with a broken pyexpat: say so instead of a traceback
     from dispatcher import doctor as _doctor    # noqa: E402
     print(_doctor.report()[1] + f'\nimport failed: {import_error}', file=sys.stderr)
@@ -222,6 +223,8 @@ def tick(config, state: Path) -> int:
         return 0
     code = 0
     now = time.time()
+    if not dryrun.active():
+        handle_clicks(config, state)        # #717: a click the page server's hook did not handle is handled here, before the tasks are read
     data = {} if dryrun.active() else gate.load(state)
     full = dryrun.active() or gate.full_due(data, now)
     tasks = ledger.load(config.repos, config, cache=None if dryrun.active() else Path(state) / 'state' / 'issue-cache')
@@ -282,6 +285,7 @@ def tick(config, state: Path) -> int:
             clean_outbox(state)
         askpage.write_waiting(state, list(WAITING))
         keep_pages(state, tasks)
+        tidy_pages(state, tasks)
     return code
 
 
@@ -961,15 +965,90 @@ def page_root(page) -> Path:
     return root.parent if root.suffix == '.html' else root
 
 
+def page_hook(state: Path, config_path=None) -> list:
+    """The command a page server runs on every saved click (#717): `dispatch page-event`, the session folder appended."""
+    argv = [sys.executable, str(Path(__file__).resolve())]
+    if config_path or CONFIG_PATH:
+        argv += ['--config', str(config_path or CONFIG_PATH)]
+    return argv + ['--state', str(state), 'page-event']
+
+
 def served_url(task, page, state: Path, config_path=None) -> str:
-    """ADR 0021: a page with an index.html is served on localhost with the answer buttons; anything else opens as a file."""
+    """ADR 0021: a page with an index.html is served on localhost with the answer buttons; anything else opens as a file. No listener
+    process (#717): the page server runs `page-event` on each click, and the tick handles any click left over."""
     root = page_root(page)
     if not task.head or not (root / 'index.html').is_file():
         return focus.page_url(page)
-    argv = [sys.executable, str(Path(__file__).resolve()), '--state', str(state)]
-    if config_path or CONFIG_PATH:
-        argv += ['--config', config_path or CONFIG_PATH]
-    return reviewsession.ensure(state, task, root, task.head, argv + ['review-serve', task.id, '--head', task.head])
+    return reviewsession.ensure(state, task, root, task.head, page_hook(state, config_path), prepare=lambda session: open_in_orca_for(task, session))
+
+
+def open_in_orca_for(task, session: Path) -> None:
+    """The Open in Orca button switches to the worker that built the PR."""
+    ref = primary_ref(task)
+    if ref is None:
+        return
+    try:
+        st = workers.status(ref)
+    except workers.OrcaError:
+        return
+    where = st.workspace or ''
+    if st.terminal:
+        reviewsession.record_terminal(session, st.terminal, '' if ref.machine == 'local' else ref.machine,
+                                      where.split('::', 1)[1] if '::' in where else '')
+
+
+def page_event(config, state: Path, session: Path, wait: bool = True, who=None) -> int:
+    """One page session's saved clicks, handled now (#717): run by the page server on every Send, and by the tick for any it left.
+    A review session calls answer_review / comment_on_review; an ask session calls answer_ask. Plain code, no model call."""
+    who = reviewsession.who(session) or who or {}
+    if who.get('kind') == 'review':
+        task = SimpleNamespace(repo=who['task'].partition('#')[0], number=who['task'].partition('#')[2])
+        reviewsession.handle_pending(session, thread_file(state, task),
+                                     lambda choice, note: answer_review(config, state, who['task'], who['head'], choice, note),
+                                     lambda anchor, text: comment_on_review(config, state, who['task'], anchor, text), wait=wait)
+        return 0
+    if who.get('kind') == 'ask':
+        ask = askpage.load(state, who.get('ask') or '')
+        if ask is not None:
+            askgrill.pump(state, ask, lambda i, l, t: answer_ask(config, state, i, l, t), wait=wait)
+        return 0
+    print(f'dispatch: page-event: {session} is not a dispatcher page', file=sys.stderr)
+    return 2
+
+
+def handle_clicks(config, state: Path) -> None:
+    """The tick's backstop (#717): every click saved on a review or ask page and not yet handled is handled now (a server that crashed,
+    a hook that failed), and the worker's replies on the issue reach the review page's thread. A failure is said, never the tick's."""
+    for got in reviewsession.current(state):
+        session = Path(got.get('session') or '')
+        if not got.get('session') or not (session / 'state.json').exists():
+            continue
+        try:
+            task = SimpleNamespace(repo=got['task'].partition('#')[0], number=got['task'].partition('#')[2])
+            thread = thread_file(state, task)
+            reviewsession.sync_replies(session, thread, lambda: pull_replies(got['task'], thread), wait=False)
+            page_event(config, state, session, wait=False, who={'kind': 'review', 'task': got['task'], 'head': got.get('head')})
+        except Exception as err:      # noqa: BLE001 -- one page never stops the others or the tick
+            print(f'dispatch: review page {got.get("task")}: {type(err).__name__}: {err}', file=sys.stderr, flush=True)
+    try:
+        askgrill.pump_all(state, lambda i, l, t: answer_ask(config, state, i, l, t))
+    except Exception as err:          # noqa: BLE001
+        print(f'dispatch: ask pages: {type(err).__name__}: {err}', file=sys.stderr, flush=True)
+
+
+def tidy_pages(state: Path, tasks) -> None:
+    """A review page whose task left the merge gate is stopped, and the tick stops every page server no one waits on (#717)."""
+    at_gate = {t.id for t in tasks if t.step == 'merge-gate'}
+    keep = set()
+    for got in reviewsession.current(state):
+        if got.get('task') and got['task'] not in at_gate:
+            repo, _, number = got['task'].partition('#')
+            reviewsession.stop(state, SimpleNamespace(repo=repo, number=number))
+        elif got.get('session'):
+            keep.add(str(got['session']))
+    keep |= {str(askgrill.session_dir(state, a)) for a in askpage.open_asks(state)}
+    for session in reviewsession.reap(state, keep):
+        print(json.dumps({'action': 'page-stop', 'session': session}), file=sys.stderr, flush=True)
 
 
 def answer_review(config, state: Path, task_id: str, head: str, choice: str, note: str) -> dict:
@@ -985,7 +1064,8 @@ def answer_review(config, state: Path, task_id: str, head: str, choice: str, not
         return {'ok': False, 'error': 'The PR has a new commit since this page was built. Reload after the new page opens.'}
     try:
         if choice == 'merge':
-            ledger.record_approval(task, 'merge', 'Merge (review page)', 'owner', config)
+            if 'merge' not in task.approvals:       # a click handled again after a crash records nothing twice (#717)
+                ledger.record_approval(task, 'merge', 'Merge (review page)', 'owner', config)
             tick(config, state)
             return {'ok': True, 'message': 'Merging.'}
         if choice == 'send-back':
@@ -1093,37 +1173,6 @@ def open_worker(config, task_id: str) -> dict:
     except workers.OrcaError as err:
         return {'ok': False, 'error': str(err)[:300]}
     return {'ok': True, 'message': 'Opened in Orca.'}
-
-
-def review_serve(config, state: Path, task_id: str, head: str) -> int:
-    """The review page's listener: a grill-with-ui session in review mode (#610). It starts grill-with-ui's server on the session, then
-    reads the page's events (plain code, no model call) until the owner's answer is accepted."""
-    repo, _, _ = task_id.partition('#')
-    task = next((t for t in ledger.load([repo], config) if t.id == task_id), None)
-    if task is None or not task.artifacts.get('review-page'):
-        return 2
-    page = page_root(task.artifacts['review-page'])
-    session = reviewsession.create(state, task, page, head)
-    ref = primary_ref(task)
-    if ref is not None:         # the Open in Orca button switches to the worker that built the PR
-        try:
-            st = workers.status(ref)
-            where = st.workspace or ''
-            if st.terminal:
-                reviewsession.record_terminal(session, st.terminal, '' if ref.machine == 'local' else ref.machine,
-                                              where.split('::', 1)[1] if '::' in where else '')
-        except workers.OrcaError:
-            pass
-    served = reviewsession.start_server(session)
-    reviewsession.announce(state, task, served['url'], head, page, session)
-    thread = thread_file(state, task)
-    reviewsession.run(session, thread,
-                      lambda choice, note: answer_review(config, state, task_id, head, choice, note),
-                      lambda anchor, text: comment_on_review(config, state, task_id, anchor, text),
-                      on_pull=lambda: pull_replies(task_id, thread))
-    reviewsession.kill_server(session)
-    reviewsession.stop(state, task)
-    return 0
 
 
 def open_for_owner(task, gate, state: Path):
@@ -1768,9 +1817,7 @@ def main(argv=None) -> int:
     ap_ready.add_argument('--session', help='the grill-with-ui session folder; round 1 on the page is enough')
     ap_event = sub.add_parser('event')
     ap_event.add_argument('--file')
-    ap_serve = sub.add_parser('review-serve')
-    ap_serve.add_argument('task')
-    ap_serve.add_argument('--head', required=True)
+    sub.add_parser('page-event').add_argument('session')
     ap_ans = sub.add_parser('review-answer')
     ap_ans.add_argument('task')
     ap_ans.add_argument('--head', required=True)
@@ -1868,16 +1915,19 @@ def main(argv=None) -> int:
                 pass
             try:
                 server = askpage.AskServer(root, lambda i, l, t: answer_ask(config, root, i, l, t),
-                                           lambda i: open_worker(config, (askpage.load(root, i) or {}).get('task') or ''), token, port or 0)
+                                           lambda i: open_worker(config, (askpage.load(root, i) or {}).get('task') or ''), token, port or 0,
+                                           hook=page_hook(root))
             except OSError:
                 server = askpage.AskServer(root, lambda i, l, t: answer_ask(config, root, i, l, t),
-                                           lambda i: open_worker(config, (askpage.load(root, i) or {}).get('task') or ''))
+                                           lambda i: open_worker(config, (askpage.load(root, i) or {}).get('task') or ''), hook=page_hook(root))
             server.run()
             return 0
         if args.cmd == 'event':
             return event(config, Path(args.state), Path(args.file).read_text() if args.file else sys.stdin.read())
-        if args.cmd == 'review-serve':
-            return review_serve(config, Path(args.state), args.task, args.head)
+        if args.cmd == 'page-event':
+            for name in ('GRILL_HOME', 'GRILL_SESSION'):    # the page server's own; a tick this click starts serves pages in the usual home
+                os.environ.pop(name, None)
+            return page_event(config, Path(args.state), Path(args.session))
         if args.cmd == 'review-answer':
             out = answer_review(config, Path(args.state), args.task, args.head, args.choice, args.note)
             print(json.dumps(out))
@@ -1888,7 +1938,15 @@ def main(argv=None) -> int:
             if task is None:
                 print(json.dumps({'ok': False, 'error': 'unknown task'}))
                 return 1
-            msg = reviewsession.thread_add(thread_file(Path(args.state), task), 'worker', args.text, '', args.to)
+            thread = thread_file(Path(args.state), task)
+            served = next((Path(g['session']) for g in reviewsession.current(Path(args.state))
+                           if g.get('task') == task.id and g.get('session') and Path(g['session'], 'state.json').exists()), None)
+            if served is None:
+                msg = reviewsession.thread_add(thread, 'worker', args.text, '', args.to)
+            else:           # the page on this machine shows it now, written under its lock; the tick does it for a VM's reply
+                with reviewsession.session_lock(served):
+                    msg = reviewsession.thread_add(thread, 'worker', args.text, '', args.to)
+                    reviewsession.sync_thread(served, thread)
             # the page is served on the Mac; a worker on brother-vm writes its own copy of the thread, so the reply also goes on the
             # issue, where the Mac's page picks it up (acceptance test, 4 Dec 2026) and a later session can read it (ADR 0023)
             ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body',

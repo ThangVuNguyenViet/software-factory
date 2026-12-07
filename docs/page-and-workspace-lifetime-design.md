@@ -85,7 +85,7 @@ def lost(task, rows) -> Optional[str]                # 'worker' | 'workspace' | 
 - `tests/test_wt_cap.py`: a worktree whose branch PR merged but whose task is open is refused ("task #n open"); a closed task's clean, pushed worktree is deleted; a worktree a waiting page points at is refused.
 - Hook tests (`hooks/claude/git-guardrail` test, `hooks/pi/git-guardrail.test.mjs`): `orca worktree rm --worktree path:<open task's workspace>` is refused with the task and the wt-cap command; the same on a closed task's workspace and an unrelated path runs.
 - `tests/test_dispatch_resume.py`: an open task with no live worker (Orca row gone) gets one resume start with the cold brief; a task on the owner's Hold does not; a second tick does not start a second worker.
-- Model: `docs/research/sf-691-model/Workspace.tla` moves to `models/` with its config, runs in `tests/run_all.py`, and each action's `handler:` line names the code above; the statechart `handlers` check runs on the PR head.
+- Model: `models/workspace/Workspace.tla` (moved from `docs/research/sf-691-model/`, sf#701) with its configs, runs in `tests/run_all.py`, and each action's `handler:` line names the code above; the statechart `handlers` check runs on the PR head.
 
 ## Verification (per ticket)
 
