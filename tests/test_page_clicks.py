@@ -195,7 +195,7 @@ class Pending(unittest.TestCase):
         self.assertEqual(st['finished']['note'], 'Merging.')
 
 
-class OneWriter(Pending):
+class ReplySyncLock(Pending):
     """Critic of #732: the tick's reply sync wrote state.json outside the session lock, so a hook's answer written in between was lost
     and the click handled again."""
     def test_replies_wait_for_the_session_lock_and_never_overwrite_the_answer(self):
