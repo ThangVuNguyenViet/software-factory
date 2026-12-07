@@ -223,26 +223,33 @@ def _worker_tool_files(sf: Path) -> List[Tuple[Path, str]]:
 def worker_tool_items(sf: Path) -> List[Item]:
     """#697 (carehub#1216 q1 A): on every machine, not only where GOD's chat lives, ~/.orca/bots/god/{bin,templates} carry god/worker byte
     for byte (review-gate.mjs, queue.mjs, spawn-gate.sh, lib, ops, the reviewer templates): a build on brother-vm runs its critic with them.
-    The fix copies what differs and keeps the mode; a file only GOD's home has is never deleted."""
+    The fix copies what differs and keeps the mode, saving the file it replaces as <name>.pre-sf-install; a file only GOD's home has is
+    never deleted. It installs only from a clean main checkout, after sf_current_items' fast-forward."""
     god = Path(os.environ.get('GOD_HOME') or '~/.orca/bots/god').expanduser()
     if not _worker_tool_files(sf):
         if (god / '.pi' / 'extensions' / 'god-router.ts').exists() and _live_worker_tools(god):
             return [("GOD's worker tools", 'god/worker is empty: run bin/sf-install --pull-worker-tools on this machine and commit '
                      'god/worker (the tools live only in this GOD home)', None)]
         return []
-    stale = [(src, rel) for src, rel in _worker_tool_files(sf) if not (god / rel).is_file() or (god / rel).read_bytes() != src.read_bytes()]
-    if not stale:
+    def stale():
+        return [(src, rel) for src, rel in _worker_tool_files(sf) if not (god / rel).is_file() or (god / rel).read_bytes() != src.read_bytes()]
+    if not stale():
         return []
+    if (sf / '.git').exists() and (_git(sf, 'rev-parse', '--abbrev-ref', 'HEAD') != 'main'
+                                   or _git(sf, 'status', '--porcelain', '--', 'god/worker')):
+        return [("GOD's worker tools", f'differ from god/worker, not installed: {sf} is not a clean main (the software-factory line says why)', None)]
 
-    def fix():
-        for src, rel in stale:
+    def fix():                                   # recomputed here: the fast-forward just before may have changed god/worker
+        for src, rel in stale():
             dest = god / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
+            if dest.is_file():                   # an edit made in GOD's home stays recoverable (critic of #781)
+                dest.with_name(f'{dest.name}.pre-sf-install').write_bytes(dest.read_bytes())
             tmp = dest.with_name(f'.{dest.name}.sf-install')
             tmp.write_bytes(src.read_bytes())
             tmp.chmod(src.stat().st_mode & 0o777)
             tmp.replace(dest)                    # a running queue.mjs never reads a half-written file
-    return [("GOD's worker tools", f'differ from god/worker: {", ".join(rel for _, rel in stale)}', fix)]
+    return [("GOD's worker tools", f'differ from god/worker: {", ".join(rel for _, rel in stale())}', fix)]
 
 
 WORKER_TOOLS = ('bin/review-gate.mjs', 'bin/queue.mjs', 'bin/spawn-gate.sh', 'bin/lib', 'bin/ops', 'templates')   # carehub#1216 q1
@@ -257,7 +264,8 @@ def _live_worker_tools(god: Path) -> List[Tuple[Path, str]]:
         files = [root] if root.is_file() else sorted(p for p in root.rglob('*') if p.is_file()) if root.is_dir() else []
         for f in files:
             rel = f.relative_to(god).as_posix()
-            if 'node_modules' in f.parts or '__pycache__' in f.parts or (top == 'templates' and f.suffix != '.md'):
+            if ('node_modules' in f.parts or '__pycache__' in f.parts or f.name.endswith('.pre-sf-install') or f.name == '.DS_Store'
+                    or (top == 'templates' and f.suffix != '.md')):
                 continue
             out.append((f, rel if rel.startswith('templates/') else rel[len('bin/'):]))
     return out
@@ -277,13 +285,21 @@ def pull_worker_tools(checkout: Path) -> List[str]:
     return wrote
 
 
+FETCH_TIMEOUT = 120
+
+
 def sf_current_items(sf: Path) -> List[Item]:
     """#697: the machine's software-factory checkout is on origin/main (brother-vm was 51 commits behind, so its bin/dispatch was old).
     The check fetches origin (it moves only origin's refs); the fix fast-forwards a clean main and nothing else: another branch, local
     commits or local edits are a drift line for a person."""
     if not (sf / '.git').exists():
         return []
-    subprocess.run(['git', '-C', str(sf), 'fetch', '-q', 'origin', 'main'], capture_output=True, text=True, check=False, timeout=120)
+    try:
+        subprocess.run(['git', '-C', str(sf), 'fetch', '-q', 'origin', 'main'], capture_output=True, text=True, check=False, timeout=FETCH_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return [('software-factory', f'cannot fetch origin main: timed out after {FETCH_TIMEOUT}s', None)]
+    except OSError as err:
+        return [('software-factory', f'cannot fetch origin main: {err}', None)]
     if not _git(sf, 'rev-parse', '--verify', '-q', 'origin/main'):
         return [('software-factory', f'{sf} has no origin/main', None)]
     branch = _git(sf, 'rev-parse', '--abbrev-ref', 'HEAD')
