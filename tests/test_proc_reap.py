@@ -14,6 +14,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 REAP = ROOT / 'libexec' / 'proc-reap'
@@ -199,3 +200,78 @@ class Reap(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class Housekeeping(unittest.TestCase):
+    """dispatcher/reap.py: each housekeeping round runs proc-reap on every machine (the Mac here, the others over ssh) with the holds on
+    stdin: the open tasks, their grill sessions, the pages that wait on the owner, the open tasks' workers and GOD's deep-dive sessions."""
+
+    def setUp(self):
+        sys.path.insert(0, str(ROOT))
+        from dispatcher import askpage, ledger, reap, steps
+        self.askpage, self.ledger, self.reap = askpage, ledger, reap
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.state = self.tmp / 'state'
+        self.state.mkdir()
+        self.config = steps.load_config(ROOT / 'dispatcher.yaml')
+        self.bin = self.tmp / 'bin'
+        self.bin.mkdir()
+        self.seen = self.tmp / 'seen'
+        self.seen.mkdir()
+        # the Mac's proc-reap and ssh to each other machine: both keep what they were asked and the holds they were handed
+        record = ('#!/bin/sh\nn=$(ls "$SEEN" | wc -l | tr -d " ")\nprintf "%s\\n" "$@" > "$SEEN/$n.args"\ncat > "$SEEN/$n.holds"\n'
+                  'echo \'{"kind": "grill", "pid": 1, "did": "ended"}\'\n')
+        for name in ('proc-reap', 'ssh'):
+            (self.bin / name).write_text(record)
+            (self.bin / name).chmod(0o755)
+        env = {'PATH': f'{self.bin}:{os.environ["PATH"]}', 'SEEN': str(self.seen), 'DISPATCH_PROC_REAP': str(self.bin / 'proc-reap')}
+        patcher = mock.patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def task(self, number, workers=(), **artifacts):
+        refs = tuple(self.ledger.WorkerRef(d, 'run_x', 'brother-vm', 'build', 'build') for d in workers)
+        return self.ledger.Task(id=f'Braise-Lab/carehub#{number}', repo='Braise-Lab/carehub', number=number, title='t', body='',
+                                step='build', ui=False, approvals=frozenset(), workers=refs, artifacts=artifacts)
+
+    def calls(self):
+        out = []
+        for args in sorted(self.seen.glob('*.args'), key=lambda p: int(p.stem)):
+            out.append((args.read_text().split('\n')[:-1], json.loads(args.with_suffix('.holds').read_text())))
+        return out
+
+    def test_the_holds_are_the_open_tasks_their_sessions_workers_waiting_pages_and_deep_dives(self):
+        self.askpage.write_waiting(self.state, [{'key': 'grill:Braise-Lab/carehub#1241', 'task': 'Braise-Lab/carehub#1241', 'title': 't',
+                                                 'what': 'w', 'url': 'u', 'session': '/home/u/.grill-with-ui/sessions/c/20261207-035102'}])
+        page = self.tmp / 'page-session'
+        page.mkdir()
+        (page / 'state.json').write_text('{}')
+        self.askpage.add_page(self.state, 'page:x', 't', 'w', 'u', str(page))
+        (self.state / 'sessions.jsonl').write_text(json.dumps({'id': 's1', 'request': 'why', 'dispatch': 'ctx_deepdive0001'}) + '\n')
+        tasks = [self.task(1231, workers=['ctx_primary0001'], **{'grill-session': '/home/u/.grill-with-ui/sessions/c/20261206-193150'})]
+        held = self.reap.holds(self.config, self.state, tasks)
+        self.assertEqual(held, {
+            'tasks': ['Braise-Lab/carehub#1231', 'Braise-Lab/carehub#1241'],
+            'sessions': sorted([str(page), '/home/u/.grill-with-ui/sessions/c/20261206-193150', '/home/u/.grill-with-ui/sessions/c/20261207-035102']),
+            'dispatches': ['ctx_deepdive0001', 'ctx_primary0001']})
+
+    def test_every_reachable_machine_runs_it_with_the_holds_on_stdin(self):
+        ended = self.reap.run(self.config, self.state, skip={'my-pc'}, tasks=[self.task(1231)])
+        calls = self.calls()
+        self.assertEqual(len(calls), 2, calls)
+        (local, local_holds), (remote, remote_holds) = calls
+        self.assertEqual(local, ['--holds', '-', '--json'])
+        self.assertIn('brother-vm', remote)
+        self.assertEqual(remote[-1], '~/Workspace/software-factory/libexec/proc-reap --holds - --json')
+        self.assertEqual(local_holds['tasks'], ['Braise-Lab/carehub#1231'])
+        self.assertEqual(local_holds, remote_holds)
+        self.assertEqual(sorted(ended), ['brother-vm', 'local'])
+        self.assertEqual(ended['local'], [{'kind': 'grill', 'pid': 1, 'did': 'ended'}])
+        self.assertIn('ended=1', (self.state / 'proc-reap.log').read_text())
+
+    def test_open_tasks_that_cannot_be_read_mean_no_round_anywhere(self):
+        with mock.patch.object(self.ledger, 'load', side_effect=self.ledger.GhError('gh: HTTP 502')), mock.patch.object(sys, 'stderr'):
+            self.assertEqual(self.reap.run(self.config, self.state), {})
+        self.assertEqual(self.calls(), [])
