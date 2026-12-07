@@ -202,6 +202,20 @@ _Avoid_: mergeability gate
 A message to a worker that reports whether it was delivered instead of stopping the tick; the caller does its fallback (ADR 0031).
 _Avoid_: try-send wrapper
 
+## Screens
+
+**Screen atlas**:
+One repo's map of every screen a user can reach: each node is the screen's approved picture, each edge the action that leads on. It lives in the repo and changes only through merged PRs (owner, 7 Dec 2026, sf#838).
+_Avoid_: screen map, journey graph, sitemap
+
+**Baseline**:
+The approved picture of one screen state at one width, saved in the repo under `docs/ui/baseline/`; what main looks like. A PR that changes a screen carries its new baseline pictures (ADR 0039).
+_Avoid_: golden (outside Flutter code), snapshot, reference image
+
+**Changes what users see**:
+A PR at least one of whose re-shot pictures differs from main's baseline beyond the tolerance, whatever files it touches; only then does the review page show Screens (ADR 0039).
+_Avoid_: UI PR, touches UI files
+
 ## Machines
 
 **Pinned job**:
