@@ -9,7 +9,8 @@ commit message or a heredoc that mentions one is never caught.
 
 Also blocked (exit 2, ADR 0030, sf#701): `orca worktree rm` and `git worktree remove` on an open dispatcher task's workspace. Hand
 sweeps removed carehub#1135's and sf#629's workspaces while their tasks were open; the dispatcher's cleanup removes a workspace once
-its task closes. `libexec/wt-cap --open-task` judges the folder (GUARDRAIL_WT_CAP replaces it in tests); any other removal runs.
+its task closes. `libexec/wt-cap --open-task` judges the folder (GUARDRAIL_WT_CAP replaces it in tests); the removal runs only when
+it answers "not a task's" (exit 1): when it cannot tell (Orca down, a timeout, no answer) the removal is refused too (sf#744).
 """
 
 import json
@@ -80,17 +81,27 @@ def removal(words, cwd):
 
 
 def open_task_refusal(selector, machine):
-    """The block message when the selector is an open dispatcher task's workspace, else None."""
+    """The block message unless `libexec/wt-cap --open-task` answers that the selector is not a task's workspace (exit 1). Exit 0 is an
+    open task's workspace; anything else (exit 3 "cannot tell", another exit, no output, a check that did not run) refuses too (sf#744)."""
     tool = os.environ.get('GUARDRAIL_WT_CAP') or str(Path(__file__).resolve().parent.parent.parent / 'libexec' / 'wt-cap')
     try:
         done = subprocess.run([tool, '--open-task', selector, *(['--environment', machine] if machine else [])],
                               capture_output=True, text=True, check=False, timeout=60)
-    except (OSError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired:
+        return cannot_tell(selector, 'the check timed out')
+    except OSError:
+        return cannot_tell(selector, f'the check did not run: {tool}')
+    if done.returncode == 1:
         return None
-    if done.returncode != 0 or '\t' not in done.stdout:
-        return None
-    task, repo = done.stdout.strip().split('\t', 1)
-    return f'workspace of open task {task}; the cleanup removes it when the task closes: libexec/wt-cap --repo {repo} --orca'
+    if done.returncode == 0 and '\t' in done.stdout:
+        task, repo = done.stdout.strip().split('\t', 1)
+        return f'workspace of open task {task}; the cleanup removes it when the task closes: libexec/wt-cap --repo {repo} --orca'
+    said = done.stdout.strip().removeprefix('cannot tell: ') if done.returncode == 3 else ''
+    return cannot_tell(selector, said or f'the check exited {done.returncode}')
+
+
+def cannot_tell(selector, reason):
+    return f"cannot tell whether {selector} is an open task's workspace ({reason}); retry, or leave it to the cleanup: libexec/wt-cap --repo <repo> --orca"
 
 
 def git_args(words):
