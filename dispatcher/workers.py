@@ -614,6 +614,8 @@ def status_or_gone(ref: WorkerRef) -> Status:
     session (ADR 0023). Any other Orca error still stops the tick."""
     try:
         return status(ref)
+    except MachineDown:
+        raise                   # an outage is never a gone worker (sf#731)
     except OrcaError as err:
         if GONE.search(str(err)):
             return Status(live=False, stage='gone', run=ref.run, terminal=None, finished_at=0.0, context_tokens=None)

@@ -130,7 +130,7 @@ def outages(state: Optional[Path], now: Optional[float] = None, after_minutes: i
     now = time.time() if now is None else now
     out = []
     for machine in known_down(state):
-        if machine not in _down:
+        if not down(machine):           # Orca or ssh: a tick whose probe ran first makes no Orca call there
             continue
         try:
             since = float(_since(machine, state).read_text())
