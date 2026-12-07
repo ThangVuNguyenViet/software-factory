@@ -80,8 +80,10 @@ def load(state: Path, folds: bool = False) -> list:
 
 def stats(state: Path, since: float = 0) -> dict:
     rows = [r for r in load(state) if time.mktime(time.strptime(r['at'], '%Y-%m-%dT%H:%M:%S')) >= since]
-    return {'routed_to_open_session': sum(1 for r in rows if r['to'] != 'new'), 'new_session': sum(1 for r in rows if r['to'] == 'new'),
-            'redirected_by_owner': sum(1 for r in rows if r.get('redirect_of'))}
+    return {'routed_to_open_session': sum(1 for r in rows if r['to'] not in ('new', 'adhoc')),
+            'new_session': sum(1 for r in rows if r['to'] == 'new'),
+            'redirected_by_owner': sum(1 for r in rows if r.get('redirect_of')),
+            'adhoc': sum(1 for r in rows if r['to'] == 'adhoc')}      # owner, 7 Dec 2026: work no ticket fits, done by GOD or one worker
 
 
 def round_message(into, idea: str, why: str, origin: str) -> str:

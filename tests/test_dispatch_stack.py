@@ -53,6 +53,15 @@ class Edges(unittest.TestCase):
                          ['o/other#3', 'o/x#4'])
         self.assertEqual(stack.from_body(task(11, body='Fixes #9 in the text\n\n## Notes\n- #8')), [])
 
+    def test_the_section_ends_at_its_list_so_prose_after_it_names_no_blocker(self):
+        """7 Dec 2026: #706 and #707 ended "### Blocked by / None" and file-change appended "Parent #682: approved in its design session";
+        the section ran to the end of the body, so the parent tracker (never a PR) blocked them and the whole #682 chain waited forever."""
+        filed = '### Blocked by\n\nNone\n\nFrom: ctx_ef9ddac3cd9e.\n\nParent #682: approved in its design session (ADR 0026).\n'
+        self.assertEqual(stack.from_body(task(11, body=filed)), [])
+        listed = '### Blocked by\n\n- #706\n- #707\n\nParent #682: approved in its design session.\n'
+        self.assertEqual(stack.from_body(task(11, body=listed)), [f'{REPO}#706', f'{REPO}#707'])
+        self.assertEqual(stack.from_body(task(11, body='**Blocked by:** #5, #6\n\nParent #682.')), [f'{REPO}#5', f'{REPO}#6'])
+
     def test_every_blocker_the_ticket_names_counts_githubs_links_and_the_section(self):
         # sf#778: a GitHub link added to a ticket whose Blocked by section names another hid the section's blocker from the build start
         gh = FakeGh(native=[{'url': f'https://api.github.com/repos/{REPO}/issues/12', 'state': 'open'}])
