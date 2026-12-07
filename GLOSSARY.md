@@ -179,3 +179,19 @@ _Avoid_: local-only, Mac job
 **Orca outage**:
 A machine whose Orca runtime does not answer the Mac (`remote_runtime_unavailable`, `runtime_timeout`), so nothing running there can be read or reached; its tasks wait and nothing is filed (ADR 0034, owner 7 Dec 2026).
 _Avoid_: tick error, factory bug
+
+**GOD path**:
+A file under `~/.orca/bots/god/` that a brief, a role file or a script tells a worker to use (`bin/review-gate.mjs`, `templates/`, `wiki/`); `sf-install --check` names each one missing on a machine (#697), and placement refuses that machine (sf#780, owner 7 Dec 2026).
+_Avoid_: Mac path, GOD home file
+
+**Remote worker**:
+A worker the dispatcher places on a machine other than the Mac (brother-vm, my-pc).
+_Avoid_: VM worker, server worker
+
+**Wiki copy**:
+The read-only copy of GOD's wiki that housekeeping syncs to the same path on every other machine, so a brief's `~/.orca/bots/god/wiki/...` pointers resolve wherever the worker runs; the wiki is written on the Mac only (sf#780, owner 7 Dec 2026).
+_Avoid_: wiki mirror, synced wiki
+
+**Post-red skip**:
+A `skip`, `only` or `xfail` added to a test in a commit after the PR's red commit, so the test stops proving what the red showed; `test-evidence` flags it with the commit and the critic judges it under Bent to pass (sf#780, owner 7 Dec 2026).
+_Avoid_: loosened test
