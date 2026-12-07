@@ -71,14 +71,29 @@ def update_code(root: Path = None) -> bool:
     root = root or Path(os.environ.get('DISPATCH_CODE_ROOT') or ROOT)
     before = LOADED.setdefault(str(root), _head(root))     # what this process loaded, not the head before this pull: someone else's
     # pull in the same checkout (the coordinator works there) left the loop on old code for an hour (5 Dec 2026)
-    branch = subprocess.run(['git', '-C', str(root), 'branch', '--show-current'], capture_output=True, text=True, check=False).stdout.strip()
-    dirty = subprocess.run(['git', '-C', str(root), 'status', '--porcelain', '--untracked-files=no'], capture_output=True, text=True,
-                           check=False).stdout.strip()
-    if branch in ('main', 'master') and not dirty:
-        done = subprocess.run(['git', '-C', str(root), 'pull', '-q', '--ff-only'], capture_output=True, text=True, check=False)
-        if done.returncode:
-            print(f'dispatch loop: git pull failed: {(done.stderr or done.stdout).strip()[:200]}', file=sys.stderr, flush=True)
+    error = pull_main(root)
+    if error:
+        print(f'dispatch loop: git pull failed: {error}', file=sys.stderr, flush=True)
     return bool(before) and _head(root) != before
+
+
+def pull_main(root: Path) -> str:
+    """Fast-forward the checkout to origin's main, one pull at a time (#766): two `git pull` in the shared checkout at once failed with
+    'Cannot fast-forward to multiple branches'. Holds an flock on <git-dir>/dispatch-pull.lock, then fetch origin <branch> and
+    merge --ff-only origin/<branch>. Only on main (or master) and only when clean; anything else is left alone. Returns the error, '' when fine."""
+    import fcntl
+    git = lambda *a: subprocess.run(['git', '-C', str(root), *a], capture_output=True, text=True, check=False)
+    branch = git('branch', '--show-current').stdout.strip()
+    if branch not in ('main', 'master') or git('status', '--porcelain', '--untracked-files=no').stdout.strip():
+        return ''
+    gitdir = Path(git('rev-parse', '--absolute-git-dir').stdout.strip() or Path(root) / '.git')
+    with open(gitdir / 'dispatch-pull.lock', 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)          # released when the file closes, also when this process dies
+        for step in (('fetch', '-q', 'origin', branch), ('merge', '-q', '--ff-only', f'origin/{branch}')):
+            done = git(*step)
+            if done.returncode:
+                return (done.stderr or done.stdout).strip()[:200]
+    return ''
 
 
 def loop(config, state: Path, tick, every: int = EVERY, rounds: int = 0, mail=None, housekeeping=None, housekeeping_every: int = HOUSEKEEPING_EVERY,

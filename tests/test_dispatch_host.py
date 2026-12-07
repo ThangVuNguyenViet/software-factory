@@ -95,6 +95,24 @@ class UpdateCode(Host):
         g(work, 'pull', '-q')
         self.assertTrue(host.update_code(work))
 
+    def test_two_updates_at_once_both_end_at_the_new_head(self):
+        # 7 Dec 2026 (#766): two `git pull` in the shared checkout at once failed with 'Cannot fast-forward to multiple branches'
+        import contextlib, io, threading
+        work, other, g = self.repo()
+        for n in range(5):
+            (other / 'a').write_text(str(n + 2))
+            g(other, 'commit', '-qam', f'c{n}'); g(other, 'push', '-q')
+            new = g(other, 'rev-parse', 'HEAD').stdout.decode().strip()
+            start, said = threading.Barrier(2), io.StringIO()
+            def update():
+                start.wait()
+                host.update_code(work)
+            with contextlib.redirect_stderr(said):
+                both = [threading.Thread(target=update) for _ in range(2)]
+                [t.start() for t in both]; [t.join() for t in both]
+            self.assertEqual(said.getvalue(), '')
+            self.assertEqual(g(work, 'rev-parse', 'HEAD').stdout.decode().strip(), new)
+
     def test_a_dirty_checkout_is_left_alone(self):
         work, other, g = self.repo()
         (other / 'a').write_text('2')
