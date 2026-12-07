@@ -73,5 +73,39 @@ class DoctorShowsTheMachine(Base):
         self.assertEqual(self.health(lines), 'no sweep has run (no proc-reap.log)')
 
 
+FAKE_SSH = r"""#!/usr/bin/env python3
+import os, sys
+a = sys.argv[1:]
+while a and a[0].startswith('-'):
+    a = a[2:] if a[0] == '-o' else a[1:]
+host, cmd = a[0], ' '.join(a[1:])
+os.environ['HOME'] = os.environ['REMOTE_HOME']
+os.execvp('sh', ['sh', '-c', cmd])
+"""
+
+
+class DoctorShowsEveryMachine(Base):
+    """The probe runs on the other machine over ssh: its own load, swap and log."""
+
+    def setUp(self):
+        super().setUp()
+        bin_dir = self.tmp / 'bin'
+        bin_dir.mkdir()
+        (bin_dir / 'ssh').write_text(FAKE_SSH)
+        (bin_dir / 'ssh').chmod(0o755)
+        os.environ['PATH'] = f'{bin_dir}:{os.environ["PATH"]}'
+        self.remote = self.tmp / 'remote-home'
+        (self.remote / '.orca/bots/god').mkdir(parents=True)
+        os.environ['REMOTE_HOME'] = str(self.remote)
+        full = steps.load_config(ROOT / 'dispatcher.yaml')
+        self.config = replace(full, machines={'local': full.machines['local'], 'brother-vm': full.machines['brother-vm']})
+
+    def test_another_machine_shows_its_own_load_swap_and_sweep(self):
+        self.sweep([DIFF], state=self.remote / '.orca/bots/god')
+        _, lines = machines.report(self.config, state=self.state)
+        self.assertEqual(self.health(lines, 'brother-vm'), 'sweep 0 min ago, 1 runs in 24 h ended 1: node diff-stream/index.mjs 1')
+        self.assertEqual(self.health(lines, 'local'), 'no sweep has run (no proc-reap.log)')
+
+
 if __name__ == '__main__':
     unittest.main()
