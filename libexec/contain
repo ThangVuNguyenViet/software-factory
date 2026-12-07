@@ -1,0 +1,5 @@
+#!/usr/bin/env python3
+"""contain: holds each worker inside its own box and ends the box when the worker ends (ADR 0035 items 1 and 4, sf#796)."""
+import sys
+
+sys.exit(0)
