@@ -4,7 +4,6 @@
 \* (the hooks let a removal run when the open-task check errors or times out; wt-cap force-deletes a dirty workspace whose branch has
 \* no upstream once its task closes), "proposed" the fix (fail closed; no upstream and not in main counts as unpushed).
 \* Left out: the hook on a closed task (Orca and git keep the branch, so a hand removal loses no commit); the waiting-page hold and the gh read of the task (unreadable counts as open; tests/test_wt_cap.py).
-\* outside: libexec/ship-merge#__call__ - removes only the mkdtemp worktree it made itself, never a task's workspace
 \* outside: loop/scripts/after_merge.py#cleanup - removes only a merged branch's worktree with nothing dirty or unpushed (models/workspace)
 \* outside: libexec/ui_baseline.py#_promote - its own mkdtemp worktree for a UI baseline, never a task's workspace
 EXTENDS TLC

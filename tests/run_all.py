@@ -25,7 +25,7 @@ CANDIDATES = [sys.executable, 'python3', 'python3.13', 'python3.12', 'python3.11
 
 
 # sf#768: a git hook exports GIT_DIR (and friends); a test's `git config` or `git init` in its temp repo then writes to the real repo
-# (21 Nov: test_ship_merge wrote user.name t, user.email t@t into the shared checkout's config). No test file inherits them.
+# (21 Nov: the old ship-merge test wrote user.name t, user.email t@t into the shared checkout's config). No test file inherits them.
 GIT_LOCATION = (
     'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_PREFIX', 'GIT_NAMESPACE',
     'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_CEILING_DIRECTORIES', 'GIT_CONFIG', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT',

@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""ship: three commands, shared by every project. Run inside the PR's worktree.
+"""ship: two commands, shared by every project. Run inside the PR's worktree. Merging is the dispatcher's (dispatcher/merge.py:
+`gh pr merge <n> --merge`, never pinned to a head); `ship merge` was retired (owner, 7 Dec 2026, sf#782).
 
-  ship merge <pr> --commit SHA [--repo OWNER/NAME]  merge the reviewed head (libexec/ship-merge): base merged in, a real conflict stops
-                                                    it, the gate rerun. Repo from the cwd or --repo.
   ship review-page review --dir DIR --git CHECKOUT --pr N     build the PR's review page (libexec/review-page, review/review-page.mjs)
   ship gate --report DIR [--base B] [--static] [--now]         run the project's checks (ship.json) and record them in DIR/gate.json
 
@@ -491,10 +490,10 @@ def main():
     if not argv or argv[0] in ('-h', '--help'):
         print(__doc__)
         sys.exit(0 if argv else 2)
-    if argv[0] in ('merge', 'review-page'):
+    if argv[0] == 'review-page':
         steps.run('ship', argv[0], argv[1:])
     if argv[0] != 'gate':
-        sys.exit(f'ship: no command `{argv[0]}`; `ship --help` lists merge, review-page and gate.')
+        sys.exit(f'ship: no command `{argv[0]}`; `ship --help` lists review-page and gate.')
     parser = argparse.ArgumentParser(prog='ship gate')
     parser.add_argument('command')
     parser.add_argument('--report', required=True)

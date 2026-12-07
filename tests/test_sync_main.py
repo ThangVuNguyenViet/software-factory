@@ -1,9 +1,5 @@
 """libexec/sync-main keeps a clone at origin/main by fast-forward only, and is never a blocker (real git in temp folders)."""
 
-import contextlib
-import importlib.machinery
-import importlib.util
-import io
 import os
 import subprocess
 import tempfile
@@ -23,7 +19,7 @@ def git(cwd, *args):
 class SyncMain(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
-        # Every run here, including ship-merge's sync_mirror, logs under a temp HOME, never the real ~/.local/state/software-factory.
+        # Every run here, logs under a temp HOME, never the real ~/.local/state/software-factory.
         env = mock.patch.dict(os.environ, {'HOME': str(self.tmp)})
         env.start()
         self.addCleanup(env.stop)
@@ -92,25 +88,6 @@ class SyncMain(unittest.TestCase):
         done = subprocess.run(['sh', str(SCRIPT), str(self.tmp / 'nope')], capture_output=True, text=True, check=False)
         self.assertEqual(done.returncode, 0)
         self.assertIn('skipped', (self.tmp / '.local' / 'state' / 'software-factory' / 'nope.sync.log').read_text())
-
-    def test_ship_merge_runs_it_after_a_merge_and_a_failure_is_only_a_note(self):
-        loader = importlib.machinery.SourceFileLoader('ship_merge_sync', str(SCRIPT.parent / 'ship-merge'))
-        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader('ship_merge_sync', loader))
-        loader.exec_module(mod)
-        self.push_upstream('b')
-        os.environ['SF_MIRROR'] = str(self.mirror)
-        os.environ.pop('SHIP_MERGE_NO_SYNC', None)
-        try:
-            mod.sync_mirror()
-            self.assertTrue((self.mirror / 'b').exists())
-            (self.mirror / 'a').write_text('edited')
-            self.push_upstream('c')
-            err = io.StringIO()
-            with contextlib.redirect_stderr(err):
-                mod.sync_mirror()
-            self.assertIn('not synced', err.getvalue())
-        finally:
-            os.environ.pop('SF_MIRROR', None)
 
 
 if __name__ == '__main__':

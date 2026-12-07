@@ -10,7 +10,7 @@ import subprocess
 from pathlib import Path
 from typing import List
 
-from . import merge, prs
+from . import merge
 from .ledger import gh
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -66,9 +66,8 @@ def sync_repo(repo: str, work: Path) -> dict:
     url = gh('pr', 'create', '-R', repo, '--base', base, '--head', branch, '--title', 'Update the managed SDLC block',
              '--body', 'Written by `sdlc-sync write` after a software-factory change to sdlc/merge-checks.json. Docs only (ADR 0018).').strip()
     number = url.rstrip('/').rsplit('/', 1)[-1]
-    head = prs.facts(repo, number).get('headRefOid')
     try:
-        merge.run(repo, number, head, True)
+        merge.run(repo, number)         # docs only: no screens, no baseline
     except merge.MergeError as err:
         return {'repo': repo, 'result': 'pr-open', 'pr': number, 'why': str(err)[:200]}
     return {'repo': repo, 'result': 'merged', 'pr': number}

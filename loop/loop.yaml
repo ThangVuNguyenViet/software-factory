@@ -11,7 +11,7 @@
 
 # What wakes the loop. Each event runs its steps in order; state accumulates from one step's output to the next.
 events:
-  ship:        [housekeep, sweep, dispatch]   # the owner answered the Merge card in Approvals (bin/ship merge)
+  ship:        [housekeep, sweep, dispatch]   # the owner's Merge (the dispatcher merges with gh)
   merge:       [housekeep, sweep, dispatch]   # a merge seen on GitHub
   ci:          [housekeep, sweep, dispatch]   # a subscribed PR's CI finished
   thread-done: [housekeep, sweep, dispatch]   # a worker session ended, so room and blockers changed
