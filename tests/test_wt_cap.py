@@ -287,6 +287,22 @@ class TaskWorkspaces(Fixture):
         self.assertIn('unpushed commits', out)
         self.assertTrue(p.exists())
 
+    def test_a_closed_tasks_dirty_workspace_with_commits_on_no_remote_is_kept(self):
+        # critic on PR #726 (sf#744): no upstream skipped the unpushed test, and --save-leftovers force-deleted it, saving only the files
+        p = self.worktree('remote-24-build', push=False)
+        (p / 'a').write_text('changed')
+        out = self.run_cap('--save-leftovers', str(Path(self.tmp.name) / 'leftovers'))
+        self.assertIn(f'refuse {p} (remote-24-build): uncommitted files and unpushed commits (no upstream)', out)
+        self.assertTrue(p.exists())
+
+    def test_a_closed_tasks_dirty_workspace_with_no_upstream_already_in_main_is_saved_and_deleted(self):
+        p = Path(self.tmp.name) / 'remote-25-build'
+        git(self.repo, 'worktree', 'add', '-b', 'remote-25-build', str(p))
+        (p / 'a').write_text('changed')
+        out = self.run_cap('--save-leftovers', str(Path(self.tmp.name) / 'leftovers'))
+        self.assertIn(f'saved {p} leftovers', out)
+        self.assertFalse(p.exists())
+
     def test_open_task_names_an_open_tasks_workspace_and_its_checkout(self):
         p = self.worktree('remote-20-build')
         done = self.open_task(f'path:{p}', open_issues='20')
