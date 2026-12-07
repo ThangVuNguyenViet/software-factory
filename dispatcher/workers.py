@@ -466,11 +466,26 @@ def _caller(cmd) -> list:
     return ['--from', os.environ.get('DISPATCH_ORCA_FROM', 'bot:GOD')]
 
 
+# A machine's Orca runtime that does not answer the Mac (sf#731, ADR 0034): Orca's error codes, never the machine's name
+OUTAGE = re.compile(r'remote_runtime_unavailable|runtime_timeout|Could not connect to the remote Orca runtime|'
+                    r'Remote Orca runtime closed the connection', re.I)
+
+
 def _orca(cmd, machine: str = 'local') -> str:
+    """One Orca call. A call with --environment <m> to a machine already down this tick is not made; one that fails with an outage
+    error marks the machine down (reach.mark_down) and raises MachineDown. The Mac's own Orca failing stays an OrcaError."""
+    from . import reach
+    target = cmd[cmd.index('--environment') + 1] if '--environment' in cmd[:-1] else None
+    if target and target != 'local' and target in reach._down:
+        raise MachineDown(target, f'{target}: its Orca did not answer earlier this tick: {reach._down[target]}')
     full = ['orca', *cmd, *_caller(cmd)]
     done = subprocess.run(full, capture_output=True, text=True, check=False)
     if done.returncode:
-        raise OrcaError(f'{" ".join(full)}: {(done.stderr or done.stdout).strip()}')
+        message = f'{" ".join(full)}: {(done.stderr or done.stdout).strip()}'
+        if target and target != 'local' and OUTAGE.search(message):
+            reach.mark_down(target, (done.stderr or done.stdout).strip(), LOG_STATE)
+            raise MachineDown(target, message)
+        raise OrcaError(message)
     return done.stdout
 
 
@@ -587,7 +602,6 @@ def status(ref: WorkerRef) -> Status:
                   context_tokens=tokens if isinstance(tokens, int) else None, workspace=d.get('workspace'), state=d.get('state'))
 
 
-REMOTE_DOWN = re.compile(r'remote_runtime_unavailable|Could not connect to the remote Orca runtime', re.I)    # a machine's Orca is down (#727)
 GONE = re.compile(r'not found|no such|unknown|does not exist|consumer_fenced|fenced|gone', re.I)
 
 

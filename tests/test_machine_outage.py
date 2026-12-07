@@ -230,12 +230,10 @@ class Replay(World):
         self.assertEqual(code, 0, printed)
         paths = json.loads((out / 'paths.json').read_text())
         self.assertTrue(paths)
-        for path in paths:
-            end = path['steps'][-1]['state'] if isinstance(path, dict) else path[-1]['state']
-            with self.subTest(path=[s['action'] for s in (path['steps'] if isinstance(path, dict) else path)]):
-                for f in self.home.glob('**/*'):
-                    if f.is_file() and f.name in ('waiting.json', 'brother-vm.since', 'brother-vm'):
-                        f.unlink()
+        for k, path in enumerate(paths):
+            end = path['steps'][-1]['state']
+            with self.subTest(path=[s['action'] for s in path['steps']]):
+                self.home = self.root / f'god-{k}'      # a fresh dispatcher state per path: no gate cache skips the task
                 self.world('brother-vm', fail=DOWN if end['vm'] == 'down' else None)
                 if end['vm'] == 'down':
                     self.down_since(end['minutes'] * 15 + 0.1)

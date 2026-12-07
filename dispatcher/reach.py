@@ -16,6 +16,8 @@ def probe(machine: str) -> Tuple[bool, str]:
     """(reachable, why not): `ssh <machine> true`. The Windows machine's ssh default shell is wsl.exe, so this runs in its WSL too."""
     if machine == 'local':
         return True, ''
+    if machine in _down:            # its Orca does not answer this tick (sf#731): no work goes there, whatever ssh says
+        return False, f'its Orca does not answer: {_down[machine].splitlines()[0][:120] if _down[machine] else "no answer"}'
     if machine in _cache:
         return _cache[machine]
     try:
@@ -30,6 +32,7 @@ def probe(machine: str) -> Tuple[bool, str]:
 
 def forget() -> None:
     _cache.clear()
+    _down.clear()
 
 
 def short(why: str) -> str:
@@ -73,19 +76,66 @@ def say_once(machine: str, why: str, state: Optional[Path], now: Optional[float]
     return True
 
 
+
+# ---- Orca outages (sf#731, ADR 0034) ------------------------------------------------------------------------------------------------
+# A machine whose Orca does not answer (workers.MachineDown) is down for the rest of the tick: one failed call per machine per tick, its
+# tasks wait, nothing is placed there. When it went down is kept in <state>/unreachable/<machine>.since across ticks, for the owner's
+# waiting-list line after 30 minutes; a tick in which the machine is not down clears it.
+
+_down: dict = {}
+
+
+def _since(machine: str, state: Optional[Path]) -> Optional[Path]:
+    return Path(state) / 'unreachable' / f'{machine}.since' if state else None
+
+
 def mark_down(machine: str, why: str, state: Optional[Path], now: Optional[float] = None) -> None:
-    """STUB(sf#731)"""
+    """This tick: the machine's Orca does not answer. The first time it went down is kept; said at most once an hour."""
+    now = time.time() if now is None else now
+    first = machine not in _down
+    _down[machine] = why
+    mark = _since(machine, state)
+    if mark is not None and not mark.exists():
+        mark.parent.mkdir(parents=True, exist_ok=True)
+        mark.write_text(str(now))
+    if first:
+        say_once(machine, f'its Orca does not answer: {why.splitlines()[0][:160] if why else "no answer"}', state, now)
 
 
 def down(machine: str) -> bool:
-    """STUB(sf#731)"""
-    return False
+    """Down this tick: its Orca did not answer, or ssh could not reach it. Local never is."""
+    if machine == 'local':
+        return False
+    return machine in _down or (machine in _cache and not _cache[machine][0])
 
 
 def back_up(machine: str, state: Optional[Path]) -> None:
-    """STUB(sf#731)"""
+    """The machine answers again: its waiting-list line goes."""
+    mark = _since(machine, state)
+    if mark is not None:
+        try:
+            mark.unlink()
+        except OSError:
+            pass
+
+
+def known_down(state: Optional[Path]) -> list:
+    """The machines with a first-down time on record."""
+    folder = Path(state) / 'unreachable' if state else None
+    return sorted(p.name[:-len('.since')] for p in folder.glob('*.since')) if folder and folder.is_dir() else []
 
 
 def outages(state: Optional[Path], now: Optional[float] = None, after_minutes: int = 30, tasks: Optional[dict] = None) -> list:
-    """STUB(sf#731)"""
-    return []
+    """[{machine, since, tasks}]: the machines down this tick for `after_minutes` or more, for the owner's waiting list."""
+    now = time.time() if now is None else now
+    out = []
+    for machine in known_down(state):
+        if machine not in _down:
+            continue
+        try:
+            since = float(_since(machine, state).read_text())
+        except (OSError, ValueError):
+            continue
+        if now - since >= after_minutes * 60:
+            out.append({'machine': machine, 'since': since, 'tasks': (tasks or {}).get(machine, 0)})
+    return out

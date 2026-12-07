@@ -10,11 +10,11 @@ Init == vm = "up" /\ minutes = 0 /\ line = FALSE /\ filed = FALSE /\ placed = FA
 
 \* handler: dispatcher/workers.py#_orca, dispatcher/reach.py#mark_down
 OrcaGoesDown == vm = "up" /\ vm' = "down" /\ minutes' = 0 /\ UNCHANGED <<line, filed, placed>>
-\* handler: dispatcher/reach.py#back_up, bin/dispatch#tick
+\* handler: dispatcher/reach.py#back_up, bin/dispatch#outage_lines
 OrcaComesBack == vm = "down" /\ vm' = "up" /\ line' = FALSE /\ minutes' = 0 /\ UNCHANGED <<filed, placed>>
 
 \* a task on a down machine waits
-\* handler: bin/dispatch#tick, dispatcher/reach.py#outages
+\* handler: bin/dispatch#tick, bin/dispatch#outage_lines, dispatcher/reach.py#outages
 TickWaits == vm = "down" /\ minutes < MaxMin /\ minutes' = minutes + 1
              /\ line' = (minutes + 1 >= Notice) /\ UNCHANGED <<vm, filed, placed>>
 \* handler: dispatcher/place.py#read
