@@ -1,8 +1,10 @@
 """#709 (ADR 0031): the merge gate while main moves, docs/models/merge-gate/MergeGate.tla, checked with the statechart skill and tied to
 the code.
 
-  - TLC: with the pre-merge check (proposed.cfg) "no Merge click lands on a conflict a tick has already seen" holds; without it
-    (today.cfg) it breaks in 4 steps;
+  - TLC: with the pre-merge check (proposed.cfg) "no merge is tried on a conflicting head" and "only the owner's Merge merges" hold;
+    without it (today.cfg) the first breaks. The owner's Merge is taken at any time and stands through every update (owner, 7 Dec 2026).
+    With GitHub's branch update before the implementor (#758, ADR 0035) "no build round without a real overlap" holds too; without the
+    update (before-update.cfg) it breaks in 3 steps;
   - (a) every function that writes the merge gate's modelled state (the owner's Merge, a conflict hand-back, the merge, the page's
     Merge off and back on, GitHub's mergeable read) is an action's handler or an `outside` line, and every handler exists;
   - (b) every path of paths.json, and today's bug path, replays through bin/dispatch with the fake gh answering MERGEABLE or
@@ -27,9 +29,9 @@ from test_dispatch_tracer import REPO, Dispatch  # noqa: E402
 from test_lifecycle_model import STATECHART, tools  # noqa: E402
 
 MODEL = ROOT / 'docs' / 'models' / 'merge-gate'
-WRITES = (r"ledger\.record_approval\(task, 'merge'|CONFLICT_NOTE|merge\.run\(|merge\.mergeable\(|reviewsession\.(hold|repin)\("
-          r"|ledger\.finish\(")
-DISPATCHER_STEPS = ('Verified', 'TickSeesConflict', 'TryMerge', 'Done')      # what one tick of the code may run several of
+WRITES = (r"ledger\.record_approval\(task, 'merge'|CONFLICT_NOTE|merge\.run\(|merge\.mergeable\(|merge\.update_branch\("
+          r"|reviewsession\.(hold|repin)\(|ledger\.finish\(")
+DISPATCHER_STEPS = ('Verified', 'GitHubUpdates', 'TickSeesConflict', 'TryMerge', 'Done')      # what one tick of the code may run several of
 PHASE = {'verify': 'verifying', 'merge-gate': 'waiting', 'build': 'updating', 'done': 'merged'}
 
 
@@ -52,10 +54,15 @@ class MergeGateModel(unittest.TestCase):
     def test_the_rule_holds_with_the_check_and_breaks_without_it(self):
         code, _, printed = checked('proposed')
         self.assertEqual(code, 0, printed)
-        self.assertIn('NoMergeClickOnKnownConflict', printed.split('## Rules that hold')[1])
+        held = printed.split('## Rules that hold')[1]
+        self.assertIn('NoMergeTriedOnConflict', held)
+        self.assertIn('MergedOnlyOnMerge', held)
         code, _, printed = checked('today')
-        self.assertIn('## NoMergeClickOnKnownConflict breaks', printed)
-        self.assertIn('The shortest path has 4 steps', printed)
+        self.assertIn('## NoMergeTriedOnConflict breaks', printed)
+        self.assertIn('NoBuildRoundWithoutOverlap', held)
+        code, _, printed = checked('before-update')
+        self.assertIn('## NoBuildRoundWithoutOverlap breaks', printed)
+        self.assertIn('The shortest path has 3 steps', printed)
 
     def test_a_every_function_that_moves_the_merge_gate_is_in_the_model(self):
         _, out, printed = checked('proposed')
@@ -74,7 +81,7 @@ class Replay(Dispatch):
         cls.model = json.loads((out / 'model.json').read_text())
         cls.paths = json.loads((out / 'paths.json').read_text())
         _, today, _ = checked('today')
-        cls.bug = [p for p in json.loads((today / 'paths.json').read_text()) if p['kind'] != 'action']
+        cls.bug = [p for p in json.loads((today / 'paths.json').read_text()) if p['kind'] != 'action']   # unused: kept for the chart
 
     def start(self):
         self.seed(issue(step='verify', labels=['approved:grill'], comments=[block([worker('build', 'build')], {'pr': '12', 'review-page': '/tmp/page'})]),
@@ -96,18 +103,21 @@ class Replay(Dispatch):
         if self.db()['prs']['12'].get('mergeable') == 'CONFLICTING':
             self.seen = True
 
-    def act(self, action):
-        if action == 'MainMoves':
-            self.set_pr(mergeable='CONFLICTING')
+    def act(self, action, state=None):
+        if action == 'MainMoves':       # GitHub's branch update conflicts exactly when the model says the overlap is real (#758)
+            self.set_pr(mergeable='CONFLICTING', update='conflict' if state is None or state['overlap'] else 'ok')
             self.seen = False
-        elif action in ('Verified', 'TickSeesConflict', 'TryMerge'):
+        elif action in DISPATCHER_STEPS and action != 'Done':
             self.assertEqual(self.run_cli('tick').returncode, 0)
             self.ticked()
         elif action == 'OwnerMerge':
             known = self.seen
+            ships = len(self.calls('ship'))
             done = self.run_cli('review-answer', f'{REPO}#7', '--head', self.db()['prs']['12']['head'], '--choice', 'merge', '--note', '')
-            if done.returncode == 0:      # NoMergeClickOnKnownConflict, on the code: no click is taken on a conflict a tick has seen
-                self.assertFalse(known, 'the page took a Merge click on a conflict a tick had already seen')
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)     # Merge is always taken (owner, 7 Dec 2026)
+            self.assertIn('approved:merge', self.labels())
+            if known:                     # NoMergeTriedOnConflict on the code: a click on a known conflict merges nothing yet
+                self.assertEqual(len(self.calls('ship')), ships)
             self.ticked()
         elif action == 'WorkerUpdates':     # the build worker merges main, resolves and pushes; the PR's own change is the same
             self.heads += 1
@@ -139,7 +149,7 @@ class Replay(Dispatch):
                 if step['action'] == 'OwnerMerge':
                     self.act('OwnerMerge')        # the code is past the model here: the click must be refused or harmless
                 continue
-            self.act(step['action'])
+            self.act(step['action'], step['state'])
             got = self.code_state()
             if check_states:
                 self.assertIn(got, self.reach(step['state']), f'after {step["action"]}')
@@ -151,15 +161,19 @@ class Replay(Dispatch):
             with self.subTest(path=path['covers']):
                 self.replay(path)
 
-    def test_b_todays_bug_path_cannot_happen_in_the_code(self):
-        # today.cfg: another PR merges, the head is verified, a tick runs, the owner clicks Merge on a conflict the tick has seen
-        self.assertEqual(len(self.bug), 1)
-        self.assertEqual([s['action'] for s in self.bug[0]['steps'][1:]], ['MainMoves', 'Verified', 'TickSeesConflict', 'OwnerMerge'])
-        self.replay(self.bug[0], check_states=False)
-        self.assertIn('step:build', self.labels())        # the tick handed it back; the click was refused
-        self.assertNotIn('approved:merge', self.labels())
+    def test_b_a_merge_on_a_known_conflict_is_kept_and_merges_after_the_update(self):
+        # owner, 7 Dec 2026: Merge stays on while the PR is updated with main and merges once the update lands
+        self.start()
+        self.act('Verified')
+        self.set_pr(mergeable='CONFLICTING')
+        self.act('TickSeesConflict')
+        self.assertIn('step:build', self.labels())
+        self.act('OwnerMerge')
         self.assertEqual(self.calls('ship'), [])
-
+        self.act('WorkerUpdates')
+        for _ in range(3):
+            self.run_cli('tick')
+        self.assertIn('step:done', self.labels())
 
 if __name__ == '__main__':
     unittest.main()

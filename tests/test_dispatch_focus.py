@@ -27,7 +27,7 @@ class Focus(Dispatch):
         done = self.run_cli('tick')
         self.assertIn('gate-open', [a['action'] for a in self.actions(done)])
         self.assertEqual(self.calls('open'), [['open', '-g', '-a', 'Google Chrome', URL]])
-        self.assertEqual([c for c in self.calls('ssh') if 'wt-cap' not in c[2] and c[-1] != 'true'], [])
+        self.assertEqual([c for c in self.calls('ssh') if 'wt-cap' not in c[2] and 'libexec/contain' not in c[-1] and c[-1] != 'true'], [])
         again = self.run_cli('tick')
         self.assertEqual(len(self.calls('open')), 1)
         self.assertNotIn('gate-open', [a['action'] for a in self.actions(again)])     # the gate's line is written once, when its page opens
@@ -35,7 +35,7 @@ class Focus(Dispatch):
     def test_a_vm_grill_page_gets_a_tunnel_before_it_opens(self):
         self.ready(machine='brother-vm')
         self.run_cli('tick')
-        calls = [c for c in self.db()['calls'] if c[0] in ('ssh', 'open') and 'wt-cap' not in ' '.join(c) and c[-1] != 'true']
+        calls = [c for c in self.db()['calls'] if c[0] in ('ssh', 'open') and 'wt-cap' not in ' '.join(c) and 'libexec/contain' not in ' '.join(c) and c[-1] != 'true']
         self.assertEqual([c[0] for c in calls], ['ssh', 'open'])
         self.assertIn('4317:localhost:4317', calls[0])
         self.assertEqual(calls[0][-1], 'brother-vm')
@@ -95,6 +95,6 @@ class ReviewPage(Dispatch):
         self.run_cli('tick')
         mac = self.root / 'review-staging' / 'app-pr-12' / 'index.html'
         self.assertEqual(self.calls('open'), [['open', '-g', '-a', 'Google Chrome', mac.resolve().as_uri()]])
-        self.assertEqual([c for c in self.calls('ssh') if 'wt-cap' not in c[2] and c[-1] != 'true'], [])
+        self.assertEqual([c for c in self.calls('ssh') if 'wt-cap' not in c[2] and 'libexec/contain' not in c[-1] and c[-1] != 'true'], [])
         self.run_cli('tick')
         self.assertEqual(len(self.calls('open')), 1)

@@ -3,6 +3,8 @@ nothing from the dispatcher, so it still works under an interpreter that cannot 
 from __future__ import annotations
 
 import importlib
+import re
+from pathlib import Path
 import os
 import time
 import json
@@ -83,4 +85,42 @@ def renamed_repos(repos, gh=None) -> list:
         if real and real.lower() != repo.lower():
             twice = ' and it is listed under both names' if any(r.lower() == real.lower() for r in repos) else ''
             out.append(f'repo {repo} is now {real} on GitHub{twice}: list it once, as {real}, in dispatcher.yaml')
+    return out
+
+
+GOD_PATH = re.compile(r'~/\.orca/bots/god/([A-Za-z0-9_.\-/]+)')
+GOD_PATH_SOURCES = ('sdlc', 'dispatcher', 'bin', 'libexec', 'AGENTS.md')     # the briefs, the scripts they run, and the managed AGENTS block
+CHAT_ONLY = ('.pi', 'venv', 'wiki')          # GOD's chat, its Python and the dream's wiki live only where GOD's chat does (the Mac)
+WRITTEN_ON_USE = ('state', 'leftovers')      # created by the first write: the folder they go in must exist
+
+
+def god_paths_check(sf=None, god=None) -> list:
+    """#697: one line per ~/.orca/bots/god/<path> that software-factory's briefs and scripts name and this machine lacks (a worker on
+    brother-vm ran its critic step with no review-gate.mjs). sf-install --check prints them, so `dispatch doctor` shows them per machine."""
+    sf = Path(sf or os.environ.get('SOFTWARE_FACTORY') or '~/Workspace/software-factory').expanduser()
+    god = Path(god or os.environ.get('GOD_HOME') or '~/.orca/bots/god').expanduser()
+    chat = (god / '.pi' / 'extensions' / 'god-router.ts').exists()
+    named = {}
+    for top in GOD_PATH_SOURCES:
+        root = sf / top
+        files = [root] if root.is_file() else sorted(p for p in root.rglob('*') if p.is_file()) if root.is_dir() else []
+        for f in files:
+            if '__pycache__' in f.parts or f.name.startswith('test_') or '.test.' in f.name:
+                continue
+            try:
+                text = f.read_text(errors='replace')
+            except OSError:
+                continue
+            for m in GOD_PATH.finditer(text):
+                rel = m.group(1).rstrip('./-')
+                if rel:
+                    named.setdefault(rel, f.relative_to(sf).as_posix())
+    out = []
+    for rel, where in sorted(named.items()):
+        first = rel.split('/')[0]
+        if first in CHAT_ONLY and not chat:
+            continue
+        need = god / rel if first not in WRITTEN_ON_USE else (god / rel).parent
+        if not need.exists():
+            out.append(f'GOD path ~/.orca/bots/god/{rel}: missing (named in {where}); run sf-install')
     return out

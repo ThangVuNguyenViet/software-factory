@@ -80,15 +80,17 @@ def load(state: Path, folds: bool = False) -> list:
 
 def stats(state: Path, since: float = 0) -> dict:
     rows = [r for r in load(state) if time.mktime(time.strptime(r['at'], '%Y-%m-%dT%H:%M:%S')) >= since]
-    return {'routed_to_open_session': sum(1 for r in rows if r['to'] != 'new'), 'new_session': sum(1 for r in rows if r['to'] == 'new'),
-            'redirected_by_owner': sum(1 for r in rows if r.get('redirect_of'))}
+    return {'routed_to_open_session': sum(1 for r in rows if r['to'] not in ('new', 'adhoc')),
+            'new_session': sum(1 for r in rows if r['to'] == 'new'),
+            'redirected_by_owner': sum(1 for r in rows if r.get('redirect_of')),
+            'adhoc': sum(1 for r in rows if r['to'] == 'adhoc')}      # owner, 7 Dec 2026: work no ticket fits, done by GOD or one worker
 
 
 def round_message(into, idea: str, why: str, origin: str) -> str:
     return (f'Task {into.id}: a new idea for this design, sent by GOD (ADR 0026; why here: {why}). From: {origin}.\n\n> '
             + idea.replace('\n', '\n> ') +
             f'\n\nAdd it to your grill page as a new round and grill it like the rest. When the owner approves it, file it with '
-            f'`bin/dispatch file-change "<the ticket>" --repo {into.repo} --from <your dispatch id> --parent {into.number} [--blocked-by <#N>]`, with its '
+            f'`bin/dispatch file-change "<the ticket>" --repo {into.repo} --from <your dispatch id> --parent {into.number} --blocked-by <#N|none>`, with its '
             f'state comment and the design doc link. If it is not about this design, say so on the page; the owner decides.\n')
 
 

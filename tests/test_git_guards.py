@@ -99,6 +99,57 @@ class OpenTaskWorkspace(unittest.TestCase):
             self.assertEqual(self.run_hook(command).returncode, 0, command)
 
 
+# sf#744: the check's every answer, as `libexec/wt-cap --open-task` gives it ($FAKE_ANSWER), and a check that does not run at all
+ANSWERING_WT_CAP = """#!/bin/sh
+case "$FAKE_ANSWER" in
+  open) printf 'o/r#5\t~/Workspace/r\n'; exit 0;;
+  not) exit 1;;
+  cannot) echo 'cannot tell: orca worktree show failed (exit 1: Orca is not running)'; exit 3;;
+  crash) echo 'Traceback (most recent call last):' >&2; exit 2;;
+  notab) echo 'o/r#5'; exit 0;;
+esac
+exit 9
+"""
+SELECTOR_FORMS = (
+    'orca worktree rm --worktree path:/w/x-build', 'orca worktree rm --worktree name:x-build', 'orca worktree rm --worktree branch:o/x-build',
+    'orca worktree rm --worktree id:repo-1::/w/x-build', 'orca worktree rm --worktree issue:5 --environment brother-vm',
+    'orca worktree rm --worktree identity:wt2:vm:abc', 'orca worktree rm --worktree folder:f1', 'git worktree remove x-build',
+    'cd /w/x-build && git worktree remove .', 'git -C /w worktree remove x-build',
+)
+ANSWERS = {'open': 'refused', 'not': 'runs', 'cannot': 'refused', 'crash': 'refused', 'notab': 'refused', 'missing': 'refused'}
+
+
+class OpenTaskCheckFailsClosed(unittest.TestCase):
+    """sf#744 (critic on PR #726): a removal runs only when the open-task check answers "not a task's" (exit 1); any other answer, or
+    no answer, refuses it, for every selector form."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.fake = Path(tmp.name) / 'wt-cap'
+        self.fake.write_text(ANSWERING_WT_CAP)
+        self.fake.chmod(0o755)
+
+    def run_hook(self, command, answer):
+        tool = str(self.fake.parent / 'no-such-wt-cap') if answer == 'missing' else str(self.fake)
+        payload = json.dumps({'tool_input': {'command': command}, 'cwd': '/work'})
+        return subprocess.run([str(GUARDRAIL)], input=payload, capture_output=True, text=True, check=False,
+                              env=dict(os.environ, GUARDRAIL_WT_CAP=tool, FAKE_ANSWER=answer))
+
+    def test_only_not_a_tasks_workspace_runs(self):
+        for answer, outcome in ANSWERS.items():
+            for command in SELECTOR_FORMS:
+                with self.subTest(answer=answer, command=command):
+                    done = self.run_hook(command, answer)
+                    self.assertEqual(done.returncode, 0 if outcome == 'runs' else 2, done.stderr)
+
+    def test_cannot_tell_names_what_failed_and_the_way_on(self):
+        done = self.run_hook('orca worktree rm --worktree issue:5 --environment brother-vm', 'cannot')
+        self.assertIn("cannot tell whether issue:5 is an open task's workspace (orca worktree show failed (exit 1: Orca is not running))",
+                      done.stderr)
+        self.assertIn('retry, or leave it to the cleanup: libexec/wt-cap --repo <repo> --orca', done.stderr)
+
+
 class PrePush(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
