@@ -58,6 +58,9 @@ sync:   # git checkouts (software-factory itself) are never synced: each machine
 # ADR 0035 item 11 (owner, 7 Dec 2026): what the sweep (libexec/proc-reap, run by `dispatch sweep` on each machine's timer) never ends,
 # as regexes on a process's command line: Orca's server, the dispatcher loop, GOD's router, ssh tunnels, cloudflared, Postgres, Docker.
 # Page servers on the waiting list are held by the holds, not by this list.
+# ADR 0035 item 8 (sf#801): `fixed` lists kinds of process a change stopped leaking, each {kind, ref, at}: kind is part of the kind
+# `dispatch doctor` shows for what a sweep ended (e.g. `diff-stream`), ref the change, at when it reached the machines (ISO 8601).
+# A fix PR adds its entry; when a sweep ends that kind again, started after `at`, the owner gets one waiting-list line, once.
 sweep:
   allow: ['orca-server|orcad|/orca/', 'bin/dispatch', 'god-router|[.]pi/router/', '(^|/)ssh( |$)|sshd|autossh', 'cloudflared', 'postgres', 'docker|containerd']
 retro: { sample: 5 }   # #561: on merge about one task in five gets a retro worker (friction always); 0 turns it off; dispatcher/retro.py

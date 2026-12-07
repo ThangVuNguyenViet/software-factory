@@ -36,7 +36,7 @@
                                                                send-back sends the note to the primary thread, hold records it
   dispatch review-reply <owner/repo#n> --text T [--to ID]      the primary thread's reply to a comment on the review page; the page shows it
                                                                a known failure (escalation mail: network, no worker_done, worker-start refused, setup) is handled too: #560
-  dispatch doctor [--config F]                                 validate dispatcher.yaml; report `sync:` paths, sf-install drift and, per machine, reachable / tools / auth / repos (exit 1)
+  dispatch doctor [--config F]                                 validate dispatcher.yaml; report `sync:` paths, sf-install drift and, per machine, reachable / tools / auth / repos (exit 1), then its load, swap and what its sweep ended
   dispatch worker-done <task> --role prototype --preview URL  the prototype step's page; the owner gets it in Chrome with Go / Change
   dispatch test-evidence <task> [--repo-dir D] [--base REF]    the PR's declared evidence checked from git: each Red test failed at its own commit for the behaviour and
                                                                passes at the head, assertion-free tests, static flags and mutation facts for the critic; writes red.json for the page
@@ -163,7 +163,7 @@ def loop_failing(state: Path, text: str, key: str) -> None:
 
 def housekeeping(config, root: Path, dry_run: bool = False) -> None:
     """Every 10 minutes (the fast tick reads issues and acts every minute): wt-cap on every machine over ssh, the sweep's holds pushed to
-    every machine, the rules sync, wiki lint, doctor."""
+    every machine, the rules sync, wiki lint, the sweep's leak watch (one waiting-list line when a fixed leak comes back), doctor."""
     off = reach.offline(config)            # a machine whose ssh fails is one line this round and nothing runs against it
     wtcap.run(config, root, dry_run, off)  # finished workspaces go on both machines
     if not dry_run:                        # ADR 0035: each machine sweeps itself on its timer; the Mac hands them what only it knows
@@ -186,6 +186,12 @@ def housekeeping(config, root: Path, dry_run: bool = False) -> None:
             print(json.dumps({'action': 'wiki-lint'}))
     except workers.OrcaError as err:
         print(f'dispatch: wiki-lint: {err}', file=sys.stderr, flush=True)
+    try:        # sf#801, ADR 0035 item 8: silent unless a kind of process dispatcher.yaml names as fixed leaks again
+        if machinecheck.watch(config, root, off):
+            print(json.dumps({'action': 'leak-again'}))
+            attend(root)
+    except Exception as err:        # noqa: BLE001 - the watch never stops housekeeping
+        print(f'dispatch: leak watch: {type(err).__name__}: {err}', file=sys.stderr, flush=True)
     code, text = doctor.report()
     lines = [text] if code else [f'drift: {l}' for l in (sync.drift(config, off) if config.sync else [])]
     for line in lines:
@@ -1645,6 +1651,13 @@ def carry_out_ask(config, state: Path, ask_id: str, ask: dict, label: str, text:
             trust.answer(state, ask['repo'], ask['change_kind'], label)
         elif kind == 'unreviewed' and label == 'Revert':
             ledger.gh('pr', 'revert', str(ask['pr']), '-R', ask['repo'])
+        elif kind == 'leak' and label == 'File a fix':     # sf#801, ADR 0035 item 8: a kind of process leaks again after its fix
+            out = sessions.file_change(state, config.home_repo, f'{ask["leak_kind"]} processes leak again after {ask["leak_ref"] or "their fix"}: '
+                                       f'the sweep ended ones that started after the fix, on {ask.get("leak_on", "")}. Find why they are left '
+                                       f'behind again and stop it; record the new fix in dispatcher.yaml sweep.fixed.\n\n{ask.get("context", "")}',
+                                       'fix: the sweep leak watch (ADR 0035 item 8)')
+            if not out.get('ok'):
+                return {'ok': False, 'error': str(out.get('error'))[:300]}
         elif kind == 'stuck' and task is not None and label == 'Open session':
             ref = primary_ref(task)
             if ref is not None:

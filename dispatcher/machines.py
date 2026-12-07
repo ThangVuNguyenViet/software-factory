@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shlex
 import subprocess
+import time
 from pathlib import Path
 from typing import List, Optional, Tuple
 
@@ -27,7 +28,7 @@ def script(wt_cap) -> str:
 def check(name: str, machine, fixed=()) -> Tuple[bool, List[str], Optional[dict]]:
     """(ok, lines, health) for one remote machine: its tools, auth and repos, then its load, swap and sweep (dispatcher/health.py, sent
     on stdin and run there, so it reads that machine's own log). health is None when the machine cannot be reached or cannot run it."""
-    remote = f'{{ {script(machine.wt_cap)}; }} </dev/null; python3 - {shlex.quote(STATE)} {shlex.quote(json.dumps(list(fixed)))}'
+    remote = f'{{ {script(machine.wt_cap)}; }} </dev/null; {probe_command(fixed)}'
     try:
         done = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', name, remote], input=HEALTH_SOURCE,
                               capture_output=True, text=True, check=False, timeout=60)
@@ -64,6 +65,65 @@ def report(config, state=None) -> Tuple[bool, List[str]]:
     return ok, lines
 
 
+def probe_command(fixed=()) -> str:
+    """The shell that runs dispatcher/health.py (on stdin) on the machine."""
+    return f'python3 - {shlex.quote(STATE)} {shlex.quote(json.dumps(list(fixed)))}'
+
+
+def fetch(name: str, fixed=(), state=None) -> Optional[dict]:
+    """One machine's health; local is read here, another machine over ssh. None when it cannot be read."""
+    if name == 'local':
+        return health.probe(state or STATE, fixed)
+    try:
+        done = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', name, probe_command(fixed)], input=HEALTH_SOURCE,
+                              capture_output=True, text=True, check=False, timeout=60)
+        return json.loads(done.stdout.strip().splitlines()[-1]) if done.returncode == 0 and done.stdout.strip() else None
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+
+
+TOLD = 'leak-told.json'     # in the state folder: the fixes whose leak the owner was already told about
+
+
 def watch(config, state, skip=(), now=None) -> list:
-    """STUB(sf#801)"""
-    return []
+    """ADR 0035 item 8, run by housekeeping on the Mac: the owner hears nothing while the sweep does its job; for each sweep.fixed entry
+    whose kind of process a machine's sweep ended again, started after the fix, one ask on the waiting list, once per fix. The asks made."""
+    fixed = list(config.sweep_fixed or ())
+    if not fixed:
+        return []
+    from . import askpage
+    state = Path(state)
+    found = {}
+    for name in config.machines:
+        if name in skip:
+            continue
+        got = fetch(name, fixed, state if name == 'local' else None)
+        for row in ((got or {}).get('sweep') or {}).get('again') or ():
+            found.setdefault((row['kind'], row['ref']), []).append((name, row))
+    try:
+        told = set(json.loads((state / TOLD).read_text()))
+    except (OSError, ValueError, TypeError):
+        told = set()
+    made = []
+    for (kind, ref), where in found.items():
+        key = f'leak:{kind}:{ref}'
+        if key in told:
+            continue
+        on = ', '.join(f'{name} ({row["count"]})' for name, row in where)
+        fix = next((f for f in fixed if f['kind'] == kind and f['ref'] == ref), {})
+        question = f'{kind} processes leak again after {ref or "their fix"}: file a fix?'
+        context = (f'The sweep ends what no open task or waiting page holds (ADR 0035). {ref or "A change"} stopped {kind} processes from '
+                   f'being left behind; since then the sweep has ended {kind} processes again that started after the fix, on {on} '
+                   f'(the number of processes on each machine). `dispatch doctor` shows what each sweep ended.'
+                   + (f'\nFix recorded at {time.strftime("%Y-%m-%d %H:%M", time.localtime(fix["at"]))}.' if fix else '')
+                   + '\nRefs: dispatcher.yaml sweep.fixed, <state>/proc-reap.log on each machine')
+        ask = askpage.create(state, key, 'leak', question,
+                             askpage.options_of([f'File a fix (recommended) | a ticket to find why {kind} leaks again goes to the dispatcher',
+                                                 'Seen | nothing more; it comes back only after the next fix is recorded']),
+                             context, title=f'{kind} leaks again', extra={'leak_kind': kind, 'leak_ref': ref, 'leak_on': on})
+        told.add(key)
+        if ask is not None:
+            made.append(ask)
+    if made:
+        (state / TOLD).write_text(json.dumps(sorted(told)))
+    return made

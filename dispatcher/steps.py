@@ -91,6 +91,7 @@ class Config:
     judge_sample: int = 0             # #660: one merged task in this many gets the judge (0 = none)
     sync: Tuple[str, ...] = ()        # #578: paths the Mac copies to every other machine on each tick (dispatcher/sync.py)
     sweep_allow: Tuple[str, ...] = ()  # ADR 0035 item 11: regexes on a command line the sweep never ends (dispatcher/reap.py)
+    sweep_fixed: Tuple[dict, ...] = ()  # ADR 0035 item 8: [{kind, ref, at: epoch}] kinds of process a change stopped leaking (dispatcher/machines.py watch)
 
     @property
     def home_repo(self) -> str:
@@ -186,8 +187,26 @@ def parse(data: dict) -> Config:
                   small_context_tokens=(data.get('resume') or {}).get('small_context_tokens', 50000),
                   format=fmt.Limits.from_dict(data.get('format')), max_rework=max_rework, max_spend_usd=max_spend, sync=tuple(data.get('sync') or ()),
                   sweep_allow=tuple(str(a) for a in (data.get('sweep') or {}).get('allow') or ()),
+                  sweep_fixed=tuple(parse_fixed(f) for f in (data.get('sweep') or {}).get('fixed') or ()),
                   retro_sample=int((data.get('retro') or {}).get('sample', 0)),
                   judge_sample=int((data.get('judge') or {}).get('sample', 0)))
+
+
+def parse_fixed(entry) -> dict:
+    """sweep.fixed: {kind, ref, at}: `kind` is part of the kind `dispatch doctor` shows for what the sweep ended (`diff-stream`,
+    `grill-with-ui server`), `ref` the change that fixed it, `at` when that fix reached the machines (ISO 8601; with no zone, the local
+    time of the machine running the dispatcher)."""
+    import datetime
+    if not isinstance(entry, dict) or not entry.get('kind') or not entry.get('at'):
+        raise ConfigError(f'dispatcher.yaml: sweep.fixed entries are {{kind, ref, at}}: {entry!r}')
+    at = entry['at']
+    try:
+        when = at if isinstance(at, (datetime.date, datetime.datetime)) else datetime.datetime.fromisoformat(str(at))
+    except ValueError:
+        raise ConfigError(f'dispatcher.yaml: sweep.fixed {entry["kind"]}: at must be an ISO date or time, not {at!r}') from None
+    if not isinstance(when, datetime.datetime):
+        when = datetime.datetime(when.year, when.month, when.day)
+    return {'kind': str(entry['kind']), 'ref': str(entry.get('ref') or ''), 'at': when.timestamp()}
 
 
 def load_config(path=None) -> Config:
