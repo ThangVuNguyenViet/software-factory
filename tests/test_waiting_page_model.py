@@ -21,7 +21,7 @@ from pathlib import Path
 
 from tests.test_lifecycle_model import ROOT, STATECHART, tools
 from tests.test_pagekeeper import FAKE, Page
-from dispatcher import askpage, focus, ledger, needsyou, pagekeeper, workers
+from dispatcher import askpage, ledger, needsyou, pagekeeper, workers
 
 MODEL = ROOT / 'models' / 'waiting-page'
 WRITES = r'WAITING\.(append|extend)\(|write_waiting\(|set_reachable\(|still_listed\('

@@ -167,7 +167,7 @@ def write_waiting(state, items: list, now: Optional[float] = None) -> None:
 
 
 def set_reachable(state, marks: dict) -> None:
-    """#764: mark each listed page by whether it answers from the Mac ({key: bool}, from the page keeper); the list keeps every page."""
+    """sf#764: mark each listed page by whether it answers from the Mac (key to answers or not, from the page keeper); the list keeps every page."""
     try:
         data = json.loads(waiting_file(state).read_text())
     except (OSError, ValueError):
