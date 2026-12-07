@@ -2,6 +2,7 @@
 repo goes through bin/ship merge. ADR 0018: a docs-only PR merges with gh."""
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -16,7 +17,7 @@ class MergeError(Exception):
 
 def command(repo: str, number, head: str, docs_only: bool) -> list:
     if docs_only or repo in GH_REPOS:
-        return ['gh', 'pr', 'merge', str(number), '-R', repo, '--merge', '--match-head-commit', head]
+        return ['gh', 'pr', 'merge', str(number), '-R', repo, '--merge']    # never pinned to a head (owner, 7 Dec 2026)
     return [os.environ.get('DISPATCH_SHIP') or str(SHIP), 'merge', str(number), '--commit', head, '--repo', repo]
 
 
@@ -40,7 +41,7 @@ FAILS_BEFORE_OWNER = 3      # any other merge failure retries on the next tick; 
 
 
 def head_moved(err: Exception) -> bool:
-    """The PR moved between the tick's read and the merge (gh --match-head-commit): the new head is verified again."""
+    """Kept for old ledger notes only: no merge is pinned to a head any more (owner, 7 Dec 2026), so this never happens."""
     return any(w in str(err) for w in HEAD_MOVED_WORDS)
 
 
@@ -52,3 +53,17 @@ def reason(err: Exception) -> str:
         if at >= 0:
             return text[at:].strip()
     return text.split(': ', 1)[-1].strip()
+
+
+MERGEABLE = {'MERGEABLE': 'clean', 'CONFLICTING': 'conflicting'}
+
+
+def mergeable(repo: str, number) -> str:
+    """The pre-merge check's read (ADR 0031): GitHub's mergeable state of the PR. MERGEABLE -> 'clean', CONFLICTING -> 'conflicting';
+    UNKNOWN (GitHub has not computed it yet, as for a while after main moves) or a failed read -> 'unknown', looked at again next tick."""
+    from .ledger import GhError, gh
+    try:
+        got = json.loads(gh('pr', 'view', str(number), '-R', repo, '--json', 'mergeable') or '{}')
+    except (GhError, ValueError):
+        return 'unknown'
+    return MERGEABLE.get(str(got.get('mergeable') or '').upper(), 'unknown') if isinstance(got, dict) else 'unknown'

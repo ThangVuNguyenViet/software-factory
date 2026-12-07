@@ -26,10 +26,9 @@ function jsonLines(stdout) {
 }
 
 // Returns { handled, log } . handled true => the model is skipped for this input.
-export function route(text, run, orca = null) {
-  if (text.length < 600 && text.includes(NEEDS_YOU_NUDGE)) {     // Orca may wrap an automation's prompt in its own header lines
-    const results = orca ? syncNeedsYou(run, orca) : []
-    return { handled: true, log: JSON.stringify({ action: 'needs-you-sync', ops: results.length, failed: results.filter((r) => !r.ok).length }) + '\n' }
+export function route(text, run) {
+  if (text.length < 600 && text.includes(NEEDS_YOU_NUDGE)) {     // the retired automation's prompt (owner, 6 Dec 2026): a leftover is dropped
+    return { handled: true, log: JSON.stringify({ action: 'needs-you-nudge-dropped', why: 'the sync runs on a file watch now' }) + '\n' }
   }
   if (isItemsMail(text)) return { handled: false, log: '' }
   if (!isMail(text)) return { handled: false, log: '' }
@@ -40,13 +39,14 @@ export function route(text, run, orca = null) {
   return { handled, log: done.stdout }
 }
 
-// The waiting list and Orca's Needs you are one list (owner, 6 Dec 2026). Only a bot's own chat writes items, so this runs here, in GOD's
-// chat, as code: `dispatch needs-you --plan` says what to open and close, orca does it, `dispatch needs-you --applied` records it.
-// run(args, stdin) runs bin/dispatch; orca(args) runs the orca CLI. Returns the results it recorded.
+// The waiting list and Orca's Needs you are one list (owner, 6 Dec 2026). Only a bot's own process writes its items, so this runs in GOD's
+// Pi process, in the router extension, on a watch of the waiting list (god-router.ts watchNeedsYou), never as a chat message: `dispatch
+// needs-you --plan` says what to open and close, orca does it, `dispatch needs-you --applied` records it. run(args, stdin) runs
+// bin/dispatch and orca(args) the orca CLI; each may return a promise. Returns the results it recorded.
 export const NEEDS_YOU_NUDGE = 'nudge: needs-you sync'
 
-export function syncNeedsYou(run, orca) {
-  const planned = run(['needs-you', '--plan'], '')
+export async function syncNeedsYou(run, orca) {
+  const planned = await run(['needs-you', '--plan'], '')
   let ops = []
   try { ops = JSON.parse(planned.stdout || '[]') } catch { return [] }
   const results = []
@@ -55,7 +55,7 @@ export function syncNeedsYou(run, orca) {
     let ok = true
     if (op.op === 'open') {
       if (!item) {
-        const added = orca(['bot', 'item', 'add', '--title', (op.title || op.line).slice(0, 120), '--json'])
+        const added = await orca(['bot', 'item', 'add', '--title', (op.title || op.line).slice(0, 120), '--json'])
         try {
           const d = JSON.parse(added.stdout || '{}')
           const r = d.result || d
@@ -64,15 +64,15 @@ export function syncNeedsYou(run, orca) {
         if (added.code !== 0 || !item) ok = false
       }
       if (ok) {
-        const set = orca(['bot', 'item', 'set', item, '--status', 'needs-you', '--ask', op.line,
+        const set = await orca(['bot', 'item', 'set', item, '--status', 'needs-you', '--ask', op.line,
           '--comment', `Open in Chrome: ${op.url}`])
         ok = set.code === 0
       }
     } else if (op.op === 'close') {
-      ok = !item || orca(['bot', 'item', 'set', item, '--status', 'in-progress', '--note', 'Answered on the page.']).code === 0
+      ok = !item || (await orca(['bot', 'item', 'set', item, '--status', 'in-progress', '--note', 'Answered on the page.'])).code === 0
     }
     results.push({ op: op.op, key: op.key, item, task: op.task, item_key: op.item_key, ok })
   }
-  if (results.length) run(['needs-you', '--applied'], JSON.stringify(results))
+  if (results.length) await run(['needs-you', '--applied'], JSON.stringify(results))
   return results
 }

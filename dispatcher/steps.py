@@ -97,6 +97,7 @@ class Config:
         (acceptance test, 4 Dec 2026: a test repo listed first got the fix task and the wiki-lint worker)."""
         return next((r for r in self.repos if r.endswith('/software-factory')), self.repos[0] if self.repos else '')
     max_rework: int = 3               # returns to a step (failed verify, Send back) before the task stops for the owner (#559)
+    max_spend_usd: float = 0          # #652: USD a task may spend since the owner's last reset before it stops for him (0 = no cap)
 
     @property
     def agent(self) -> str:
@@ -165,6 +166,9 @@ def parse(data: dict) -> Config:
     max_rework = data.get('max_rework', 3)
     if not isinstance(max_rework, int) or isinstance(max_rework, bool) or max_rework < 1:
         raise ConfigError('dispatcher.yaml: max_rework must be a whole number of 1 or more')
+    max_spend = data.get('max_spend_usd', 0) or 0
+    if not isinstance(max_spend, (int, float)) or isinstance(max_spend, bool) or max_spend < 0:
+        raise ConfigError('dispatcher.yaml: max_spend_usd must be a number of dollars, 0 for no cap')
     machines = data.get('machines') or {'local': {}}
     for name in machines:
         if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', name):
@@ -179,7 +183,7 @@ def parse(data: dict) -> Config:
                             for m, v in machines.items()},
                   warm_minutes=(data.get('resume') or {}).get('warm_minutes', 60),
                   small_context_tokens=(data.get('resume') or {}).get('small_context_tokens', 50000),
-                  format=fmt.Limits.from_dict(data.get('format')), max_rework=max_rework, sync=tuple(data.get('sync') or ()),
+                  format=fmt.Limits.from_dict(data.get('format')), max_rework=max_rework, max_spend_usd=max_spend, sync=tuple(data.get('sync') or ()),
                   retro_sample=int((data.get('retro') or {}).get('sample', 0)),
                   judge_sample=int((data.get('judge') or {}).get('sample', 0)))
 
@@ -274,6 +278,9 @@ def next_action(task, config: Config, now: float = 0.0):
         return Wait('stopped for the owner (needs:owner): Send back, Hold or Close on the card')
     if len(task.returns) >= config.max_rework and not (step.kind == 'owner-gate' and step.gate in task.approvals):
         return StopTask(task.returns)
+    # #652, Warp's circuit breaker: runaway spend stops the task for the owner like runaway rework; his Send back starts the count again
+    if config.max_spend_usd and getattr(task, 'spend_usd', 0) >= config.max_spend_usd and not (step.kind == 'owner-gate' and step.gate in task.approvals):
+        return StopTask((f'spend: ${task.spend_usd:.2f} since the last reset, over the ${config.max_spend_usd:g} cap',))
     if not applies(step, task.ui):      # paino#144 sat at prototype after its ui marking was cleared (6 Dec 2026)
         return Move(resolve_next(config, step, task.ui), f'{step.name} is for UI work and this task has no screens')
     if task.docs_only and step.name in ('verify', 'merge-gate'):
@@ -316,6 +323,8 @@ def _verify(task, config: Config, step: Step):
     (a fresh subagent or child worker on the frozen head), fixes the Must-Fix and reports `worker-done --role verifier`, which records the
     patch it verified. A changed patch is verified again (ADR 0005)."""
     primary = task.implementor
+    if task.artifacts.get('conflict-fix'):     # owner, 7 Dec 2026: a merge-conflict fix is no change; it was verified before the Merge
+        return Move(resolve_next(config, step, task.ui), 'conflict fix: nothing changed, no critic')
     if task.critic is None:
         if primary and 'critic-decide' not in primary.sent:   # acceptance, 4 Dec 2026: PRs sat at verify; tell the implementor once
             return ResumeWorker(primary, 'critic-decide', 'build')

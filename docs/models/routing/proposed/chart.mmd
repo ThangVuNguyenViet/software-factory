@@ -1,0 +1,35 @@
+---
+title: "A new issue on the dispatcher's tick"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: ok
+    lg1: wait
+    lg2: closed
+  }
+  class lg0 teal
+  class lg1 yellow
+  class lg2 orange
+  s0: New issue
+  s1: Planned child: new issue
+  s2: Folded into a task
+  s3: Own design session
+  s4: Planned child: own design session
+  s5: Routed to a session
+  s6: Reopened, marked separate
+  [*] --> s0
+  [*] --> s1
+  s0 --> s2: the fold check closes it
+  s0 --> s3: its own design session starts
+  s0 --> s5: the routing check closes it
+  s1 --> s4: its own design session starts
+  s2 --> s6: the owner adds separate and reopens
+  s5 --> s6: the owner adds separate and reopens
+  s6 --> s3: its own design session starts
+  class s0 yellow
+  class s1 yellow
+  class s2 orange
+  class s3 teal
+  class s4 teal
+  class s5 orange
+  class s6 yellow

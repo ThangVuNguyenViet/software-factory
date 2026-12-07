@@ -50,6 +50,14 @@ _Avoid_: grill (for the session), open task
 Two or more PRs where each sits on the branch of the one below it, because its ticket is blocked by that one. The owner merges them bottom-up; when one merges, the PR above is retargeted to main (owner, 6 Dec 2026; ADR 0028).
 _Avoid_: chain, train (the train is the old merge queue)
 
+**Blocked-by edge**:
+A dependency between two tickets that the dispatcher reads: GitHub's own blocked-by link, or the issue's "Blocked by" section (ADR 0028). The only form of dependency that holds a build.
+_Avoid_: dependency note, soft dependency
+
+**Prose dependency**:
+A sentence in an issue's body or a person's or session's comment that names another ticket to wait for ("Builds on #15", "start after #15's PR merges", "depends on #15") with no blocked-by edge behind it. The dispatcher turns it into a blocked-by link before any build starts; quoted text, its own comments and retro or fix issues never count (owner, 6 Dec 2026; ADR 0030).
+_Avoid_: hint, implied dependency
+
 **Ready** (of a PR):
 Pushed, verified (or judged small by critic-decide) and with its review page built, so the task is at the merge gate. A ticket blocked by it starts then, without waiting for the owner's Merge (ADR 0028).
 _Avoid_: done, merged
@@ -68,9 +76,25 @@ _Avoid_: router, queue, drain loop, GOD (for this part)
 GOD's chat. It talks to the owner, puts owner-gate questions to them, and makes judgement calls; it does not schedule.
 _Avoid_: router, orchestrator, GOD (for the whole system)
 
+**Waiting page**:
+A page in the owner's Chrome that waits on his answer (a grill page, a review page, a one-question page), served on localhost by some process. A **dead page** is one whose address no longer answers because that process stopped (owner, 7 Dec 2026, #682).
+_Avoid_: site, server (for the page)
+
+**Hand off**:
+What the front desk does with the part of a goal it cannot do itself: give it, with the facts it read, to the part of the system that can (the dispatcher, a live worker, a new step:grill issue), and say so, instead of telling the owner "I can't" (#682).
+_Avoid_: escalate, give up
+
 **Slice**:
 One behaviour change backed by one piece of evidence, built and declared on its own in a PR (a test with its red, a verification run, a formal check or a named exception).
 _Avoid_: ticket (a ticket may hold several slices), task
+
+**Red twin**:
+A copy of a checked state model with the guarded bug put back (a constant such as `FIXED = FALSE`, or the before-model), under which the model checker must report that one named rule broken. It proves the rule can fail (ADR 0034, owner 7 Dec 2026).
+_Avoid_: mutant model, negative test
+
+**Page session**:
+The folder behind one owner page (a review page or a one-question page): its `state.json`, events and thread. The page server's hook and the tick both write it, only through its one locked writer (ADR 0034).
+_Avoid_: grill session (for a review page), page state
 
 **Red evidence**:
 The fact, read from git, that a test the PR adds failed at the commit that added it for the behaviour (not for a missing import or name) and passes at the head; the PR body's Red section names each test and its failing output.
@@ -128,8 +152,30 @@ _Avoid_: worktree (in owner-facing text), sandbox
 Any removal of workspaces by an agent or a person instead of the dispatcher's cleanup; refused for an open task's workspace (ADR 0030).
 _Avoid_: cleanup (that is wt-cap)
 
+## Dispatcher code
+
+**Command module**:
+One file under `dispatcher/commands/` holding one `dispatch` command: its name, usage lines, arguments and run function (ADR 0031).
+_Avoid_: plugin, subcommand file
+
+**Collision point**:
+A line or block every PR of a certain kind has to edit, so two such PRs open at once always conflict (the old one-line import, usage block and command switch in bin/dispatch).
+_Avoid_: hotspot
+
+**Pre-merge check**:
+The dispatcher reading GitHub's mergeable state for a PR waiting at the merge gate, before the owner's Merge click; a conflict goes back to build (ADR 0031).
+_Avoid_: mergeability gate
+
+**Safe send**:
+A message to a worker that reports whether it was delivered instead of stopping the tick; the caller does its fallback (ADR 0031).
+_Avoid_: try-send wrapper
+
 ## Machines
 
 **Pinned job**:
 Work that must run on the Mac: simulator, signed iOS/macOS build, or the owner's browser or GUI.
 _Avoid_: local-only, Mac job
+
+**Orca outage**:
+A machine whose Orca runtime does not answer the Mac (`remote_runtime_unavailable`, `runtime_timeout`), so nothing running there can be read or reached; its tasks wait and nothing is filed (ADR 0034, owner 7 Dec 2026).
+_Avoid_: tick error, factory bug

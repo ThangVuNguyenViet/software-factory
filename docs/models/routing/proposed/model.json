@@ -1,0 +1,196 @@
+{
+ "module": "Routing",
+ "variables": [
+  "status",
+  "separate",
+  "planned",
+  "reopens",
+  "closedWhileSeparate",
+  "closedWhilePlanned"
+ ],
+ "complete": true,
+ "rules": [
+  {
+   "kind": "invariant",
+   "name": "SeparateIsNeverRouted",
+   "outcome": "holds"
+  },
+  {
+   "kind": "invariant",
+   "name": "PlannedChildIsNeverRouted",
+   "outcome": "holds"
+  },
+  {
+   "kind": "deadlock",
+   "name": "NoDeadlock",
+   "outcome": "holds"
+  }
+ ],
+ "actions": [
+  "Done",
+  "Fold",
+  "OwnerReopensSeparate",
+  "Route",
+  "StartOwn"
+ ],
+ "handlers": {
+  "Fold": [
+   "bin/dispatch#fold_new",
+   "dispatcher/fold.py#is_new"
+  ],
+  "Route": [
+   "bin/dispatch#intake",
+   "dispatcher/route.py#needs_intake"
+  ],
+  "StartOwn": [
+   "bin/dispatch#tick"
+  ],
+  "OwnerReopensSeparate": [
+   "dispatcher/route.py#record_redirect"
+  ]
+ },
+ "outside": [
+  {
+   "handler": "bin/dispatch#guess_fold",
+   "why": "folded into Fold: the cheap model's guess closes the issue the same way fold_new does"
+  },
+  {
+   "handler": "bin/dispatch#end_trackers",
+   "why": "closes a design tracker whose tickets are all done, never a new issue"
+  },
+  {
+   "handler": "bin/dispatch#answer_rework",
+   "why": "closes a task the owner ended at its rework cap, past the new-issue step"
+  },
+  {
+   "handler": "dispatcher/ledger.py#finish",
+   "why": "closes a task that merged or ended, past the new-issue step"
+  },
+  {
+   "handler": "dispatcher/workers.py#start",
+   "why": "starting the issue's own design session is modelled as StartOwn"
+  }
+ ],
+ "starts": [
+  "8755688382133540102",
+  "-4069335018332917725"
+ ],
+ "states": {
+  "8755688382133540102": {
+   "closedWhilePlanned": false,
+   "reopens": 0,
+   "closedWhileSeparate": false,
+   "separate": false,
+   "status": "new",
+   "planned": false
+  },
+  "-4069335018332917725": {
+   "closedWhilePlanned": false,
+   "reopens": 0,
+   "closedWhileSeparate": false,
+   "separate": false,
+   "status": "new",
+   "planned": true
+  },
+  "-3917582889385652182": {
+   "closedWhilePlanned": false,
+   "reopens": 0,
+   "closedWhileSeparate": false,
+   "separate": false,
+   "status": "folded",
+   "planned": false
+  },
+  "-8905140662286380612": {
+   "closedWhilePlanned": false,
+   "reopens": 0,
+   "closedWhileSeparate": false,
+   "separate": false,
+   "status": "routed",
+   "planned": false
+  },
+  "-790406272537464912": {
+   "closedWhilePlanned": false,
+   "reopens": 0,
+   "closedWhileSeparate": false,
+   "separate": false,
+   "status": "own",
+   "planned": false
+  },
+  "5405248378244762261": {
+   "closedWhilePlanned": false,
+   "reopens": 0,
+   "closedWhileSeparate": false,
+   "separate": false,
+   "status": "own",
+   "planned": true
+  },
+  "4650067570034068471": {
+   "closedWhilePlanned": false,
+   "reopens": 1,
+   "closedWhileSeparate": false,
+   "separate": true,
+   "status": "new",
+   "planned": false
+  },
+  "-3743117676272307903": {
+   "closedWhilePlanned": false,
+   "reopens": 1,
+   "closedWhileSeparate": false,
+   "separate": true,
+   "status": "own",
+   "planned": false
+  }
+ },
+ "steps": [
+  {
+   "from": "8755688382133540102",
+   "to": "-3917582889385652182",
+   "action": "Fold"
+  },
+  {
+   "from": "8755688382133540102",
+   "to": "-8905140662286380612",
+   "action": "Route"
+  },
+  {
+   "from": "8755688382133540102",
+   "to": "-790406272537464912",
+   "action": "StartOwn"
+  },
+  {
+   "from": "-4069335018332917725",
+   "to": "5405248378244762261",
+   "action": "StartOwn"
+  },
+  {
+   "from": "-3917582889385652182",
+   "to": "4650067570034068471",
+   "action": "OwnerReopensSeparate"
+  },
+  {
+   "from": "-8905140662286380612",
+   "to": "4650067570034068471",
+   "action": "OwnerReopensSeparate"
+  },
+  {
+   "from": "-790406272537464912",
+   "to": "-790406272537464912",
+   "action": "Done"
+  },
+  {
+   "from": "5405248378244762261",
+   "to": "5405248378244762261",
+   "action": "Done"
+  },
+  {
+   "from": "4650067570034068471",
+   "to": "-3743117676272307903",
+   "action": "StartOwn"
+  },
+  {
+   "from": "-3743117676272307903",
+   "to": "-3743117676272307903",
+   "action": "Done"
+  }
+ ]
+}

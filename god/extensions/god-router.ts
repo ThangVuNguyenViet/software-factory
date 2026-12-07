@@ -2,15 +2,18 @@
 // 1. The input hook: worker mail, nudges and the owner's quick replies go to bin/dispatch with no model turn: the Pi `input`
 //    event returns "handled" (docs/research/orca-dispatcher-facts-261204.md, question a). Only what needs GOD's judgement
 //    (an ask, an escalation, the owner's own words) continues to the model.
+// 3. The Needs-you sync (owner, 6 Dec 2026: no messages in GOD's chat to trigger code): a watch of the waiting list (waiting.json,
+//    owner-pages.json, the asks folder) and a slow safety timer run `dispatch needs-you --plan`, the orca item writes and `--applied`
+//    from this process, which holds GOD's bot token, so nothing is posted to the chat and no model turn runs.
 // 2. The tools the front desk needs (../router/tools.mjs): orca, gh, dispatch, relay_report, wiki, router_log. None starts a
 //    worker: workers start only through the dispatcher. The active tool list is pinned to exactly these.
 // Plain JSON Schema parameters (Pi validates any JSON Schema), so the file imports nothing outside node: and ../router.
 import { spawn, spawnSync } from "node:child_process"
-import { appendFileSync, existsSync, mkdirSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, watch } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { route } from "../router/core.mjs"
+import { route, syncNeedsYou } from "../router/core.mjs"
 import { FRONT_DESK_TOOLS, createTools } from "../router/tools.mjs"
 
 // <home>/.pi/extensions/god-router.ts -> <home>
@@ -24,10 +27,45 @@ function dispatchSync(args: string[], stdin: string) {
   return { code: done.status ?? 1, stdout: done.stdout ?? "" }
 }
 
-// the orca CLI from inside GOD's chat: only a bot's own chat writes its items (the Needs-you sync)
-function orcaSync(args: string[]) {
-  const done = spawnSync("orca", args, { encoding: "utf8", cwd: HOME, timeout: 60_000 })
-  return { code: done.status ?? 1, stdout: done.stdout ?? "" }
+// async runners for the watcher: the sync never blocks Pi's event loop while a turn runs
+function runAsync(cmd: string, argv: string[], stdin = ""): Promise<{ code: number; stdout: string }> {
+  return withStdin(cmd, argv, HOME, stdin).then((r) => ({ code: r.code, stdout: r.stdout }))
+}
+const dispatchAsync = (args: string[], stdin: string) => runAsync(PYTHON, [join(SF, "bin/dispatch"), "--state", HOME, ...args], stdin)
+const orcaAsync = (args: string[]) => runAsync("orca", args)
+
+const SAFETY_MS = 60_000     // a change the watch misses (a grill session finishing in its own folder) is synced within a minute
+const SETTLE_MS = 1_500      // writes come in bursts (the tick rewrites waiting.json): sync once they settle
+
+export function watchNeedsYou(log: (line: string) => void, sync = () => syncNeedsYou(dispatchAsync, orcaAsync)) {
+  let timer: ReturnType<typeof setTimeout> | null = null
+  let running = false
+  let again = false
+  const go = async () => {
+    timer = null
+    if (running) { again = true; return }
+    running = true
+    try {
+      const results = await sync()
+      if (results.length) log(JSON.stringify({ action: "needs-you-sync", via: "watch", ops: results.length, failed: results.filter((r: any) => !r.ok).length }) + "\n")
+    } catch (e) {
+      log(JSON.stringify({ action: "needs-you-sync-failed", why: String(e).slice(0, 300) }) + "\n")
+    } finally {
+      running = false
+      if (again) { again = false; soon() }
+    }
+  }
+  const soon = () => { if (!timer) { timer = setTimeout(go, SETTLE_MS); timer.unref?.() } }   // never keeps a process alive on its own
+  const WATCHED = new Set(["waiting.json", "owner-pages.json"])
+  const watchers = []
+  try { watchers.push(watch(HOME, (_e, name) => { if (name && WATCHED.has(String(name))) soon() })) } catch {}
+  const asks = join(HOME, "asks")
+  try { if (existsSync(asks)) watchers.push(watch(asks, () => soon())) } catch {}
+  for (const w of watchers) w.unref?.()
+  const safety = setInterval(soon, SAFETY_MS)
+  safety.unref?.()
+  soon()
+  return () => { clearInterval(safety); if (timer) clearTimeout(timer); for (const w of watchers) w.close() }
 }
 
 // pi.exec takes no stdin; this runs a command with stdin without blocking Pi's event loop (dispatch event runs a tick)
@@ -48,12 +86,14 @@ const obj = (properties: Record<string, unknown>, required: string[] = []) => ({
 const args = (what: string) => ({ type: "array", items: { type: "string" }, description: what })
 
 const SCHEMAS: Record<string, [string, unknown]> = {
-  orca: ["Run the Orca CLI with an argument list (no shell): bot item/reply/connectors, linear, slack, automations, orchestration check/reply/send/worker-show/worker-read, repo list, host list... Multiline text: pass files [{flag:'--text-file', content}]. Not available: terminal, agent, computer, worktree create, orchestration worker-start (workers start only through the dispatcher).",
+  orca: ["Run the Orca CLI with an argument list: bot items, orchestration (worker-start for a quick fix in your Run, send, check, worker-show, worker-read), terminal read/send, agent read, worktree ps, repo and host list... Multiline text: pass files [{flag:'--text-file', content}]. Not available: computer, worktree create (a worker's --worktree new-child makes one), automations create/run/edit.",
     obj({ args: args("Arguments after `orca`"), files: { type: "array", items: obj({ flag: { type: "string" }, content: { type: "string" } }, ["flag", "content"]) } }, ["args"])],
   gh: ["Run the GitHub CLI with an argument list (no shell): issue, pr, run verbs. File a request as `issue create --label step:grill`. gh api is not available.",
     obj({ args: args("Arguments after `gh`") }, ["args"])],
-  dispatch: ["Run the dispatcher (bin/dispatch, plain code) on GOD's state: status (every task, its step, machine and what it waits on), adopt <item> [...], state <owner/repo#n> --at GATE --decided T --done T --next T, event (text in stdin). Nothing else; --state and --config are fixed.",
+  dispatch: ["Run the dispatcher (bin/dispatch, plain code) on GOD's state: status, sessions --open, route, file-change, session, state, doctor, needs-you, pages, stats, adopt, event (text in stdin) and the rest. Not available: approve, review-answer, tick, loop, launchd; --state and --config are fixed.",
     obj({ args: args("Verb and its arguments, e.g. [\"status\"]"), stdin: str("Text for `event` (one mail)") }, ["args"])],
+  shell: ["Run a bash command on the Mac to check or fix something quickly: curl a page, ps, logs, git status/log, ssh brother-vm, restart a dead page. Look before you answer; never say you cannot check. Not available: merges, git push, the owner's gates, the dispatcher's tick or loop, rm -r.",
+    obj({ command: str("The bash command") }, ["command"])],
   relay_report: ["Post a worker's last report or question to the owner BYTE FOR BYTE (never re-type, summarise or shorten it). You choose only the dispatch and where it goes: item:<n> (item comment), reply (the thread or chat that woke you), or ask:<n> (Needs you: the worker's question as an ask line with quick-reply options, the recommended one first). A question with no options comes back needs_options and is not posted.",
     obj({ dispatch: str("ctx_... of the worker that reported"), target: str("item:<n>, reply, or ask:<n>"), message_id: str("msg_... of the exact mail, if you have it") }, ["dispatch", "target"])],
   wiki: ["GOD's memory, a dated wiki (~/.orca/bots/god/wiki). read: index.md (default) or a page by name; read index first. add: one dated claim to a page (supersedes eNN when it replaces an older claim). Never write MEMORY.md.",
@@ -79,11 +119,17 @@ export default function (pi: any) {
     })
   }
   const pin = () => pi.setActiveTools([...FRONT_DESK_TOOLS])
-  pi.on("session_start", async () => { pin() })
+  const logLine = (line: string) => { mkdirSync(HOME, { recursive: true }); appendFileSync(join(HOME, "router.log"), `${new Date().toISOString()} ${line}`) }
+  let stopWatch: (() => void) | null = null
+  pi.on("session_start", async () => {
+    pin()
+    if (!stopWatch && !process.env.GOD_NO_WATCH) stopWatch = watchNeedsYou(logLine)
+  })
+  pi.on("session_shutdown", async () => { stopWatch?.(); stopWatch = null })
   pi.on("before_agent_start", async () => { pin() })
 
   pi.on("input", async (event: { text: string }) => {
-    const result = route(event.text ?? "", dispatchSync, orcaSync)
+    const result = route(event.text ?? "", dispatchSync)
     if (!result.handled) return { action: "continue" }
     // a handled mail leaves no model note: GOD answers "what happened" from this file (router_log)
     mkdirSync(HOME, { recursive: true })

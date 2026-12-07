@@ -3,6 +3,7 @@ pattern the old merge-queue tests used). The fakes record every call; tests chec
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -61,7 +62,7 @@ elif args[:2] == ['pr', 'view']:
     pr = db['prs'][args[2]]
     out = json.dumps({'headRefOid': pr['head'], 'files': [{'path': p} for p in pr['files']], 'headRefName': pr.get('branch', 'feature'),
                       'state': pr.get('state', 'OPEN'), 'body': pr.get('body', ''), 'baseRefName': pr.get('base', 'main'),
-                      'mergeCommit': pr.get('mergeCommit')})
+                      'mergeCommit': pr.get('mergeCommit'), 'mergeable': pr.get('mergeable', 'MERGEABLE')})
 elif args[:2] == ['pr', 'diff']:
     out = db['prs'][args[2]]['diff']
 elif args[:2] == ['pr', 'list']:
@@ -72,6 +73,14 @@ elif args[:2] == ['pr', 'create']:
     out = 'https://github.com/x/pull/99\n'
 elif args[:2] == ['pr', 'merge']:
     pass
+elif args[:1] == ['api'] and db.get('deps_api') and (args[-1].startswith('issue_id=') or '/comments/' not in args[1]):
+    # GitHub's issue dependencies API, when a test turns it on: an issue's numeric id, the blocked-by list, a new link
+    if 'POST' in args:
+        db.setdefault('deps', []).append([args[3], args[-1]])
+    elif args[1].endswith('/dependencies/blocked_by'):
+        out = '[]'
+    else:
+        out = json.dumps({'id': 9000 + int(args[1].rsplit('/', 1)[1])})
 elif args[:3] == ['api', '-X', 'PATCH']:
     if db.get('fail_api_patch_and_new_block') and 'ctx_' in args[5]:
         sys.stderr.write('HTTP 502'); sys.exit(1)
@@ -571,7 +580,8 @@ class Recovery(Dispatch):
             second = self.run_cli('tick', home=self.root / 'b')
             self.assertEqual(self.actions(first), [{**a, 'file': a['file'].replace('/b/', '/a/')} if 'file' in a else a
                                                    for a in self.actions(second)])
-            self.assertEqual(calls_first, [[x.replace('/b/', '/a/') for x in c] for c in self.db()['calls']])
+            # the state folder is an argument of wt-cap (--state, sf#701), so it is the same folder under its other name
+            self.assertEqual(calls_first, [[re.sub(r'/b(/|$)', r'/a\1', x) for x in c] for c in self.db()['calls']])
 
     def test_tick_after_losing_state_does_not_repeat_what_the_issue_records(self):
         self.seed(issue(labels=['approved:grill']))

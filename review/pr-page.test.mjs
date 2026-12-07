@@ -312,20 +312,19 @@ const RED = {
   no_test: ['UI copy'],
 }
 
-test('the Red panel shows each slice: the test, the failing line at its commit, then passing at head, inside the System part', () => {
-  const { html } = reviewPage({ system: SYSTEM, red: RED, draw: () => null })
-  const system = html.slice(html.indexOf('data-part="system"'))
-  assert.match(system, /data-red/)
-  assert.match(system, /tests\/test_calc\.py::AddTest::test_adds/)
-  assert.match(system, /AssertionError: 0 != 5/)
-  assert.match(system, /c0ffee123/)
-  assert.match(system, /passes at head/)
-  assert.match(system, /drove checkout with the repo verify skill/)
-  assert.match(system, /No test: UI copy/)
+test('the owner sees no evidence panel when every test the PR adds passes at head (owner, 7 Dec 2026)', () => {
+  assert.doesNotMatch(reviewPage({ system: SYSTEM, red: RED, draw: () => null }).html, /data-red|red at|AssertionError/)
+})
+
+test('a test that does not pass at head is the one line he sees', () => {
+  const red = { slices: [{ ...RED.slices[0], green: '' }] }
+  const system = reviewPage({ system: SYSTEM, red, draw: () => null }).html
+  assert.match(system, /tests\/test_calc\.py::AddTest::test_adds<\/code> does not pass at head/)
+  assert.doesNotMatch(system, /AssertionError|c0ffee123/)
 })
 
 test('a page with no red evidence has no Red panel, and the panel escapes what a test printed', () => {
   assert.doesNotMatch(reviewPage({ system: SYSTEM, draw: () => null }).html, /data-red/)
-  const { html } = reviewPage({ system: SYSTEM, red: { slices: [{ test: 'a::b', file: 'a', commit: 'abc', red: '<script>x</script>', green: 'passes at head' }] }, draw: () => null })
+  const { html } = reviewPage({ system: SYSTEM, red: { slices: [{ test: '<script>x</script>', file: 'a', commit: 'abc', red: 'x', green: '' }] }, draw: () => null })
   assert.doesNotMatch(html, /<script>x<\/script>/)
 })
