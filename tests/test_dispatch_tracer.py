@@ -80,7 +80,8 @@ elif args[:3] == ['api', '-X', 'PUT'] and args[3].endswith('/update-branch'):
         json.dump(db, open(state, 'w'))
         sys.stderr.write('merge conflict between base and head (HTTP 422)' if pr.get('update', 'conflict') == 'conflict' else 'HTTP 502')
         sys.exit(1)
-    pr['head'], pr['mergeable'], pr['update'] = pr.get('updated_head', 'e' * 40), 'MERGEABLE', 'done'
+    pr['updates'] = pr.get('updates', 0) + 1       # each update is a new merge commit: 'e' * 40, then 'f' * 40, ...
+    pr['head'], pr['mergeable'] = chr(ord('d') + pr['updates']) * 40, 'MERGEABLE'
 elif args[:1] == ['api'] and db.get('deps_api') and (args[-1].startswith('issue_id=') or '/comments/' not in args[1]):
     # GitHub's issue dependencies API, when a test turns it on: an issue's numeric id, the blocked-by list, a new link
     if 'POST' in args:

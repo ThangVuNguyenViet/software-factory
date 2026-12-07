@@ -1,8 +1,9 @@
 """#709 (ADR 0031): the merge gate while main moves, docs/models/merge-gate/MergeGate.tla, checked with the statechart skill and tied to
 the code.
 
-  - TLC: with the pre-merge check (proposed.cfg) "no Merge click lands on a conflict a tick has already seen" holds; without it
-    (today.cfg) it breaks in 4 steps;
+  - TLC: with the pre-merge check and GitHub's branch update (proposed.cfg) "no Merge click lands on a conflict a tick has already
+    seen" and "no build round without a real overlap" (#758, ADR 0035) hold; without the check (today.cfg) the first breaks in 4 steps,
+    without the branch update (before-update.cfg) the second breaks in 3;
   - (a) every function that writes the merge gate's modelled state (the owner's Merge, a conflict hand-back, the merge, the page's
     Merge off and back on, GitHub's mergeable read) is an action's handler or an `outside` line, and every handler exists;
   - (b) every path of paths.json, and today's bug path, replays through bin/dispatch with the fake gh answering MERGEABLE or
@@ -27,9 +28,9 @@ from test_dispatch_tracer import REPO, Dispatch  # noqa: E402
 from test_lifecycle_model import STATECHART, tools  # noqa: E402
 
 MODEL = ROOT / 'docs' / 'models' / 'merge-gate'
-WRITES = (r"ledger\.record_approval\(task, 'merge'|CONFLICT_NOTE|merge\.run\(|merge\.mergeable\(|reviewsession\.(hold|repin)\("
-          r"|ledger\.finish\(")
-DISPATCHER_STEPS = ('Verified', 'TickSeesConflict', 'TryMerge', 'Done')      # what one tick of the code may run several of
+WRITES = (r"ledger\.record_approval\(task, 'merge'|CONFLICT_NOTE|merge\.run\(|merge\.mergeable\(|merge\.update_branch\("
+          r"|reviewsession\.(hold|repin)\(|ledger\.finish\(")
+DISPATCHER_STEPS = ('Verified', 'GitHubUpdates', 'TickSeesConflict', 'TryMerge', 'Done')      # what one tick of the code may run several of
 PHASE = {'verify': 'verifying', 'merge-gate': 'waiting', 'build': 'updating', 'done': 'merged'}
 
 
@@ -56,6 +57,10 @@ class MergeGateModel(unittest.TestCase):
         code, _, printed = checked('today')
         self.assertIn('## NoMergeClickOnKnownConflict breaks', printed)
         self.assertIn('The shortest path has 4 steps', printed)
+        code, _, printed = checked('before-update')
+        self.assertIn('## NoBuildRoundWithoutOverlap breaks', printed)
+        self.assertIn('The shortest path has 3 steps', printed)
+        self.assertIn('NoBuildRoundWithoutOverlap', checked('proposed')[2].split('## Rules that hold')[1])
 
     def test_a_every_function_that_moves_the_merge_gate_is_in_the_model(self):
         _, out, printed = checked('proposed')
@@ -96,11 +101,11 @@ class Replay(Dispatch):
         if self.db()['prs']['12'].get('mergeable') == 'CONFLICTING':
             self.seen = True
 
-    def act(self, action):
-        if action == 'MainMoves':
-            self.set_pr(mergeable='CONFLICTING')
+    def act(self, action, state=None):
+        if action == 'MainMoves':       # GitHub's branch update conflicts exactly when the model says the overlap is real
+            self.set_pr(mergeable='CONFLICTING', update='conflict' if state and state['overlap'] else 'ok')
             self.seen = False
-        elif action in ('Verified', 'TickSeesConflict', 'TryMerge'):
+        elif action in DISPATCHER_STEPS and action != 'Done':
             self.assertEqual(self.run_cli('tick').returncode, 0)
             self.ticked()
         elif action == 'OwnerMerge':
@@ -139,7 +144,7 @@ class Replay(Dispatch):
                 if step['action'] == 'OwnerMerge':
                     self.act('OwnerMerge')        # the code is past the model here: the click must be refused or harmless
                 continue
-            self.act(step['action'])
+            self.act(step['action'], step['state'])
             got = self.code_state()
             if check_states:
                 self.assertIn(got, self.reach(step['state']), f'after {step["action"]}')
@@ -155,10 +160,17 @@ class Replay(Dispatch):
         # today.cfg: another PR merges, the head is verified, a tick runs, the owner clicks Merge on a conflict the tick has seen
         self.assertEqual(len(self.bug), 1)
         self.assertEqual([s['action'] for s in self.bug[0]['steps'][1:]], ['MainMoves', 'Verified', 'TickSeesConflict', 'OwnerMerge'])
-        self.replay(self.bug[0], check_states=False)
-        self.assertIn('step:build', self.labels())        # the tick handed it back; the click was refused
-        self.assertNotIn('approved:merge', self.labels())
-        self.assertEqual(self.calls('ship'), [])
+        for overlap in (True, False):
+            with self.subTest(overlap=overlap):
+                path = {**self.bug[0], 'steps': [{**s, 'state': {**s['state'], 'overlap': overlap}} for s in self.bug[0]['steps']]}
+                self.replay(path, check_states=False)
+                if overlap:
+                    self.assertIn('step:build', self.labels())        # the tick handed it back; the click was refused
+                    self.assertNotIn('approved:merge', self.labels())
+                    self.assertEqual(self.calls('ship'), [])
+                else:       # #758: GitHub updated the branch first; the click lands on the updated head, which has no conflict
+                    self.assertEqual(self.calls('ship'), [['ship', 'merge', '12', '--commit', 'e' * 40, '--repo', REPO]])
+                    self.assertEqual(self.calls('orca', 'orchestration', 'send'), [])
 
 
 if __name__ == '__main__':

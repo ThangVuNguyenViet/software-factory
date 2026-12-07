@@ -4,46 +4,62 @@ EXTENDS Naturals
 \* outside: bin/dispatch#trusted_merge - earned autonomy skips the page; the check still runs first
 \* outside: bin/dispatch#updating_with_main - reads the hand-back so the held page's Send back and Hold go through; they leave by the lifecycle model's edges
 \* GitHub's "not computed yet" (UNKNOWN) is a tick that changes nothing (a stutter): the task waits and the page does not open.
-CONSTANT PROPOSED
-VARIABLES phase, conflict, ticked, approved, moves, bad
-vars == <<phase, conflict, ticked, approved, moves, bad>>
+\* One approved merge at a time per repo (ADR 0035) is a wait before TryMerge on another PR of the same repo: a stutter here.
+\* PROPOSED: the pre-merge check (ADR 0031). UPDATE: GitHub's branch update before the implementor (ADR 0035).
+\* overlap: whether this PR's change and main's new commits touch the same lines (a real overlap); only GitHub's merge can tell.
+CONSTANTS PROPOSED, UPDATE
+VARIABLES phase, conflict, overlap, ticked, approved, moves, bad, wasted
+vars == <<phase, conflict, overlap, ticked, approved, moves, bad, wasted>>
 
-Init == phase = "verifying" /\ conflict = FALSE /\ ticked = FALSE /\ approved = FALSE /\ moves = 0 /\ bad = FALSE
+Init == phase = "verifying" /\ conflict = FALSE /\ overlap = FALSE /\ ticked = FALSE /\ approved = FALSE /\ moves = 0
+    /\ bad = FALSE /\ wasted = FALSE
 
-\* another PR merges into main
+\* another PR merges into main; GitHub reports this PR conflicting or behind, with or without a real overlap
 \* handler: dispatcher/merge.py#run
 MainMoves == phase \in {"verifying", "waiting"} /\ moves < 2 /\ ~conflict
-    /\ conflict' = TRUE /\ ticked' = FALSE /\ moves' = moves + 1
-    /\ UNCHANGED <<phase, approved, bad>>
+    /\ conflict' = TRUE /\ overlap' \in BOOLEAN /\ ticked' = FALSE /\ moves' = moves + 1
+    /\ UNCHANGED <<phase, approved, bad, wasted>>
+
+\* the PR goes back to its build worker; a hand-back without a real overlap is a wasted build round
+Handback == phase' = "updating" /\ wasted' = (wasted \/ ~overlap)
+
+\* GitHub merges main into the branch: same change, new head, no conflict; the page is held until the next tick re-pins it
+\* handler: bin/dispatch#try_branch_update, dispatcher/merge.py#update_branch, dispatcher/reviewsession.py#hold
+GitHubUpdates == UPDATE /\ phase = "waiting" /\ conflict /\ ~overlap
+    /\ conflict' = FALSE /\ ticked' = FALSE
+    /\ UNCHANGED <<phase, overlap, approved, moves, bad, wasted>>
 
 \* handler: bin/dispatch#pre_merge_check, bin/dispatch#hand_back_conflict, dispatcher/merge.py#mergeable, dispatcher/reviewsession.py#hold
-\* (today: a tick reads nothing about main, so the conflict stays unseen until the merge runs)
-TickSeesConflict == phase = "waiting" /\ conflict /\ ~ticked /\ ticked' = TRUE
-    /\ phase' = (IF PROPOSED THEN "updating" ELSE phase)
-    /\ UNCHANGED <<conflict, approved, moves, bad>>
+\* (today: a tick reads nothing about main, so the conflict stays unseen until the merge runs; with UPDATE GitHub is asked first)
+TickSeesConflict == phase = "waiting" /\ conflict /\ ~ticked /\ (~UPDATE \/ overlap) /\ ticked' = TRUE
+    /\ (IF PROPOSED THEN Handback ELSE UNCHANGED <<phase, wasted>>)
+    /\ UNCHANGED <<conflict, overlap, approved, moves, bad>>
 
 \* handler: bin/dispatch#answer_review
 OwnerMerge == phase = "waiting" /\ ~approved /\ approved' = TRUE /\ bad' = (bad \/ (conflict /\ ticked))
-    /\ UNCHANGED <<phase, conflict, ticked, moves>>
+    /\ UNCHANGED <<phase, conflict, overlap, ticked, moves, wasted>>
 
 \* handler: bin/dispatch#tick_task, bin/dispatch#merge_failed, bin/dispatch#hand_back_conflict
-TryMerge == phase = "waiting" /\ approved
-    /\ phase' = (IF conflict THEN "updating" ELSE "merged")
-    /\ UNCHANGED <<conflict, ticked, approved, moves, bad>>
+TryMerge == phase = "waiting" /\ approved /\ (~conflict \/ ~UPDATE \/ overlap)
+    /\ (IF conflict THEN Handback ELSE (phase' = "merged" /\ UNCHANGED wasted))
+    /\ UNCHANGED <<conflict, overlap, ticked, approved, moves, bad>>
 
 \* the build worker merges main and pushes
 \* handler: bin/dispatch#start_pending
-WorkerUpdates == phase = "updating" /\ phase' = "verifying" /\ conflict' = FALSE /\ ticked' = FALSE
-    /\ UNCHANGED <<approved, moves, bad>>
+WorkerUpdates == phase = "updating" /\ phase' = "verifying" /\ conflict' = FALSE /\ overlap' = FALSE /\ ticked' = FALSE
+    /\ UNCHANGED <<approved, moves, bad, wasted>>
 
 \* handler: dispatcher/steps.py#next_action, bin/dispatch#keep_page, dispatcher/reviewsession.py#repin
-Verified == phase = "verifying" /\ phase' = "waiting" /\ UNCHANGED <<conflict, ticked, approved, moves, bad>>
+Verified == phase = "verifying" /\ phase' = "waiting" /\ UNCHANGED <<conflict, overlap, ticked, approved, moves, bad, wasted>>
 
 Done == phase = "merged" /\ UNCHANGED vars
 
-Next == MainMoves \/ TickSeesConflict \/ OwnerMerge \/ TryMerge \/ WorkerUpdates \/ Verified \/ Done
+Next == MainMoves \/ GitHubUpdates \/ TickSeesConflict \/ OwnerMerge \/ TryMerge \/ WorkerUpdates \/ Verified \/ Done
 
 Spec == Init /\ [][Next]_vars
 
 NoMergeClickOnKnownConflict == ~bad
+
+\* the owner, 7 Dec 2026 (#758): "the implementor only for a real overlap"
+NoBuildRoundWithoutOverlap == ~wasted
 ====
