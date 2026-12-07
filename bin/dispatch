@@ -1407,8 +1407,8 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
             if int(task.artifacts.get(merge_fails_key(task)) or 0) >= merge.FAILS_BEFORE_OWNER:
                 say(task, 'wait', why=f'the merge failed {merge.FAILS_BEFORE_OWNER} times; waiting for the owner on its page')
                 return 0
-            try:
-                merge.run(task.repo, task.artifacts['pr'], task.head, task.docs_only)
+            try:      # every repo: gh pr merge --merge, never pinned; a PR with screen pairs gets its baseline commit first (sf#782)
+                baseline = merge.run(task.repo, task.artifacts['pr'], screens=bool(task.artifacts.get('ui-files')) and not task.docs_only)
             except merge.MergeError as err:
                 task, go_on = merge_failed(task, err, config, state)
                 if go_on:
@@ -1417,7 +1417,9 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
             task = ledger.finish(task, act.reason)
             focus.close(state, task)
             reviewsession.stop(state, task)
-            say(task, 'merge', head=task.head, via=merge.command(task.repo, task.artifacts['pr'], task.head, task.docs_only)[1])
+            if baseline.get('note'):
+                say(task, 'baseline', note=baseline['note'][:300])
+            say(task, 'merge', head=baseline.get('head') or task.head, via='gh')
             after_merge(task, config, state, tasks)   # outcome checks later; the retro (ADR 0025): friction always, one in five of the rest
             send_sdlc(task, config, state)
             end_sessions(task)
