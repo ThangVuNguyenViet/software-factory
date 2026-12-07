@@ -58,6 +58,7 @@ class Case:
         self.root = Path(tempfile.mkdtemp(dir=root))
         self.god, self.state, self.log = self.root / 'god', self.root / 'state', self.root / 'calls.log'
         self.log.write_text('')
+        self.runs = 0
         stubs = self.root / 'stubs'
         stubs.mkdir()
         write_exe(stubs / 'gh', GH)
@@ -80,8 +81,9 @@ class Case:
     def decide(self):
         """Run critic-decide once; what the code did: 'refused', 'recorded' (one big decision, its critic the implementor's child) or
         'exists' (the record unchanged)."""
+        self.runs += 1
         before = self.ledger().read_bytes() if self.ledger().exists() else None
-        done = subprocess.run([str(DECIDE), '--pr', PR, '--decision', 'big', '--why', 'a second reason'], capture_output=True, text=True,
+        done = subprocess.run([str(DECIDE), '--pr', PR, '--decision', 'big', '--why', f'reason {self.runs}'], capture_output=True, text=True,
                               env=self.env, check=False)
         after = self.ledger().read_bytes() if self.ledger().exists() else None
         if done.returncode == 3 and after == before and 'run sf-install' in done.stderr:
@@ -90,7 +92,8 @@ class Case:
             entries = json.loads(after)
             if len(entries) == 1 and next(iter(entries.values()))['critic']['status'] == 'child':
                 return 'recorded'
-        if done.returncode == 0 and after == before and done.stdout.startswith('EXISTS') and 'the first decision' in done.stdout:
+        first = before and next(iter(json.loads(before).values()))['why']
+        if done.returncode == 0 and after == before and done.stdout.startswith('EXISTS') and first and f'({first})' in done.stdout:
             return 'exists'
         return f'other: exit {done.returncode}, {done.stdout.strip()[:200]} {done.stderr.strip()[:200]}'
 
