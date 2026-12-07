@@ -38,9 +38,20 @@ state, and the queue keys a reviewer by PR and head alone, so a second run for t
 second critic. A --decision on a new head of a PR that already has a decision (a conflict fix, a rebase, a Send back) starts nothing: the
 new head's record keeps the PR's decision with "reuse": "<the first head>", so verify reads it. The second and last critic is --fix-of's.
 
+Check first (sf#698, owner 6 Dec 2026, carehub#1216 q2 A: "refuse before writing anything when a tool is missing, naming the fix (run
+sf-install)"): before it reads the PR or writes anything, every run checks GOD's worker tools (bin/review-gate.mjs, bin/queue.mjs and
+templates/reviewer-spec.md in GOD_HOME, sdlc/roles/review.md here); a missing one prints `MISSING <path>: run sf-install` per tool and
+exits 3 with nothing recorded.
+
+One decision per PR head (sf#698, owner: "a second run on the same PR version shows the first decision and changes nothing"): a second
+run on a head already recorded, small or big, prints EXISTS with the first decision and its reason and changes nothing. Two runs go on: a
+big decision whose critic the queue refused or left uncertain starts its critic again, keeping the first decision and reason; a child
+critic the implementor cannot run (--no-subagent-tool, sf#755) becomes GOD's queued reviewer. Model: models/critic-head/CriticHead.tla,
+its paths replayed in tests/test_critic_head_model.py.
+
 Env: GOD_HOME (default ~/.orca/bots/god), GOD_STATE_DIR (default $GOD_HOME/state), GH_CLI_COMMAND, ORCA_CLI_COMMAND, NODE.
-Exit 0 when the decision is recorded (and for big, the critic queued, started or already there); 2 on a usage error or a big PR whose branch
-cannot be read; 1 when the queue refused or could not run.
+Exit 0 when the decision is recorded or already was (and for big, the critic queued, started or already there); 2 on a usage error or a big
+PR whose branch cannot be read; 1 when the queue refused or could not run; 3 when a worker tool is missing (nothing recorded).
 """
 
 import argparse
@@ -78,6 +89,25 @@ def god_home():
 
 def state_dir():
     return Path(os.environ.get('GOD_STATE_DIR') or god_home() / 'state')
+
+
+def preflight(home, root=ROOT):
+    """The worker tools this step and the critic need that are missing (absolute paths); empty when all are there."""
+    need = [home / 'bin' / 'review-gate.mjs', home / 'bin' / 'queue.mjs', home / 'templates' / 'reviewer-spec.md',
+            Path(root) / 'sdlc' / 'roles' / 'review.md']
+    return [str(p) for p in need if not p.is_file()]
+
+
+def refuse_missing():
+    """Check first: print one MISSING line per missing tool and return 3, or None when nothing is missing."""
+    missing = preflight(god_home())
+    for path in missing:
+        print(f'MISSING {path}: run sf-install', file=sys.stderr)
+    if missing:
+        print('critic-decide: nothing recorded. Run ~/Workspace/software-factory/bin/sf-install on this machine, then run critic-decide again.',
+              file=sys.stderr)
+        return 3
+    return None
 
 
 def run(cmd, **kw):
@@ -449,12 +479,16 @@ def main(argv=None):
     if not m:
         p.error('--pr must look like owner/repo#n')
     repo, number = m.group(1), m.group(2)
+    if not a.fix_of:
+        if not a.decision:
+            p.error('--decision is required (or --fix-of after a Must-Fix push)')
+        if not (a.why or '').strip():
+            p.error('--why must say what the judgement rests on')
+    refused = refuse_missing()
+    if refused:
+        return refused
     if a.fix_of:
         return second_critic(a, repo, number)
-    if not a.decision:
-        p.error('--decision is required (or --fix-of after a Must-Fix push)')
-    if not (a.why or '').strip():
-        p.error('--why must say what the judgement rests on')
     if a.from_ is None and os.environ.get('ORCA_AGENT_SESSION_ID'):
         a.from_ = f'orca_session_id:{os.environ["ORCA_AGENT_SESSION_ID"]}'
 
@@ -471,20 +505,24 @@ def main(argv=None):
     ledger = load_ledger(ledger_path)
     key = f'{a.pr}@{head}'
     prior = ledger.get(key) or {}
+    c = prior.get('critic') or {}
     # a child critic the implementor cannot run (no subagent tool in its session) becomes GOD's queued reviewer (critic of #788)
-    upgrade = a.no_subagent_tool and (prior.get('critic') or {}).get('status') == 'child'
-    if (prior.get('critic') or {}).get('status') in ('queued', 'started', 'exists', 'child') and not upgrade:
-        c = prior['critic']
-        print(
-            f'EXISTS {a.pr} at {head[:8]}: decided {prior.get("decision")} at {prior.get("decidedAt")}; critic {c.get("dispatch") or c.get("status")}. One critic per PR; nothing started.'
-        )
-        if a.decision == 'small':
-            print(
-                'WARNING: you now judge it small, but its critic is already running; its findings still come back to you.', file=sys.stderr
-            )
+    upgrade = a.no_subagent_tool and c.get('status') == 'child'
+    retry = prior.get('decision') == 'big' and c.get('status') in ('refused', 'uncertain')
+    if prior and not retry and not upgrade:
+        critic = f'critic {c.get("dispatch") or c.get("status")}' if c else 'no critic'
+        print(f'EXISTS {a.pr} at {head[:8]}: decided {prior.get("decision")} at {prior.get("decidedAt")} ({prior.get("why")}); {critic}. '
+              'One decision per PR head and one critic per PR; nothing changed. A new head is a new decision.')
+        if a.decision != prior.get('decision'):
+            print(f'WARNING: you now judge it {a.decision}, but the first decision for this head stands'
+                  f'{"; its critic is already running and its findings still come back to you" if c else ""}.', file=sys.stderr)
         if a.json:
             print(json.dumps(prior, indent=2))
         return 0
+    if retry:      # the queue refused or lost the critic: start it again, keeping the first decision and its reason
+        print(f'RETRY {a.pr} at {head[:8]}: decided big at {prior.get("decidedAt")} ({prior.get("why")}); the critic was '
+              f'{prior["critic"]["status"]}, so it starts again. The first decision stands.')
+        a.decision = 'big'
 
     first = prior_decision(ledger, a.pr, head)
     if first and not prior:
@@ -544,6 +582,8 @@ def main(argv=None):
                            else start_critic(a, repo, number, head, branch, facts))
         if queued:
             entry['critic']['task'] = owned
+        if retry:
+            entry = {**prior, 'critic': entry['critic']}
         ledger = load_ledger(ledger_path)  # the queue ran meanwhile; re-read before the one write
         kept = (ledger.get(key) or {}).get('critic') or {}
         if kept.get('status') == 'started' and entry['critic']['status'] == 'exists':
