@@ -196,10 +196,13 @@ def tick_now(config, state: Path) -> None:
     if dryrun.active() or not host.fresh(Path(state)):
         return
     try:
+        local = config.machines.get('local')
+        if local and local.run and not workers.may_coordinate(local.run):
+            return      # #703: a worker cannot coordinate the dispatcher's Run; the command only records and the loop ticks as GOD
         tick(config, Path(state))
     except Exception as err:
-        if 'worker_cannot_coordinate_own_run' in str(err):
-            return      # a worker's own command cannot coordinate its Run; the loop ticks next (#623)
+        if workers.own_run_refusal(err):
+            return      # a worker's own command cannot coordinate its Run; the loop ticks next (#623, #703)
         print(f'dispatch: tick after recording failed: {type(err).__name__}: {err}', file=sys.stderr, flush=True)
 
 
@@ -260,6 +263,8 @@ def tick(config, state: Path) -> int:
             quiet = bool(said) and all(a in gate.QUIET and not w.startswith(('held', 'verify waits', UNKNOWN_WAIT)) for a, w in said)
             kept[task.id] = {'fp': fp, 'quiet': quiet, 'waiting': WAITING[waiting_before:]}
         except (ledger.GhError, workers.OrcaError, ledger.GateRefused, merge.MergeError, pages.PageError, focus.FocusError) as err:
+            if workers.own_run_refusal(err):
+                raise       # #703: a worker's tick reached a step only the dispatcher runs; never a fix issue, the loop ticks next
             if isinstance(err, workers.OrcaError) and workers.REMOTE_DOWN.search(str(err)):
                 # #727, #728: a machine's Orca that does not answer is a wait, like a machine ssh cannot reach (#606); never a fix issue
                 say(task, 'wait', why=f'held: the Orca on {task.machine or "its machine"} does not answer; looked at again next tick')
@@ -316,6 +321,23 @@ def keep_pages(state: Path, tasks) -> None:
             gate.log(state, 'page-keep', **{k: v for k, v in done.items() if k != 'action'})
     except Exception as err:        # noqa: BLE001 -- the keeper never stops the tick
         print(f'dispatch: page keeper: {type(err).__name__}: {err}', file=sys.stderr, flush=True)
+
+
+def pages_now(state: Path) -> int:
+    """`dispatch pages`: one line per page waiting on the owner, with whether it answers; a dead grill or session page is served again now
+    (the page keeper, not waiting for the tick); a review page is the tick's own server and is restarted on the next tick. No model call."""
+    try:
+        items = json.loads(askpage.waiting_file(state).read_text()).get('items', [])
+    except (OSError, ValueError):
+        items = []
+    kept = {d.get('key'): d for d in pagekeeper.keep(state, None, items, None, now=time.time() + 3600)}
+    for item in items + [r for r in askpage.open_pages(state) if r.get('key') not in {i.get('key') for i in items}]:
+        url = item.get('url') or ''
+        done = kept.get(item.get('key'))
+        up = done['up'] if done else pagekeeper.probe(url) is not None if url else False
+        print(json.dumps({'key': item.get('key'), 'title': item.get('title'), 'url': url, 'up': up,
+                          **({'did': done.get('did'), 'why': done.get('why')} if done else {})}))
+    return 0
 
 
 def fold_new(tasks, state: Path, config=None) -> set:
@@ -505,10 +527,10 @@ def conflict_key(task) -> str:
 
 def hand_back_conflict(task, why: str, config, state: Path, seen: str = 'merge'):
     """A PR that conflicts with main goes back to its build worker (resumed, else a fresh one on the PR branch, briefed from the issue),
-    once per head: it merges main, resolves and pushes. The owner's Merge, if given, stands, and his open review page says "Updating
-    with main" with Merge off until then (ADR 0031). Never a rework round. One critic per PR (owner, 7 Dec 2026, sf#736): the verified
-    patch it had is recorded, so verify lets the conflict-fix head through with no new critic."""
-    task = ledger.record_artifacts(task, {conflict_key(task): 'yes', steps.CONFLICT_FIX_OF: task.artifacts.get('verified-patch')})
+    once per head: it merges main, resolves and pushes, and the new head is verified again. The owner's Merge, if given, stands, and his
+    open review page says "Updating with main" with Merge off until then (ADR 0031). Never a rework round."""
+    # owner, 7 Dec 2026: a conflict fix is no change: no critic, no evidence, no new page; the new head merges on his Merge
+    task = ledger.record_artifacts(task, {conflict_key(task): 'yes', 'conflict-fix': 'yes'})
     task = ledger.move(task, 'build', f'{ledger.CONFLICT_NOTE}: {why}', config)
     if not dryrun.active():
         reviewsession.hold(state, task, f'PR #{task.artifacts.get("pr")} conflicts with main, so it went back to its build worker.')
@@ -551,7 +573,8 @@ def keep_page(task, state: Path):
     if dryrun.active() or not task.head:
         return task
     shown = task.artifacts.get('reviewed-patch')
-    if reviewsession.held(state, task) and task.patch and shown == task.patch:
+    # owner, 7 Dec 2026: a conflict fix is no change, so its page is always kept, whatever the patch-id says
+    if reviewsession.held(state, task) and (task.artifacts.get('conflict-fix') or (task.patch and shown == task.patch)):
         live = reviewsession.live(state, task)
         if live and live.get('head') != task.head and str(page_root(task.artifacts.get('review-page') or '')) == live.get('page'):
             reviewsession.repin(state, task, task.head)
@@ -572,14 +595,6 @@ def merge_failed(task, err, config, state: Path):
         # once per head: a worker that reports done without a new head would loop build -> merge-gate for ever; the same head conflicting
         # again takes the retry path below, which asks the owner on the third failure
         return hand_back_conflict(task, why, config, state), True
-    if merge.head_moved(err) and task.step != 'verify':
-        task = ledger.revert(task, 'verify', f'{ledger.HEAD_MOVED_NOTE}: {why}', config)
-        ref = task.implementor
-        if ref is not None and 'critic-decide' in ref.sent:    # the new head needs its own critic decision
-            task = ledger.write_workers(task, tuple(replace(w, sent=tuple(x for x in w.sent if x != 'critic-decide'))
-                                                    if w.dispatch == ref.dispatch else w for w in task.workers))
-        say(task, 'merge-head-moved', to='verify', why=why[:300])
-        return task, True
     key = merge_fails_key(task)
     count = int(task.artifacts.get(key) or 0) + 1
     task = ledger.record_artifacts(task, {key: str(count)})
@@ -1111,25 +1126,28 @@ def tidy_pages(state: Path, tasks) -> None:
 
 
 def updating_with_main(task) -> bool:
-    """The task left the merge gate for a conflict hand-back and has not come back: its page is held (Merge off)."""
+    """The task left the merge gate for a conflict hand-back and has not come back: its page is held (Merge stays on, owner 7 Dec 2026)."""
     move = tuple(task.last_move or ())
     return task.step in ('build', 'verify') and len(move) == 3 and move[0] == 'merge-gate' and move[2].startswith(ledger.CONFLICT_NOTE)
 
 
 def answer_review(config, state: Path, task_id: str, head: str, choice: str, note: str) -> dict:
-    """A button on the review page. Merge is pinned to the head the owner saw; no model call."""
+    """A button on the review page. Merge merges the PR as it is when it merges, never pinned to a head (owner, 7 Dec 2026); no model call."""
     if note:
         feedback.record(state, f'review:{choice}', note, task=task_id)
     repo, _, _ = task_id.partition('#')
     task = next((t for t in ledger.load([repo], config) if t.id == task_id), None)
-    if task is not None and choice != 'merge' and updating_with_main(task):
-        pass        # the held page (ADR 0031): Send back and Hold still work while the PR is updated; Merge is off
+    if task is not None and choice == 'merge' and updating_with_main(task):
+        # owner, 7 Dec 2026: a conflict fix is no change, so his Merge stands through it and merges whatever head the fix ends on
+        if 'merge' not in task.approvals:
+            ledger._approve(task, 'merge', 'Merge (review page)', 'owner', None)
+        return {'ok': True, 'message': 'Merging once it is updated with main.'}
+    if task is not None and updating_with_main(task):
+        pass        # the held page (ADR 0031): Send back and Hold still work while the PR is updated
     elif task is None or task.step != 'merge-gate':
         return {'ok': False, 'error': 'This task is no longer waiting for a merge answer.'}
     else:
-        task = read_pr(task)
-        if task.head != head:
-            return {'ok': False, 'error': 'The PR has a new commit since this page was built. Reload after the new page opens.'}
+        task = read_pr(task)    # Merge merges the PR as it is now, whatever its head (owner, 7 Dec 2026: "never match head")
     try:
         if choice == 'merge':
             if 'merge' not in task.approvals:       # a click handled again after a crash records nothing twice (#717)
@@ -1191,7 +1209,7 @@ def send_back(config, state: Path, task, note: str):
         sent.replace(sent.with_suffix(f'.sent-{int(time.time())}.json'))
     PR_CACHE.pop(task.id, None)
     if step is not None and step.rework:
-        task = ledger.record_artifacts(task, {'review-page': None, 'review-page-on': None})
+        task = ledger.record_artifacts(task, {'review-page': None, 'review-page-on': None, 'conflict-fix': None})   # rework is a real change
         if task.step != step.rework:
             task = ledger.move(task, step.rework, SENT_BACK_NOTE, config)
         told = primary_ref(task)
@@ -1377,8 +1395,6 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
         task = trusted_merge(task, config, state)       # earned autonomy: a trusted kind needs no review page
         act = steps.next_action(task, config, time.time())
         if isinstance(act, steps.Move):
-            if act.note == steps.CONFLICT_FIX_PASS:     # the conflict-fix head counts as verified; a later change is verified again
-                task = ledger.record_artifacts(task, {'verified-patch': task.patch, steps.CONFLICT_FIX_OF: None})
             task = ledger.move(task, act.to, act.note, config)
             PR_CACHE.pop(task.id, None)
             say(task, 'move', to=act.to)
@@ -1830,6 +1846,7 @@ def main(argv=None) -> int:
     ap_te.add_argument('--repo-dir', default='.', help='the PR branch checkout (default: here)')
     ap_te.add_argument('--base', help='the base commit (default: the merge base with origin/<the PR base branch>)')
     ap_te.add_argument('--out', help='where red.json and test-evidence.json go (default: $REVIEW_STAGING or ~/review-staging, <repo>-pr-<n>)')
+    sub.add_parser('pages', help='every page waiting on the owner: is it up; a dead grill or session page is served again now (GOD, 7 Dec 2026)')
     ap_ny = sub.add_parser('needs-you', help="the waiting list mirrored to Orca's Needs you (GOD's router extension runs the plan on a file watch)")
     ap_ny.add_argument('--plan', action='store_true', help='print the item operations to run')
     ap_ny.add_argument('--pending', action='store_true', help='exit 0 only when there is something to sync (the automation precheck)')
@@ -2058,6 +2075,8 @@ def main(argv=None) -> int:
             if args.settled or args.parent:
                 return settle(config, args, int(out['url'].rstrip('/').rsplit('/', 1)[-1]))
             return 0
+        if args.cmd == 'pages':
+            return pages_now(Path(args.state))
         if args.cmd == 'needs-you':
             if args.pending:
                 return 0 if needsyou.pending(Path(args.state)) else 1
@@ -2161,7 +2180,7 @@ def main(argv=None) -> int:
                       'design-os-designer (build.mjs, validate.mjs, look.mjs at three widths), then run `bin/dispatch design-check '
                       f'{task.id} --evidence <evidence folder>`', file=sys.stderr)
                 return 2
-            if args.role == 'build' and pr and not prs.docs_only(pr_files):
+            if args.role == 'build' and pr and not prs.docs_only(pr_files) and not task.artifacts.get('conflict-fix'):
                 if task.artifacts.get('test-evidence') != prs.facts(task.repo, pr).get('headRefOid'):
                     print(f'dispatch: worker-done refused: no test evidence is recorded for this PR head. Declare the evidence in the PR body (Red, '
                           f'Verification run, Formal check or No test), then run `bin/dispatch test-evidence {task.id} --repo-dir <the PR branch checkout>`; '

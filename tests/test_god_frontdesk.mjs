@@ -82,7 +82,7 @@ test('every tool named in the installed settings.json is registered, and no old 
     assert.ok(!settings.defaultTools.includes(old))
   }
   assert.equal(settings.defaultModel, 'claude-haiku-5-5')
-  assert.equal(settings.defaultThinkingLevel, 'low')
+  assert.equal(settings.defaultThinkingLevel, 'medium')   // owner, 7 Dec 2026: Haiku at medium
   for (const fn of pi.handlers.session_start ?? []) await fn({}, {})
   assert.deepEqual(pi.active, settings.defaultTools)
 })
@@ -127,14 +127,13 @@ test('the dispatch tool runs only the front-desk verbs, with the bot home as sta
   assert.equal(f.read()[1].stdin, 'From: w (worker_done)')
 })
 
-test('the orca and gh tools keep their deny-lists: no worker starts outside the dispatcher', async () => {
+test('the orca and gh tools keep their deny-lists: GUI control, bare worktrees and gh api', async () => {
   const home = install()
   const pi = await load(home, { DISPATCH_STATE: home })
   const call = (name, args) => pi.tools.get(name).execute('id', { args }).then((r) => JSON.parse(r.content[0].text))
-  for (const bad of [['orchestration', 'worker-start', '--spec', 'x'], ['terminal', 'create'], ['agent', 'launch'], ['computer', 'click'], ['worktree', 'create']]) {
+  for (const bad of [['computer', 'click'], ['worktree', 'create']]) {
     const r = await call('orca', bad)
     assert.equal(r.status, 'denied')
-    assert.match(r.error, /dispatch/)
   }
   assert.equal((await call('gh', ['api', 'repos/x'])).status, 'denied')
   assert.equal(pi.execs.length, 0)

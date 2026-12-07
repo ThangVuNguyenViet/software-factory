@@ -17,7 +17,7 @@ class MergeError(Exception):
 
 def command(repo: str, number, head: str, docs_only: bool) -> list:
     if docs_only or repo in GH_REPOS:
-        return ['gh', 'pr', 'merge', str(number), '-R', repo, '--merge', '--match-head-commit', head]
+        return ['gh', 'pr', 'merge', str(number), '-R', repo, '--merge']    # never pinned to a head (owner, 7 Dec 2026)
     return [os.environ.get('DISPATCH_SHIP') or str(SHIP), 'merge', str(number), '--commit', head, '--repo', repo]
 
 
@@ -41,7 +41,7 @@ FAILS_BEFORE_OWNER = 3      # any other merge failure retries on the next tick; 
 
 
 def head_moved(err: Exception) -> bool:
-    """The PR moved between the tick's read and the merge (gh --match-head-commit): the new head is verified again."""
+    """Kept for old ledger notes only: no merge is pinned to a head any more (owner, 7 Dec 2026), so this never happens."""
     return any(w in str(err) for w in HEAD_MOVED_WORDS)
 
 

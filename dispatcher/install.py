@@ -4,7 +4,7 @@ with --check on every machine in dispatcher.yaml and fixes drift (like dispatche
 Per machine: Pi extensions (symlinks from ~/.pi/agent/extensions into hooks/pi), the Claude Code git-guardrail hook in ~/.claude/settings.json,
 ~/AGENTS.md and the skills present (copied by dispatcher/sync.py, not here).
 Per repo in dispatcher.yaml (the machine's checkout, ~/Workspace/<name>): the AGENTS.md SDLC block (reported only: it is fixed by the
-sdlc-sync PR, ADR 0018), hooks/pre-push and hooks/prepare-commit-msg (#662: marks agent commits), /worktrees/ in .git/info/exclude, Orca worktree base <repo>/worktrees (orca project setup-update).
+sdlc-sync PR, ADR 0018), a test's throwaway author `t <t@t>` in the clone's own .git/config (sf#768, removed), hooks/pre-push and hooks/prepare-commit-msg (#662: marks agent commits), /worktrees/ in .git/info/exclude, Orca worktree base <repo>/worktrees (orca project setup-update).
 Stdlib only: it runs on a machine whose Python has no yaml."""
 from __future__ import annotations
 
@@ -35,6 +35,7 @@ f="${{SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}}/hooks/prepare-commit-
 exit 0
 '''
 HOOKS = (('pre-push', PRE_PUSH_MARK, PRE_PUSH), ('prepare-commit-msg', COMMIT_MARK, COMMIT_HOOK))
+TEST_EMAIL = 't@t'      # the tests' throwaway author (tests/test_ship_merge.py and others); never a real clone's
 
 Item = Tuple[str, str, Optional[Callable[[], None]]]     # (what, why it differs, fix or None when it cannot be fixed here)
 
@@ -298,6 +299,13 @@ def repo_items(slug: str, setups: list, setups_error: str) -> List[Item]:
                 items.append((f'{name} hooks/{hook_name}', 'missing' if not hook.exists() else 'old', fix_hook))
         else:
             items.append((f'{name} hooks/{hook_name}', f'the clone has a {hook_name} hook of its own', None))
+    if _git(repo, 'config', '--local', 'user.email') == TEST_EMAIL:
+        # sf#768: a test run inside a hook wrote its throwaway author into the clone's own config; without it the owner's global one applies
+        def fix_author(repo=repo):
+            for key in ('user.name', 'user.email'):
+                subprocess.run(['git', '-C', str(repo), 'config', '--local', '--unset-all', key], capture_output=True, check=False)
+        who = _git(repo, 'config', '--local', 'user.name')
+        items.append((f'{name} git author', f'the clone\'s own config sets {who} <{TEST_EMAIL}>, a test\'s throwaway author', fix_author))
     exclude = common / 'info' / 'exclude'
     if '/worktrees/' not in (exclude.read_text().split('\n') if exclude.exists() else []):
         def fix_exclude(exclude=exclude):

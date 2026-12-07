@@ -317,10 +317,6 @@ def next_action(task, config: Config, now: float = 0.0):
     return ResumeWorker(ref, step.name, step.role)
 
 
-CONFLICT_FIX_OF = 'conflict-fix-of'    # the verified patch an approved PR had when its merge conflicted with main (set by the hand-back)
-CONFLICT_FIX_PASS = 'conflict fix: one critic per PR (owner, 7 Dec 2026), the verified patch stands'
-
-
 def _verify(task, config: Config, step: Step):
     """One primary thread per task (ADR 0019, owner 5 Dec 2026: "a bunch of sessions" per task): verify never starts a session of its own.
     The implementor's critic-decide decides whether verify runs; for a big PR the primary thread runs the independent critic as its child
@@ -328,6 +324,8 @@ def _verify(task, config: Config, step: Step):
     patch it verified. A changed patch is verified again (ADR 0005), except a conflict fix of a verified PR: one critic per PR (owner,
     7 Dec 2026, sf#736: "the cap IS PER PR"), so the warm worker's merge of main gets no new critic and the PR merges on the standing Merge."""
     primary = task.implementor
+    if task.artifacts.get('conflict-fix'):     # owner, 7 Dec 2026: a merge-conflict fix is no change; it was verified before the Merge
+        return Move(resolve_next(config, step, task.ui), 'conflict fix: nothing changed, no critic')
     if task.critic is None:
         if primary and 'critic-decide' not in primary.sent:   # acceptance, 4 Dec 2026: PRs sat at verify; tell the implementor once
             return ResumeWorker(primary, 'critic-decide', 'build')
@@ -336,8 +334,6 @@ def _verify(task, config: Config, step: Step):
         return Move(resolve_next(config, step, task.ui), 'critic-decide: small, no verify')
     if task.patch and task.artifacts.get('verified-patch') == task.patch:
         return Move(resolve_next(config, step, task.ui), 'verified this patch')
-    if task.patch and task.artifacts.get('verified-patch') and task.artifacts.get(CONFLICT_FIX_OF) == task.artifacts['verified-patch']:
-        return Move(resolve_next(config, step, task.ui), CONFLICT_FIX_PASS)
     if primary is None:
         return StartWorker('build', step.name)     # no implementor: one starts, briefed from the ledger (ADR 0023, 0024)
     told = f'verify:{(task.patch or "")[:12]}'
