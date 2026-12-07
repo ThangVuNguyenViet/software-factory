@@ -1,5 +1,281 @@
 #!/usr/bin/env python3
-"""contain: holds each worker inside its own box and ends the box when the worker ends (ADR 0035 items 1 and 4, sf#796)."""
-import sys
+"""contain: each worker in its own box, capped, and the whole box ended when the worker ends (ADR 0035 items 1 and 4, sf#796).
 
-sys.exit(0)
+  contain cap [--workspace WS ...] [--memory-max 4G] [--swap-max 1G] [--dry-run] [--json]
+  contain end --workspace WS [--grace 5] [--dry-run] [--json]
+
+A worker's box is what Orca gives each terminal it opens in the worker's workspace: every process there, and every process those start,
+carries ORCA_WORKTREE_ID=<repo id>::<path>, and on Linux each terminal runs in its own systemd user scope (orca_pty_*.scope), which
+setsid, nohup and `serve --detach` do not leave. On the Mac each terminal is its own session and process group. WS is that id, or only
+its path. brother-vm ran out of memory on 7 Dec 2026 because ending a worker reached only its tracked process, never the servers and
+daemons it had detached.
+
+cap (Linux): puts MemoryMax (default 4G, CONTAIN_MEMORY_MAX) and MemorySwapMax (default 1G, CONTAIN_SWAP_MAX: a runaway is killed
+alone instead of filling swap, which is how brother-vm went down) on the scope of every terminal of each WS; with no --workspace, on
+every worker's terminal on this machine: a terminal whose workspace is a linked worktree (its .git is a file). The Mac has no cap: the
+spawn gate guards it (item 4).
+end: SIGTERM to everything in the workspace's boxes at once, SIGKILL after --grace seconds to what is left: on Linux the whole scope of
+each of its terminals (a process that dropped the environment goes too), and the process group of any of its processes outside an
+Orca scope; on the Mac the process group of each of its processes. A main checkout (its .git is a folder: where the owner works and the
+dispatcher's loop runs) is refused with exit 2. It never ends itself, the processes that started it, or their scope or group.
+--dry-run names what it would cap or end and changes nothing. Exit 0 otherwise, also when nothing matched; a failed systemctl is said
+on stderr and the next box is tried.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional
+
+ENV = 'ORCA_WORKTREE_ID'
+ORCA_SCOPE = re.compile(r'^orca_pty_.*\.scope$')
+
+
+@dataclass(frozen=True)
+class Proc:
+    pid: int
+    ppid: int
+    pgid: int
+    workspace: Optional[str]      # the path part of ORCA_WORKTREE_ID, or None
+    cgroup: Optional[str]         # Linux: the unified cgroup path, e.g. /user.slice/.../orca_pty_x_12.scope
+
+    @property
+    def unit(self) -> Optional[str]:
+        return self.cgroup.rsplit('/', 1)[-1] if self.cgroup else None
+
+
+def path_of(workspace: str) -> str:
+    """'<repo id>::<path>' or '<path>' -> the real path, so /var and /private/var (macOS) or a symlinked home read the same."""
+    path = workspace.split('::', 1)[1] if '::' in workspace else workspace
+    return os.path.realpath(os.path.expanduser(path))
+
+
+def linked_worktree(path: str) -> bool:
+    return Path(path, '.git').is_file()
+
+
+def main_checkout(path: str) -> bool:
+    return Path(path, '.git').is_dir()
+
+
+def _linux_procs() -> list:
+    out = []
+    for d in Path('/proc').iterdir():
+        if not d.name.isdigit():
+            continue
+        try:
+            stat = (d / 'stat').read_text()
+            fields = stat[stat.rindex(')') + 2:].split()
+            ppid, pgid = int(fields[1]), int(fields[2])
+        except (OSError, ValueError, IndexError):
+            continue
+        ws = None
+        try:
+            for item in (d / 'environ').read_bytes().split(b'\0'):
+                if item.startswith(ENV.encode() + b'='):
+                    ws = path_of(item[len(ENV) + 1:].decode(errors='replace'))
+                    break
+        except OSError:              # another user's process, or gone
+            pass
+        cgroup = None
+        try:
+            for line in (d / 'cgroup').read_text().splitlines():
+                if line.startswith('0::'):
+                    cgroup = line[3:]
+        except OSError:
+            pass
+        out.append(Proc(int(d.name), ppid, pgid, ws, cgroup))
+    return out
+
+
+def _darwin_procs() -> list:
+    """ps -E appends each process's environment to its command line (the caller's own processes only, which is all a worker has)."""
+    done = subprocess.run(['ps', '-wwEo', 'pid=,ppid=,pgid=,command='], capture_output=True, text=True, check=False)
+    out = []
+    for line in done.stdout.splitlines():
+        parts = line.split(None, 3)
+        if len(parts) < 3:
+            continue
+        try:
+            pid, ppid, pgid = int(parts[0]), int(parts[1]), int(parts[2])
+        except ValueError:
+            continue
+        m = re.search(rf'(?:^|\s){ENV}=(\S+)', parts[3] if len(parts) > 3 else '')
+        out.append(Proc(pid, ppid, pgid, path_of(m.group(1)) if m else None, None))
+    return out
+
+
+def procs() -> list:
+    return _linux_procs() if Path('/proc/self/stat').exists() else _darwin_procs()
+
+
+def protected(table: list) -> tuple:
+    """(pids, pgids, units) never ended: this process and every process above it, with their groups and scopes."""
+    by_pid = {p.pid: p for p in table}
+    pids, pid = set(), os.getpid()
+    while pid and pid not in pids:
+        pids.add(pid)
+        pid = by_pid[pid].ppid if pid in by_pid else 0
+    pids |= {0, 1}
+    pgids = {by_pid[p].pgid for p in pids if p in by_pid} | {0, 1}
+    units = {by_pid[p].unit for p in pids if p in by_pid and by_pid[p].unit}
+    return pids, pgids, units
+
+
+def systemctl(*args) -> subprocess.CompletedProcess:
+    return subprocess.run(['systemctl', '--user', *args], capture_output=True, text=True, check=False)
+
+
+def say(rows: list, as_json: bool, **row) -> None:
+    rows.append(row)
+    if as_json:
+        print(json.dumps(row), flush=True)
+    else:
+        print(' '.join(f'{k}={v}' for k, v in row.items()), flush=True)
+
+
+def cap(workspaces: list, memory_max: str, swap_max: str, dry_run: bool, as_json: bool) -> int:
+    rows = []
+    if not Path('/proc/self/stat').exists():
+        say(rows, as_json, action='skip', why='no cap on this machine: the spawn gate guards the Mac (ADR 0035 item 4)')
+        return 0
+    wanted = {path_of(w) for w in workspaces}
+    for w in sorted(wanted):
+        if main_checkout(w):
+            print(f'contain: {w} is a main checkout, not a worker: no cap', file=sys.stderr)
+    units = {}
+    for p in procs():
+        if not p.workspace or not p.unit or not ORCA_SCOPE.match(p.unit) or main_checkout(p.workspace):
+            continue
+        if (p.workspace in wanted) if wanted else linked_worktree(p.workspace):
+            units.setdefault(p.unit, p.workspace)
+    for unit, ws in sorted(units.items()):
+        if dry_run:
+            say(rows, as_json, action='would cap', unit=unit, workspace=ws, memory_max=memory_max, swap_max=swap_max)
+            continue
+        done = systemctl('set-property', '--runtime', unit, f'MemoryMax={memory_max}', f'MemorySwapMax={swap_max}')
+        if done.returncode:
+            print(f'contain: cap {unit}: {(done.stderr or done.stdout).strip()[:200]}', file=sys.stderr)
+            continue
+        say(rows, as_json, action='cap', unit=unit, workspace=ws, memory_max=memory_max, swap_max=swap_max)
+    return 0
+
+
+def _cgroup_pids(cgroup: str) -> set:
+    try:
+        return {int(x) for x in Path(f'/sys/fs/cgroup{cgroup}/cgroup.procs').read_text().split()}
+    except (OSError, ValueError):
+        return set()
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    try:
+        return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0] != 'Z'
+    except (OSError, IndexError):
+        state = subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True, text=True).stdout.strip()
+        return bool(state) and not state.startswith('Z')
+
+
+def end(workspace: str, grace: float, dry_run: bool, as_json: bool) -> int:
+    path = path_of(workspace)
+    if main_checkout(path):
+        print(f'contain: {path} is a main checkout, not a worker\'s workspace: nothing ended', file=sys.stderr)
+        return 2
+    table = procs()
+    safe_pids, safe_pgids, safe_units = protected(table)
+    mine = [p for p in table if p.workspace == path and p.pid not in safe_pids]
+    rows = []
+    scopes = {}                    # unit -> cgroup: the Orca scopes of its terminals, ended whole
+    for p in mine:
+        if p.unit and ORCA_SCOPE.match(p.unit) and p.unit not in safe_units:
+            scopes[p.unit] = p.cgroup
+    groups = {}                    # pgid -> pids, for what lives outside those scopes
+    singles = []                   # processes that share a group with this command or its parents
+    for p in mine:
+        if p.unit in scopes:
+            continue
+        if p.pgid in safe_pgids:
+            singles.append(p.pid)
+        else:
+            groups.setdefault(p.pgid, []).append(p.pid)
+    for unit, cgroup in sorted(scopes.items()):
+        pids = sorted(_cgroup_pids(cgroup) - safe_pids)
+        say(rows, as_json, action='would stop' if dry_run else 'stop', unit=unit, pids=pids)
+    for pgid, pids in sorted(groups.items()):
+        say(rows, as_json, action='would kill' if dry_run else 'kill', pgid=pgid, pids=sorted(pids))
+    if singles:
+        say(rows, as_json, action='would kill' if dry_run else 'kill', pids=sorted(singles))
+    if dry_run or not rows:
+        return 0
+
+    def signal_all(sig) -> None:
+        for unit in scopes:
+            done = systemctl('kill', f'--signal={sig.name}', unit)
+            if done.returncode:     # no user manager answering: the scope's processes one by one
+                print(f'contain: kill {unit}: {(done.stderr or done.stdout).strip()[:200]}', file=sys.stderr)
+                for pid in _cgroup_pids(scopes[unit]) - safe_pids:
+                    _kill(pid, sig)
+        for pgid in groups:
+            try:
+                os.killpg(pgid, sig)
+            except OSError:
+                pass
+        for pid in singles:
+            _kill(pid, sig)
+
+    def left() -> set:
+        out = {p for c in scopes.values() for p in _cgroup_pids(c)} - safe_pids
+        out |= {p for pids in groups.values() for p in pids} | set(singles)
+        return {p for p in out if _alive(p)}
+
+    signal_all(signal.SIGTERM)
+    deadline = time.time() + grace
+    while left() and time.time() < deadline:
+        time.sleep(0.1)
+    if left():
+        signal_all(signal.SIGKILL)
+    for unit in scopes:
+        systemctl('stop', '--no-block', unit)
+    return 0
+
+
+def _kill(pid: int, sig) -> None:
+    try:
+        os.kill(pid, sig)
+    except OSError:
+        pass
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog='contain', description=__doc__.split('\n\n')[0])
+    sub = ap.add_subparsers(dest='cmd', required=True)
+    c = sub.add_parser('cap')
+    c.add_argument('--workspace', action='append', default=[])
+    c.add_argument('--memory-max', default=os.environ.get('CONTAIN_MEMORY_MAX', '4G'))
+    c.add_argument('--swap-max', default=os.environ.get('CONTAIN_SWAP_MAX', '1G'))
+    e = sub.add_parser('end')
+    e.add_argument('--workspace', required=True)
+    e.add_argument('--grace', type=float, default=5.0)
+    for p in (c, e):
+        p.add_argument('--dry-run', action='store_true')
+        p.add_argument('--json', action='store_true')
+    a = ap.parse_args(argv)
+    if a.cmd == 'cap':
+        return cap(a.workspace, a.memory_max, a.swap_max, a.dry_run, a.json)
+    return end(a.workspace, a.grace, a.dry_run, a.json)
+
+
+if __name__ == '__main__':
+    sys.exit(main())
