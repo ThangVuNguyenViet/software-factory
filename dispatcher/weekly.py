@@ -16,8 +16,39 @@ from . import metrics
 WEEK = 7 * 24 * 3600
 REFILE_AFTER = 4 * WEEK
 ROOT = Path(__file__).resolve().parent.parent
-FIELDS = 'number,title,body,labels,comments,createdAt,closedAt'
+FIELDS = 'number,title,body,labels,comments,createdAt,closedAt,updatedAt'
 PART_WORDS = {'agent': 'agent working', 'owner': 'waiting on the owner', 'machine': 'waiting on a machine', 'spend': 'spend'}
+
+
+class Cache:
+    """What GitHub cannot change any more, kept between runs (owner, 7 Dec 2026: `metrics --since 24h` made 586 gh calls one after
+    another, 400 s): an issue's label history keyed by its updatedAt, a merged PR's size, commits and first CI result keyed by the PR.
+    <state>/state/metrics-cache.json; a key without a stamp is never cached."""
+
+    def __init__(self, state=None):
+        self.path = Path(state) / 'state' / 'metrics-cache.json' if state else None
+        try:
+            self.data = json.loads(self.path.read_text()) if self.path else {}
+        except (OSError, ValueError):
+            self.data = {}
+        self.dirty = False
+
+    def get(self, key, make):
+        if key is None or self.path is None:
+            return make()
+        if key in self.data:
+            return self.data[key]
+        value = make()      # threads may read the same key twice; the answer is the same, so the last write wins harmlessly
+        self.data[key] = value
+        self.dirty = True
+        return value
+
+    def save(self):
+        if self.path and self.dirty:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_suffix('.tmp')
+            tmp.write_text(json.dumps(self.data))
+            tmp.replace(self.path)
 
 
 def folder(state) -> Path:
@@ -44,22 +75,35 @@ def label_events(repo: str, number: int, gh=None) -> list:
     return [json.loads(line) for line in (got or '').splitlines() if line.strip()]
 
 
-def issues(repo: str, since: float, gh=None) -> list:
+def issues(repo: str, since: float, gh=None, cache: Optional['Cache'] = None) -> list:
     """The dispatcher's tasks in `repo` touched since `since`, open or closed, with each comment's time and the issue's label history
-    (`labelEvents`; left out when the timeline cannot be read, and the task is then counted from its opening)."""
+    (`labelEvents`; left out when the timeline cannot be read, and the task is then counted from its opening). The timelines are read
+    in parallel and kept by the issue's updatedAt (Cache)."""
+    from concurrent.futures import ThreadPoolExecutor
     gh = gh or _gh()
+    cache = cache or Cache()
     day = time.strftime('%Y-%m-%d', time.gmtime(since))
-    got = json.loads(gh('issue', 'list', '-R', repo, '--state', 'all', '--limit', '300', '--search', f'updated:>={day}', '--json', FIELDS) or '[]')
-    out = []
-    for i in got:
-        if not any(l['name'].startswith('step:') for l in i.get('labels') or []):
-            continue
+    argv = ('issue', 'list', '-R', repo, '--state', 'all', '--limit', '300', '--search', f'updated:>={day}', '--json', FIELDS)
+    for attempt in range(3):        # GitHub answers a big list with a 502 now and then (7 Dec 2026): try twice more before leaving the repo out
         try:
-            i = dict(i, labelEvents=label_events(repo, i['number'], gh))
+            got = json.loads(gh(*argv) or '[]')
+            break
+        except Exception:       # noqa: BLE001
+            if attempt == 2:
+                raise
+            time.sleep(2 * (attempt + 1))
+    tasks = [i for i in got if any(l['name'].startswith('step:') for l in i.get('labels') or [])]
+
+    def timeline(i):
+        key = f'events|{repo}#{i["number"]}|{i["updatedAt"]}' if i.get('updatedAt') else None
+        try:
+            return cache.get(key, lambda: label_events(repo, i['number'], gh))
         except Exception as err:        # noqa: BLE001 - an unreadable timeline counts the task from its opening, never drops it
             print(f'dispatch: weekly: {repo}#{i["number"]} timeline: {str(err)[:200]}', flush=True)
-        out.append(dict(i, repo=repo))
-    return out
+            return None
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        events = list(pool.map(timeline, tasks))
+    return [dict(i, repo=repo, **({'labelEvents': e} if e is not None else {})) for i, e in zip(tasks, events)]
 
 
 def trackers(found: list) -> set:
@@ -148,22 +192,38 @@ def gather(config, state, now: float, gh=None, small_max: int = 150, window: flo
     gates = {s.name: s.gate for s in config.steps if s.kind == 'owner-gate'}
     rows = wakeups(state)
     facts = []
-    for repo in config.repos:
+    from concurrent.futures import ThreadPoolExecutor
+    cache = Cache(state if gh is None else None)        # a test's fake gh is never cached
+    merged_prs = []
+    def read_repo(repo):
         try:
-            found = issues(repo, since, gh)
+            return issues(repo, since, gh, cache)
         except Exception as err:        # noqa: BLE001 - one unreadable repo leaves its row out, never the page
             print(f'dispatch: weekly: {repo}: {str(err)[:200]}', flush=True)
+            return None
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        per_repo = list(pool.map(read_repo, config.repos))
+    for repo, found in zip(config.repos, per_repo):
+        if found is None:
             continue
         tracking = trackers(found)
         for issue in found:
             f = metrics.task_facts(issue, gates, [r for r in rows if r.get('task') == f'{repo}#{issue["number"]}'], now=now,
                                    trackers=tracking)
             if f.get('merged') is not None and since <= f['merged'] < now and f.get('pr'):
-                f['size'] = pr_size(repo, f['pr'], small_max, gh)
-                commits = pr_commits(repo, f['pr'], gh)
-                f['ci_first'] = first_push_green(repo, f['pr'], gh, commits)
-                f['owner_commits'] = metrics.owner_commits(commits)     # #662: autonomy leaves out a PR the owner committed to
+                merged_prs.append((repo, f))
             facts.append(f)
+
+    def pr_facts(item):     # a merged PR never changes: its size, commits and first CI result are read once (Cache)
+        repo, f = item
+        def read():
+            commits = pr_commits(repo, f['pr'], gh)
+            return {'size': pr_size(repo, f['pr'], small_max, gh), 'ci_first': first_push_green(repo, f['pr'], gh, commits),
+                    'owner_commits': metrics.owner_commits(commits)}     # #662: autonomy leaves out a PR the owner committed to
+        f.update(cache.get(f'pr|{repo}#{f["pr"]}|{small_max}', read))
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(pr_facts, merged_prs))
+    cache.save()
     # each task's time in the week only: a visit that started before the week counts from the week's start
     week_facts = [dict(f, steps=[_trim(s, since, now) for s in f['steps'] if s['end'] > since]) for f in facts]
     table = metrics.repo_table(facts, since, now)
