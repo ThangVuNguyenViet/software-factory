@@ -38,9 +38,9 @@ def _run(machine: str, args: list) -> str:
     return why
 
 
-def cap(machine: str) -> str:
-    """The 4 GB cap on every worker scope of the machine (a new worker's terminal included)."""
-    return _run(machine, ['cap', '--json'])
+def cap(machine: str, workspace: str | None = None, under=()) -> str:
+    """The 4 GB cap on the scopes of one worker's workspace, or of every worker in the repo checkouts `under` (housekeeping)."""
+    return _run(machine, ['cap', *(['--workspace', workspace] if workspace else []), *[a for u in under for a in ('--under', u)], '--json'])
 
 
 def end(machine: str, workspace: str) -> str:
@@ -49,7 +49,7 @@ def end(machine: str, workspace: str) -> str:
 
 
 def run(config, skip=()) -> None:
-    """Housekeeping: cap every machine's worker scopes again."""
-    for name in config.machines:
-        if name not in skip:
-            cap(name)
+    """Housekeeping: cap again the worker scopes in the repos the dispatcher tracks on each machine (their wt_cap checkouts)."""
+    for name, machine in config.machines.items():
+        if name not in skip and machine.wt_cap:
+            cap(name, under=machine.wt_cap)

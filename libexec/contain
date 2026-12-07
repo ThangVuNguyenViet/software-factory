@@ -34,7 +34,6 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
 
 ENV = 'ORCA_WORKTREE_ID'
 ORCA_SCOPE = re.compile(r'^orca_pty_.*\.scope$')
@@ -45,11 +44,11 @@ class Proc:
     pid: int
     ppid: int
     pgid: int
-    workspace: Optional[str]      # the path part of ORCA_WORKTREE_ID, or None
-    cgroup: Optional[str]         # Linux: the unified cgroup path, e.g. /user.slice/.../orca_pty_x_12.scope
+    workspace: str | None      # the path part of ORCA_WORKTREE_ID, or None
+    cgroup: str | None         # Linux: the unified cgroup path, e.g. /user.slice/.../orca_pty_x_12.scope
 
     @property
-    def unit(self) -> Optional[str]:
+    def unit(self) -> str | None:
         return self.cgroup.rsplit('/', 1)[-1] if self.cgroup else None
 
 
@@ -190,7 +189,7 @@ def _alive(pid: int) -> bool:
     try:
         return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0] != 'Z'
     except (OSError, IndexError):
-        state = subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True, text=True).stdout.strip()
+        state = subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True, text=True, check=False).stdout.strip()
         return bool(state) and not state.startswith('Z')
 
 
@@ -227,11 +226,11 @@ def end(workspace: str, grace: float, dry_run: bool, as_json: bool) -> int:
         return 0
 
     def signal_all(sig) -> None:
-        for unit in scopes:
+        for unit, cgroup in scopes.items():
             done = systemctl('kill', f'--signal={sig.name}', unit)
             if done.returncode:     # no user manager answering: the scope's processes one by one
                 print(f'contain: kill {unit}: {(done.stderr or done.stdout).strip()[:200]}', file=sys.stderr)
-                for pid in _cgroup_pids(scopes[unit]) - safe_pids:
+                for pid in _cgroup_pids(cgroup) - safe_pids:
                     _kill(pid, sig)
         for pgid in groups:
             try:

@@ -32,7 +32,7 @@ def alive(pid: int) -> bool:
         os.kill(pid, 0)
     except OSError:
         return False
-    stat = subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True, text=True).stdout.strip()
+    stat = subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True, text=True, check=False).stdout.strip()
     return bool(stat) and not stat.startswith('Z')
 
 
@@ -48,7 +48,7 @@ def gone_within(pid: int, seconds: float = 10.0) -> bool:
 def systemd_user() -> bool:
     if sys.platform != 'linux' or not shutil.which('systemd-run'):
         return False
-    return subprocess.run(['systemctl', '--user', 'is-system-running'], capture_output=True, text=True).stdout.strip() in ('running', 'degraded')
+    return subprocess.run(['systemctl', '--user', 'is-system-running'], capture_output=True, text=True, check=False).stdout.strip() in ('running', 'degraded')
 
 
 class Box(unittest.TestCase):
@@ -61,7 +61,7 @@ class Box(unittest.TestCase):
 
     def cleanup(self):
         for unit in self.units:
-            subprocess.run(['systemctl', '--user', 'stop', unit], capture_output=True)
+            subprocess.run(['systemctl', '--user', 'stop', unit], capture_output=True, check=False)
         for pid in self.pids:
             try:
                 os.kill(pid, signal.SIGKILL)
@@ -78,7 +78,7 @@ class Box(unittest.TestCase):
             (path / '.git').mkdir()
         return f'repo-{uuid.uuid4().hex[:8]}::{path}'
 
-    def worker(self, workspace: str, scope: str = None) -> tuple:
+    def worker(self, workspace: str, scope: str | None = None) -> tuple:
         """A worker's terminal in its own session, as Orca starts it, and the server it detached. (pid, server pid)."""
         note = self.root / f'server-{uuid.uuid4().hex[:6]}'
         cmd = [sys.executable, '-c', WORKER, str(note)]
@@ -96,7 +96,7 @@ class Box(unittest.TestCase):
         return p.pid, server
 
     def contain(self, *args, env=None) -> subprocess.CompletedProcess:
-        return subprocess.run([sys.executable, str(CONTAIN), *args, '--json'], capture_output=True, text=True, timeout=60,
+        return subprocess.run([sys.executable, str(CONTAIN), *args, '--json'], capture_output=True, text=True, timeout=60, check=False,
                               env={**os.environ, **(env or {})})
 
     def rows(self, done) -> list:
@@ -134,7 +134,7 @@ class End(Box):
         mine = self.worktree('sf-796-build')
         worker, server = self.worker(mine)
         shell = subprocess.run(['bash', '-c', f'{sys.executable} {CONTAIN} end --workspace "$ORCA_WORKTREE_ID" --grace 1 >/dev/null; echo alive'],
-                               env={**os.environ, 'ORCA_WORKTREE_ID': mine}, capture_output=True, text=True, timeout=60, start_new_session=True)
+                               env={**os.environ, 'ORCA_WORKTREE_ID': mine}, capture_output=True, text=True, timeout=60, start_new_session=True, check=False)
         self.assertEqual(shell.stdout.strip(), 'alive', shell.stderr)
         self.assertTrue(gone_within(worker) and gone_within(server))
 
@@ -157,7 +157,7 @@ class Scope(Box):
         return f'orca_pty_sftest_{uuid.uuid4().hex[:10]}'
 
     def show(self, unit: str, prop: str) -> str:
-        return subprocess.run(['systemctl', '--user', 'show', unit, '-p', prop, '--value'], capture_output=True, text=True).stdout.strip()
+        return subprocess.run(['systemctl', '--user', 'show', unit, '-p', prop, '--value'], capture_output=True, text=True, check=False).stdout.strip()
 
     def test_cap_puts_a_4_gb_memory_cap_on_the_workers_scope(self):
         mine, unit = self.worktree('sf-796-build'), self.scope()
@@ -258,7 +258,7 @@ class Dispatcher(Box):
         task = Task(id='o/r#1', repo='o/r', number=1, title='t', body='', step='build', ui=False, approvals=frozenset())
         worker = type('W', (), {'agent': 'pi', 'model': None, 'effort': None})()
         workers.start(task, 'build', 'build', worker, 'brother-vm', None, self.root / 'state')
-        got = subprocess.run(['systemctl', '--user', 'show', unit + '.scope', '-p', 'MemoryMax', '--value'], capture_output=True, text=True).stdout.strip()
+        got = subprocess.run(['systemctl', '--user', 'show', unit + '.scope', '-p', 'MemoryMax', '--value'], capture_output=True, text=True, check=False).stdout.strip()
         self.assertEqual(got, str(4 * 1024 ** 3))
 
 
