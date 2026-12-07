@@ -10,7 +10,7 @@
                                                                an open Orca item becomes an issue (read with `orca bot item show`); once only; past the
                                                                grill only with the owner's answer
   dispatch loop [--every 60] [--housekeeping-every 600]       inside an Orca terminal: the fast tick every minute (read the issues, act, open the owner's pages), the loop's mail, and
-                                                               housekeeping (wt-cap, rules sync, wiki lint, doctor) every 10 minutes
+                                                               housekeeping (wt-cap, the workers' 4 GB cap, rules sync, wiki lint, doctor) every 10 minutes
   dispatch ask <owner/repo#n> --question Q --options "A,B,C" [--worker CTX]   a worker's question for the owner: a one-question page opens in Chrome (recommended option first);
                                                                the answer comes back to the worker as a message. Never `orca orchestration ask` for the owner.
   dispatch ask-serve                                           the small local server for those pages and the waiting-list page (started by a tick)
@@ -103,6 +103,7 @@ except Exception as import_error:   # a python without yaml or with a broken pye
     raise SystemExit(1)
 from dispatcher import doctor  # noqa: E402
 from dispatcher import stack  # noqa: E402
+from dispatcher import contain  # noqa: E402
 from dispatcher import hotfiles  # noqa: E402
 from dispatcher import resume  # noqa: E402
 
@@ -166,6 +167,8 @@ def housekeeping(config, root: Path, dry_run: bool = False) -> None:
     """Every 10 minutes (the fast tick reads issues and acts every minute): wt-cap on both machines over ssh, the rules sync, wiki lint, doctor."""
     off = reach.offline(config)            # a machine whose ssh fails is one line this round and nothing runs against it
     wtcap.run(config, root, dry_run, off)  # finished workspaces go on both machines
+    if not dry_run:
+        contain.run(config, off)           # sf#796: every worker's terminals keep their 4 GB cap, a terminal opened after the start too
     sync.run(config, dry_run, off)         # #578: ~/AGENTS.md and the skills reach every machine
     install.run(config, dry_run, off)      # #596: the same hooks, extensions and repo setup on every machine
     if dry_run:
