@@ -73,6 +73,19 @@ elif args[:2] == ['pr', 'create']:
     out = 'https://github.com/x/pull/99\n'
 elif args[:2] == ['pr', 'merge']:
     pass
+elif args[:3] == ['api', '-X', 'PUT'] and args[3].endswith('/update-branch'):
+    # GitHub's branch update (ADR 0035): a PR's 'update' says what GitHub answers; by default the merge conflicts (a real overlap)
+    pr = db['prs'][args[3].split('/')[-2]]
+    if pr.get('update') == 'slow':      # GitHub accepted it (202) and has not moved the head yet
+        pass
+    elif pr.get('update', 'conflict') != 'ok':
+        json.dump(db, open(state, 'w'))
+        sys.stderr.write('merge conflict between base and head (HTTP 422)' if pr.get('update', 'conflict') == 'conflict' else 'HTTP 502')
+        sys.exit(1)
+    if pr.get('update') == 'slow':
+        json.dump(db, open(state, 'w')); sys.exit(0)
+    pr['updates'] = pr.get('updates', 0) + 1       # each update is a new merge commit: 'e' * 40, then 'f' * 40, ...
+    pr['head'], pr['mergeable'] = chr(ord('d') + pr['updates']) * 40, 'MERGEABLE'
 elif args[:1] == ['api'] and db.get('deps_api') and (args[-1].startswith('issue_id=') or '/comments/' not in args[1]):
     # GitHub's issue dependencies API, when a test turns it on: an issue's numeric id, the blocked-by list, a new link
     if 'POST' in args:
