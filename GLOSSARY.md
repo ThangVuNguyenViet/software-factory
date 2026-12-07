@@ -167,3 +167,7 @@ _Avoid_: try-send wrapper
 **Pinned job**:
 Work that must run on the Mac: simulator, signed iOS/macOS build, or the owner's browser or GUI.
 _Avoid_: local-only, Mac job
+
+**Orca outage**:
+A machine whose Orca runtime does not answer the Mac (`remote_runtime_unavailable`, `runtime_timeout`), so nothing running there can be read or reached; its tasks wait and nothing is filed (ADR 0033, owner 7 Dec 2026).
+_Avoid_: tick error, factory bug
