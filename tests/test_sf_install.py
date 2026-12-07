@@ -56,7 +56,7 @@ class Install(unittest.TestCase):
         self.setups.write_text(json.dumps({'result': {'setups': [{'id': 's1', 'path': str(self.repo), 'worktreeBasePath': '/elsewhere'}]}}))
 
     def run_install(self, *args):
-        env = {**os.environ, 'HOME': str(self.home), 'PATH': f'{self.bin}:{os.environ["PATH"]}', 'SOFTWARE_FACTORY': str(self.sf),
+        env = {**{k: v for k, v in os.environ.items() if k not in ('GOD_HOME', 'GOD_STATE_DIR')}, 'HOME': str(self.home), 'PATH': f'{self.bin}:{os.environ["PATH"]}', 'SOFTWARE_FACTORY': str(self.sf),
                'FAKE_LOG': str(self.log), 'FAKE_SETUPS': str(self.setups), 'CLAUDE_SETTINGS': str(self.home / '.claude' / 'settings.json')}
         return subprocess.run([sys.executable, str(ROOT / 'bin' / 'sf-install'), *args], capture_output=True, text=True, env=env, check=False)
 
@@ -330,6 +330,21 @@ class Install(unittest.TestCase):
         self.git(self.sf, 'checkout', '-q', '--', 'two')
         self.git(self.sf, 'checkout', '-qb', 'wip')
         self.assertIn('drift: software-factory: on branch wip, not main', self.run_install().stdout)
+
+    def test_a_hung_fetch_of_software_factory_is_a_drift_line_not_a_crash(self):
+        """Critic of #781 (Must-Fix): one git fetch that times out must not abort every other line and fix of the run."""
+        from unittest import mock
+        from dispatcher import install
+        self.sf_clone()
+        real = subprocess.run
+
+        def hung(cmd, *a, **kw):
+            if 'fetch' in cmd:
+                raise subprocess.TimeoutExpired(cmd, kw.get('timeout'))
+            return real(cmd, *a, **kw)
+        with mock.patch.object(install.subprocess, 'run', hung):
+            got = install.sf_current_items(self.sf)
+        self.assertEqual([(w, y) for w, y, _ in got], [('software-factory', 'cannot fetch origin main: timed out after 120s')])
 
     def test_a_god_path_a_brief_names_is_red_when_missing_on_this_machine(self):
         """#697: briefs and critic-decide name ~/.orca/bots/god paths; one missing on the machine a worker runs on is a red line."""
