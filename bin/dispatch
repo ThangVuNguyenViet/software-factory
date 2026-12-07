@@ -196,10 +196,13 @@ def tick_now(config, state: Path) -> None:
     if dryrun.active() or not host.fresh(Path(state)):
         return
     try:
+        local = config.machines.get('local')
+        if local and local.run and not workers.may_coordinate(local.run):
+            return      # #703: a worker cannot coordinate the dispatcher's Run; the command only records and the loop ticks as GOD
         tick(config, Path(state))
     except Exception as err:
-        if 'worker_cannot_coordinate_own_run' in str(err):
-            return      # a worker's own command cannot coordinate its Run; the loop ticks next (#623)
+        if workers.own_run_refusal(err):
+            return      # a worker's own command cannot coordinate its Run; the loop ticks next (#623, #703)
         print(f'dispatch: tick after recording failed: {type(err).__name__}: {err}', file=sys.stderr, flush=True)
 
 
@@ -260,6 +263,8 @@ def tick(config, state: Path) -> int:
             quiet = bool(said) and all(a in gate.QUIET and not w.startswith(('held', 'verify waits', UNKNOWN_WAIT)) for a, w in said)
             kept[task.id] = {'fp': fp, 'quiet': quiet, 'waiting': WAITING[waiting_before:]}
         except (ledger.GhError, workers.OrcaError, ledger.GateRefused, merge.MergeError, pages.PageError, focus.FocusError) as err:
+            if workers.own_run_refusal(err):
+                raise       # #703: a worker's tick reached a step only the dispatcher runs; never a fix issue, the loop ticks next
             if isinstance(err, workers.OrcaError) and workers.REMOTE_DOWN.search(str(err)):
                 # #727, #728: a machine's Orca that does not answer is a wait, like a machine ssh cannot reach (#606); never a fix issue
                 say(task, 'wait', why=f'held: the Orca on {task.machine or "its machine"} does not answer; looked at again next tick')

@@ -477,6 +477,25 @@ def _env(machine: str) -> list:
 FENCED = re.compile(r'consumer_fenced', re.I)
 
 
+OWN_RUN = re.compile(r'worker_cannot_coordinate_own_run')
+
+
+def own_run_refusal(err) -> bool:
+    """True when an Orca error is the own-Run refusal: a worker's command reached a step only the dispatcher may run (sf#703)."""
+    return bool(OWN_RUN.search(str(err)))
+
+
+def may_coordinate(run: str) -> bool:
+    """One run-use as this caller. False on the own-Run refusal (Orca applies nothing); True when bound; another Orca error raises."""
+    try:
+        _bind(run)
+    except OrcaError as err:
+        if own_run_refusal(err):
+            return False
+        raise
+    return True
+
+
 def _bind(run) -> None:
     """Bind this caller to the Run on the Mac: a plain run-use, never --environment, which a VM refuses (session_caller_host_boundary,
     ADR 0004). Orca checks the fence on the Mac for a VM call too (sf#625: worker-start --on brother-vm was fenced)."""
