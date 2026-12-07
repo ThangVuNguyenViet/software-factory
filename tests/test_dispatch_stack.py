@@ -53,10 +53,19 @@ class Edges(unittest.TestCase):
                          ['o/other#3', 'o/x#4'])
         self.assertEqual(stack.from_body(task(11, body='Fixes #9 in the text\n\n## Notes\n- #8')), [])
 
-    def test_githubs_own_links_win_over_the_section(self):
+    def test_every_blocker_the_ticket_names_counts_githubs_links_and_the_section(self):
+        # sf#778: a GitHub link added to a ticket whose Blocked by section names another hid the section's blocker from the build start
         gh = FakeGh(native=[{'url': f'https://api.github.com/repos/{REPO}/issues/12', 'state': 'open'}])
-        self.assertEqual(stack.blockers(task(11, body=BLOCKED), gh), [f'{REPO}#12'])
+        self.assertEqual(stack.blockers(task(11, body=BLOCKED), gh), [f'{REPO}#12', f'{REPO}#10'])
         self.assertEqual(stack.blockers(task(11, body=BLOCKED), FakeGh()), [f'{REPO}#10'])
+        both = FakeGh(native=[{'url': f'https://api.github.com/repos/{REPO}/issues/10', 'state': 'open'}])
+        self.assertEqual(stack.blockers(task(11, body=BLOCKED), both), [f'{REPO}#10'])
+
+    def test_a_section_blocker_still_being_built_holds_the_start_when_github_links_another(self):
+        gh = FakeGh(native=[{'url': f'https://api.github.com/repos/{REPO}/issues/12', 'state': 'open'}], issues={f'{REPO}#12': 'CLOSED'})
+        p = stack.plan(task(11, body=BLOCKED), [task(10, step='build'), task(11, body=BLOCKED)], gh)
+        self.assertEqual(p.kind, 'wait')
+        self.assertIn(f'{REPO}#10 (at build)', p.why)
 
 
 class Plan(unittest.TestCase):
@@ -286,6 +295,24 @@ class FileChangeStatesItsEdges(Dispatch):
         made = self.db()['issues'][-1]
         self.assertEqual(stack.from_body(ledger.Task(id='acme/app#11', repo='acme/app', number=11, title='', body=made['body'], step='grill',
                                                      ui=False, approvals=frozenset())), ['acme/app#10'])
+
+    def test_a_ticket_filed_under_a_parent_states_its_blockers_or_none(self):
+        # sf#778: paino#177 (Guide hand 6/8) was filed under #146 with its order only in the design doc, and its build started first
+        self.seed(tracer_issue(number=10, step='build', body='Tracker.'))
+        change = 'Guide hand 6/8, right finger after a wrong note.'
+        refused = self.run_cli('file-change', change, '--repo', 'acme/app', '--from', 'ctx_aaaaaaaaaaaa', '--parent', '10')
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn('--blocked-by none', refused.stdout)
+        self.assertEqual(len(self.db()['issues']), 1)
+        filed = self.run_cli('file-change', change, '--repo', 'acme/app', '--from', 'ctx_aaaaaaaaaaaa', '--parent', '10', '--blocked-by', 'none')
+        self.assertEqual(filed.returncode, 0, filed.stderr)
+        made = self.db()['issues'][-1]
+        self.assertRegex(made['body'], r'## Blocked by\n\nNone')
+        self.assertEqual(stack.from_body(ledger.Task(id='acme/app#11', repo='acme/app', number=11, title='', body=made['body'], step='grill',
+                                                     ui=False, approvals=frozenset())), [])
+        mixed = self.run_cli('file-change', change, '--repo', 'acme/app', '--from', 'ctx_aaaaaaaaaaaa', '--parent', '10',
+                             '--blocked-by', 'none', '--blocked-by', '#10')
+        self.assertEqual(mixed.returncode, 1)
 
     def test_blocked_by_also_writes_githubs_link(self):
         self.seed(tracer_issue(number=10, step='build', body='The base.'))
