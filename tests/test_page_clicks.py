@@ -151,6 +151,24 @@ class DeadServer(Gate):
         self.assertNotEqual(got['url'], 'http://127.0.0.1:9/')
         self.assertIn('questions', json.loads(urllib.request.urlopen(got['url'] + 'state', timeout=5).read()))   # the page answers again
 
+    def test_a_page_whose_server_died_is_served_again_though_its_task_is_quiet(self):
+        """The live check of #765: a merge-gate task with nothing new is skipped by the tick for up to 15 minutes, and its dead page with it."""
+        self.page()
+        done = self.run_cli('tick')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        first = json.loads(self.info().read_text())
+        os.kill(int(first['server_pid']), signal.SIGTERM)
+        end = time.time() + 10
+        while time.time() < end and subprocess.run(['kill', '-0', str(first['server_pid'])], capture_output=True).returncode == 0:
+            time.sleep(0.1)
+        done = self.run_cli('tick')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('"skipped": 0', done.stderr)          # the task was looked at again, not skipped as quiet
+        got = json.loads(self.info().read_text())
+        self.addCleanup(lambda: subprocess.run(['kill', str(got['server_pid'])], capture_output=True))
+        self.assertNotEqual(got['server_pid'], first['server_pid'])
+        self.assertIn('questions', json.loads(urllib.request.urlopen(got['url'] + 'state', timeout=5).read()))
+
 class Pending(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
