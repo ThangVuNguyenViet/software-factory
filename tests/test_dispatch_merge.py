@@ -200,7 +200,7 @@ class MergeGate(Dispatch):
         # carehub PR #1185, 6 Dec 2026: an approved PR that conflicted with main was filed as a factory fix issue
         self.seed(issue(step='merge-gate', labels=['approved:grill', 'approved:merge'],
                         comments=[block([worker('build', 'build')], {'pr': '12', 'review-page': '/tmp/page'})]), prs={'12': pr()})
-        (self.bin / 'ship').write_text('#!/bin/sh\necho "Not merged: main conflicts with b in src/schema.ts." >&2\nexit 1\n')
+        self.merge_fails('Not merged: main conflicts with b in src/schema.ts.')
         done = self.run_cli('tick')
         self.assertEqual(done.returncode, 0, done.stderr)
         acts = [a['action'] for a in self.actions(done)]
@@ -224,7 +224,7 @@ class MergeGate(Dispatch):
     def test_a_conflict_with_no_implementor_starts_a_fresh_build_worker(self):
         self.seed(issue(step='merge-gate', labels=['approved:grill', 'approved:merge'],
                         comments=[block([], {'pr': '12', 'review-page': '/tmp/page'})]), prs={'12': pr()})
-        (self.bin / 'ship').write_text('#!/bin/sh\necho "Not merged: main conflicts with b in src/schema.ts." >&2\nexit 1\n')
+        self.merge_fails('Not merged: main conflicts with b in src/schema.ts.')
         done = self.run_cli('tick')
         self.assertEqual(done.returncode, 0, done.stderr)
         acts = self.actions(done)
@@ -236,9 +236,9 @@ class MergeGate(Dispatch):
     def test_the_conflict_fix_head_merges_on_the_owners_standing_merge(self):
         self.seed(issue(step='merge-gate', labels=['approved:grill', 'approved:merge'],
                         comments=[block([worker('build', 'build')], {'pr': '12', 'review-page': self.built_page()})]), prs={'12': pr()})
-        (self.bin / 'ship').write_text('#!/bin/sh\necho "Not merged: main conflicts with b in src/schema.ts." >&2\nexit 1\n')
+        self.merge_fails('Not merged: main conflicts with b in src/schema.ts.')
         self.run_cli('tick')
-        (self.bin / 'ship').write_text(FAKE_TOOL)
+        self.merge_fails(None)
         db = self.db()
         db['prs']['12'] = pr(head=HEAD2)
         self.state_file.write_text(json.dumps(db))
@@ -249,16 +249,16 @@ class MergeGate(Dispatch):
         done = self.run_cli('tick')
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn('step:done', self.labels(), done.stdout)               # build -> verify -> merge-gate -> merged, no new owner page
-        self.assertEqual(self.calls('ship')[-1][4], HEAD2)
+        self.assertEqual(self.db()['merged_heads'][-1], HEAD2)
 
     def test_a_conflict_fix_is_no_change_no_critic_no_evidence_no_page(self):
         # owner, 7 Dec 2026: "we treat merge conflict resolve as nothing changed at all, so we don't waste tokens on re-criticing"
         self.seed(issue(step='merge-gate', labels=['approved:grill', 'approved:merge'],
                         comments=[block([worker('build', 'build')], {'pr': '12', 'review-page': self.built_page(), 'critic': 'big'})]),
                   prs={'12': pr()})
-        (self.bin / 'ship').write_text('#!/bin/sh\necho "Not merged: main conflicts with b in src/schema.ts." >&2\nexit 1\n')
+        self.merge_fails('Not merged: main conflicts with b in src/schema.ts.')
         self.run_cli('tick')
-        (self.bin / 'ship').write_text(FAKE_TOOL)
+        self.merge_fails(None)
         db = self.db()
         db['prs']['12'] = pr(head=HEAD2, diff=OTHER)            # the merge of main changed the patch
         self.state_file.write_text(json.dumps(db))
@@ -269,14 +269,14 @@ class MergeGate(Dispatch):
         done = self.run_cli('tick')
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn('step:done', self.labels(), done.stdout + done.stderr)
-        self.assertEqual(self.calls('ship')[-1][4], HEAD2)
+        self.assertEqual(self.db()['merged_heads'][-1], HEAD2)
         self.assertEqual(len(self.calls('orca', 'orchestration', 'send')), sends)   # nobody was told to critic or verify
 
     def test_the_same_head_conflicting_again_is_not_handed_back_twice(self):
         # critic, PR #641: a worker that reports done without a new head looped build -> merge-gate for ever
         self.seed(issue(step='merge-gate', labels=['approved:grill', 'approved:merge'],
                         comments=[block([worker('build', 'build')], {'pr': '12', 'review-page': self.built_page()})]), prs={'12': pr()})
-        (self.bin / 'ship').write_text(FAKE_TOOL + 'sys.stderr.write("Not merged: main conflicts with b in src/schema.ts.\\n")\nsys.exit(1)\n')
+        self.merge_fails('Not merged: main conflicts with b in src/schema.ts.')
         self.run_cli('tick')
         self.critic_decided()
         self.evidenced()
@@ -300,7 +300,7 @@ class MergeGate(Dispatch):
 
     def test_another_merge_failure_retries_and_the_third_asks_the_owner(self):
         self.seed(self.gate_issue(labels=('approved:grill', 'approved:merge')), prs={'12': pr()})
-        (self.bin / 'ship').write_text(FAKE_TOOL + 'sys.stderr.write("gh: HTTP 502 Bad Gateway\\n")\nsys.exit(1)\n')
+        self.merge_fails('gh: HTTP 502 Bad Gateway')
         for n in (1, 2):
             done = self.run_cli('tick')
             self.assertEqual(done.returncode, 0, done.stderr)
@@ -312,7 +312,7 @@ class MergeGate(Dispatch):
         self.assertIn('502', asks[0]['context'])
         done = self.run_cli('tick')
         self.assertEqual([a['action'] for a in self.actions(done)], ['wait'])
-        self.assertEqual(len(self.calls('ship')), 3)            # no retry while the owner's page is open
+        self.assertEqual(len(self.calls('gh', 'pr', 'merge')), 3)            # no retry while the owner's page is open
         self.assertEqual([i for i in self.db()['issues'] if 'fix' in [l['name'] for l in i.get('labels', [])]], [])
 
     def test_the_merge_refuses_without_approval_whatever_the_caller(self):
@@ -357,7 +357,7 @@ class MergeGate(Dispatch):
         done = self.run_cli('tick')
         self.assertEqual([a['action'] for a in self.actions(done)], ['merge'], done.stderr)
         self.assertEqual(self.calls('gh', 'pr', 'merge'), [['gh', 'pr', 'merge', '12', '-R', REPO, '--merge']])   # never pinned to a head (owner, 7 Dec 2026)
-        self.assertEqual(self.calls('ship'), [])
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [])
         self.assertEqual(self.calls('orca'), [])
 
     def test_a_pr_with_one_code_file_is_not_docs_only(self):

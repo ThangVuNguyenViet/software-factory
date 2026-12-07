@@ -72,7 +72,10 @@ elif args[:2] == ['pr', 'create']:
     db.setdefault('created', []).append(flag('--head'))
     out = 'https://github.com/x/pull/99\n'
 elif args[:2] == ['pr', 'merge']:
-    pass
+    if db.get('merge_error'):             # a test's scripted refusal (a conflict with main, a GitHub error)
+        json.dump(db, open(state, 'w'))
+        sys.stderr.write(db['merge_error']); sys.exit(1)
+    db.setdefault('merged_heads', []).append(db['prs'][args[2]]['head'])
 elif args[:1] == ['api'] and db.get('deps_api') and (args[-1].startswith('issue_id=') or '/comments/' not in args[1]):
     # GitHub's issue dependencies API, when a test turns it on: an issue's numeric id, the blocked-by list, a new link
     if 'POST' in args:
@@ -295,6 +298,12 @@ class Dispatch(unittest.TestCase):
 
     def seed(self, *issues, prs=None):
         self.state_file.write_text(json.dumps({'issues': list(issues), 'calls': [], 'prs': prs or {}}))
+
+    def merge_fails(self, error):
+        """The next `gh pr merge` calls fail with `error` (None: they merge again)."""
+        db = self.db()
+        db['merge_error'] = error
+        self.state_file.write_text(json.dumps(db))
 
     def db(self):
         return json.loads(self.state_file.read_text())

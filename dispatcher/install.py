@@ -35,7 +35,7 @@ f="${{SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}}/hooks/prepare-commit-
 exit 0
 '''
 HOOKS = (('pre-push', PRE_PUSH_MARK, PRE_PUSH), ('prepare-commit-msg', COMMIT_MARK, COMMIT_HOOK))
-TEST_EMAIL = 't@t'      # the tests' throwaway author (tests/test_ship_merge.py and others); never a real clone's
+TEST_EMAIL = 't@t'      # the tests' throwaway author (tests/test_git_guards.py and others); never a real clone's
 
 Item = Tuple[str, str, Optional[Callable[[], None]]]     # (what, why it differs, fix or None when it cannot be fixed here)
 

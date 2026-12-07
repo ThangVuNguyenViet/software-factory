@@ -173,7 +173,7 @@ class Answer(Dispatch):
         self.seed(self.gate(), prs={'12': pr()})
         done = self.answer('merge')
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(self.calls('ship'), [['ship', 'merge', '12', '--commit', HEAD1, '--repo', REPO]])
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [['gh', 'pr', 'merge', '12', '-R', REPO, '--merge']])
         self.assertIn('approved:merge', self.labels())
         self.assertTrue(any('Approved merge by owner' in c['body'] for c in self.db()['issues'][0]['comments']))
         self.assertTrue(self.db()['issues'][0].get('closed'))
@@ -193,7 +193,7 @@ class Answer(Dispatch):
         send = self.calls('orca', 'orchestration', 'send')
         self.assertEqual(len(send), 1)
         self.assertIn('dispatch:ctx_aaaaaaaaaaaa', send[0])
-        self.assertEqual(self.calls('ship'), [])
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [])
         self.assertNotIn('approved:merge', self.labels())
 
     def test_send_back_returns_the_task_to_build_and_the_new_head_goes_round_again(self):
@@ -223,7 +223,7 @@ class Answer(Dispatch):
         self.seed(self.gate(), prs={'12': pr()})
         self.assertEqual(self.answer('hold').returncode, 0)
         self.assertIn('Hold', self.db()['issues'][0]['comments'][-1]['body'])
-        self.assertEqual(self.calls('ship'), [])
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [])
         self.assertNotIn('approved:merge', self.labels())
 
     def test_a_task_past_the_gate_takes_no_answer(self):
@@ -306,7 +306,7 @@ class Open(Dispatch):
         seq = self.send(url, {'q': 'q1', 'type': 'answer', 'kind': 'accept', 'option': 'A'})
         st = self.wait_handled(url, seq)
         self.assertEqual(st['questions'][0]['status'], 'answered', st)
-        self.assertEqual(self.calls('ship'), [['ship', 'merge', '12', '--commit', HEAD1, '--repo', REPO]])
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [['gh', 'pr', 'merge', '12', '-R', REPO, '--merge']])
 
     def test_a_comment_is_sent_to_the_primary_thread_and_its_reply_shows_on_the_page(self):
         url = self.serve()

@@ -79,13 +79,13 @@ class PreMergeCheck(Dispatch):
         self.assertEqual(len(self.sends()), 1)               # once per head
         task = ledger.parse_task(REPO, self.db()['issues'][0], steps.load_config(str(self.config)))
         self.assertEqual(task.returns, ())                   # main moved, not the work: no rework round
-        self.assertEqual(self.calls('ship'), [])
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [])
 
     def test_an_approved_merge_on_a_conflicting_pr_goes_back_without_trying_the_merge(self):
         self.seed(self.gate_issue(approved=True), prs={'12': {**pr(), 'mergeable': 'CONFLICTING'}})
         done = self.run_cli('tick')
         self.assertIn('merge-conflict', [a['action'] for a in self.actions(done)], done.stdout)
-        self.assertEqual(self.calls('ship'), [])
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [])
         self.assertIn('approved:merge', self.labels())       # the owner's Merge stands
         self.assertIn('step:build', self.labels())
 
@@ -97,7 +97,7 @@ class PreMergeCheck(Dispatch):
         self.assertEqual(said[2], ['merge-failed'], said)
         self.assertEqual([a['kind'] for a in askpage.open_asks(self.home)], ['merge-failed'])     # the owner gets one page
         self.assertEqual(self.sends(), [])
-        self.assertEqual(self.calls('ship'), [])
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [])
         self.assertIn('step:merge-gate', self.labels())
 
     def test_github_not_knowing_yet_waits_opens_no_page_and_merges_nothing(self):
@@ -107,7 +107,7 @@ class PreMergeCheck(Dispatch):
                 done = self.run_cli('tick')
                 self.assertEqual([a['action'] for a in self.actions(done)], ['wait'], done.stdout)
                 self.assertIn('GitHub', self.actions(done)[0]['why'])
-                self.assertEqual(self.calls('ship'), [])
+                self.assertEqual(self.calls('gh', 'pr', 'merge'), [])
                 self.assertEqual(self.calls('open'), [])
                 self.assertIn('step:merge-gate', self.labels())
 
@@ -223,7 +223,8 @@ class UpdatingWithMain(Dispatch):
             {'actions': [{'q': 'q1', 'type': 'answer', 'kind': 'accept', 'option': 'A'}]}).encode(), {'content-type': 'application/json'}))
         seq = json.loads(code.read())['seq']
         self.assertEqual(self.wait_handled(url, seq)['questions'][0]['status'], 'answered')
-        self.assertEqual(self.calls('ship'), [['ship', 'merge', '12', '--commit', HEAD2, '--repo', REPO]])
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [['gh', 'pr', 'merge', '12', '-R', REPO, '--merge']])
+        self.assertEqual(self.db()['merged_heads'], [HEAD2])
 
     def click(self, url, option, note=''):
         answer = {'q': 'q1', 'type': 'answer', 'kind': 'text', 'text': note} if note else {'q': 'q1', 'type': 'answer', 'kind': 'accept', 'option': option}
@@ -240,7 +241,7 @@ class UpdatingWithMain(Dispatch):
         self.assertEqual(len(sent), 1)
         self.assertIn('keep the old column order', Path(sent[0][sent[0].index('--body-file') + 1]).read_text())
         self.assertTrue(any('Owner answered "Send back"' in c['body'] for c in self.db()['issues'][0]['comments']))
-        self.assertEqual(self.calls('ship'), [])
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [])
 
     def test_hold_on_the_held_page_is_taken(self):
         page, url = self.waiting_page_then_conflict()
@@ -260,12 +261,12 @@ class UpdatingWithMain(Dispatch):
         st = self.click(url, 'A')
         self.assertEqual(st['questions'][0]['status'], 'answered', st['questions'][0]['thread'])
         self.assertIn('approved:merge', self.labels())
-        self.assertEqual(self.calls('ship'), [])
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [])
         self.set_pr(head=HEAD2, diff=OTHER, mergeable='MERGEABLE')
         done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', page)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.run_cli('tick')
-        self.assertEqual(self.calls('ship')[-1][:3], ['ship', 'merge', '12'])
+        self.assertEqual(self.calls('gh', 'pr', 'merge')[-1][:4], ['gh', 'pr', 'merge', '12'])
 
 if __name__ == '__main__':
     unittest.main()

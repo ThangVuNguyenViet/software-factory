@@ -106,12 +106,12 @@ class Replay(Dispatch):
             self.ticked()
         elif action == 'OwnerMerge':
             known = self.seen
-            ships = len(self.calls('ship'))
+            ships = len(self.calls('gh', 'pr', 'merge'))
             done = self.run_cli('review-answer', f'{REPO}#7', '--head', self.db()['prs']['12']['head'], '--choice', 'merge', '--note', '')
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)     # Merge is always taken (owner, 7 Dec 2026)
             self.assertIn('approved:merge', self.labels())
             if known:                     # NoMergeTriedOnConflict on the code: a click on a known conflict merges nothing yet
-                self.assertEqual(len(self.calls('ship')), ships)
+                self.assertEqual(len(self.calls('gh', 'pr', 'merge')), ships)
             self.ticked()
         elif action == 'WorkerUpdates':     # the build worker merges main, resolves and pushes; the PR's own change is the same
             self.heads += 1
@@ -163,7 +163,7 @@ class Replay(Dispatch):
         self.act('TickSeesConflict')
         self.assertIn('step:build', self.labels())
         self.act('OwnerMerge')
-        self.assertEqual(self.calls('ship'), [])
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [])
         self.act('WorkerUpdates')
         for _ in range(3):
             self.run_cli('tick')
