@@ -52,6 +52,9 @@ class DiskHold(unittest.TestCase):
         lines = self.calls.read_text().splitlines() if self.calls.exists() else []
         return [(l.split()[l.split().index('--repo') + 1].rsplit('/', 1)[-1], '--disk-hold' in l.split()) for l in lines]
 
+    def wt_cap_args(self):
+        return [l.split() for l in self.calls.read_text().splitlines()] if self.calls.exists() else []
+
     def read(self):
         with mock.patch.object(sys, 'stderr'):
             return place.read(self.config, [], self.state)['local']
@@ -96,6 +99,20 @@ class DiskHold(unittest.TestCase):
         log = self.state / 'wt-cap.log'
         self.assertTrue(log.exists())
         self.assertIn('local ~/Workspace/a exit=0', log.read_text())
+
+
+    def test_the_second_run_is_the_disk_step_only_and_prunes_pnpm_once_per_machine(self):
+        # critic on PR #861: the repeat normal pass costs a GitHub call per worktree; pnpm's store is one per machine
+        with self.gate(DISK, DISK, ALLOW):
+            self.read()
+        second = self.wt_cap_args()[2:]
+        self.assertTrue(all('--disk-hold-only' in a for a in second))
+        self.assertEqual(['--no-prune' in a for a in second], [False, True])
+
+    def test_a_dry_run_tick_cleans_with_dry_run(self):
+        with self.gate(DISK, DISK, ALLOW), mock.patch.object(place.dryrun, 'active', lambda: True):
+            self.read()
+        self.assertTrue(all('--dry-run' in a for a in self.wt_cap_args()))
 
 
 if __name__ == '__main__':
