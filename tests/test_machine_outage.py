@@ -142,6 +142,17 @@ class Placement(unittest.TestCase):
         self.assertFalse(got['brother-vm'].open)
         self.assertTrue(got['local'].open)
 
+    def test_a_machine_ssh_cannot_reach_keeps_its_waiting_line(self):
+        # critic of #779: with ssh down too, a tick whose probe ran first makes no Orca call there, and the line must stay
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(sys, 'stderr'), \
+                mock.patch.object(reach.subprocess, 'run', lambda cmd, **kw: NS(returncode=255, stdout='', stderr='timed out')):
+            mark = Path(tmp) / 'unreachable' / 'brother-vm.since'
+            mark.parent.mkdir(parents=True)
+            mark.write_text(str(time.time() - 40 * 60))
+            reach.probe('brother-vm')
+            got = reach.outages(Path(tmp), tasks={'brother-vm': 2})
+        self.assertEqual([(o['machine'], o['tasks']) for o in got], [('brother-vm', 2)])
+
     def test_orca_marks_the_machine_down_from_an_environment_call_only(self):
         fail = lambda cmd, **kw: NS(returncode=1, stdout='', stderr=DOWN)
         with mock.patch.object(workers.subprocess, 'run', fail), mock.patch.object(sys, 'stderr'):
