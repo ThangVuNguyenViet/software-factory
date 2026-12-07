@@ -54,6 +54,30 @@ else:
 '''
 
 
+FAKE_DEVICES = r'''#!/usr/bin/env python3
+import json, os, sys
+tool, a = os.path.basename(sys.argv[0]), sys.argv[1:]
+with open(os.environ['DEVICE_CALLS'], 'a') as f:
+    f.write(json.dumps([tool, *a]) + '\n')
+booted = json.load(open(os.environ['DEVICE_STATE']))
+if tool == 'adb' and a == ['devices']:
+    print('List of devices attached')
+    for d in booted['android']:
+        print(d['serial'] + '\tdevice')
+elif tool == 'adb' and a[:1] == ['-s'] and a[2:] == ['emu', 'avd', 'name']:
+    print(next(d['avd'] for d in booted['android'] if d['serial'] == a[1]) + '\nOK')
+elif tool == 'adb' and a[2:] == ['emu', 'kill']:
+    print('OK: killing emulator, bye bye')
+elif tool == 'xcrun' and a[:4] == ['simctl', 'list', 'devices', 'booted']:
+    print(json.dumps({'devices': {'com.apple.CoreSimulator.SimRuntime.iOS-18-2': [
+        {'udid': d['udid'], 'name': d['name'], 'state': 'Booted'} for d in booted['ios']]}}))
+elif tool == 'xcrun' and a[:2] == ['simctl', 'shutdown']:
+    pass
+else:
+    sys.exit(1)
+'''
+
+
 def worker(dispatch, state, workspace, liveness='live', terminal_state='retained'):
     return {'dispatchId': dispatch, 'state': state, 'liveness': liveness, 'terminalState': terminal_state,
             'workspace': workspace, 'agent': 'pi'}
@@ -338,6 +362,71 @@ class Containers(ReapCase):
         self.assertIn('"would remove"', out.stdout)
         self.reap()
         self.assertEqual(self.removed(), [])
+
+
+class Devices(ReapCase):
+    """ADR 0035 item 10: a booted iOS simulator or Android emulator that no live worker uses is shut down. A device is used when a process
+    in a held worktree (a live worker's, an open task's, another repo's) names it (its serial, AVD name, UDID or name), and every device is
+    used while such a process runs a device tool (flutter run, fdb, adb, simctl, xcodebuild ...) naming none. Its age is its emulator's
+    (qemu) or simulator's (launchd_sim) process's; one younger than the grace stays. `adb` and `xcrun` are fakes that record the calls."""
+
+    UDID1, UDID2 = '6F1A2B3C-0000-4000-8000-000000000001', '6F1A2B3C-0000-4000-8000-000000000002'
+
+    def setUp(self):
+        super().setUp()
+        for tool in ('adb', 'xcrun'):
+            (self.bin / tool).write_text(FAKE_DEVICES)
+            (self.bin / tool).chmod(0o755)
+        self.device_calls, self.device_state = self.tmp / 'device-calls', self.tmp / 'devices.json'
+        self.device_calls.touch()
+        self.device_state.write_text(json.dumps({
+            'android': [{'serial': 'emulator-5554', 'avd': 'Pixel_7'}, {'serial': 'emulator-5556', 'avd': 'Pixel_Tablet'}],
+            'ios': [{'udid': self.UDID1, 'name': 'iPhone 16 Pro'}, {'udid': self.UDID2, 'name': 'iPad Air 11-inch (M2)'}]}))
+        patcher = mock.patch.dict(os.environ, {'DEVICE_CALLS': str(self.device_calls), 'DEVICE_STATE': str(self.device_state)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        sdk = '/home/u/Android/Sdk/emulator/qemu/linux-x86_64/qemu-system-x86_64'
+        sim = '/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Resources/bin/launchd_sim'
+        for argv in ([sdk, '-avd', 'Pixel_7', '-port', '5554'], [sdk, '-avd', 'Pixel_Tablet', '-port', '5556'],
+                     [sim, f'/Users/u/Library/Developer/CoreSimulator/Devices/{self.UDID1}/data/var/run/launchd_bootstrap.plist'],
+                     [sim, f'/Users/u/Library/Developer/CoreSimulator/Devices/{self.UDID2}/data/var/run/launchd_bootstrap.plist']):
+            self.procs.append(subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)', *argv], cwd=self.tmp))
+        home = '857b::' + str(self.tmp / 'Workspace')
+        self.pages.write_text(json.dumps([[worker('ctx_running0001', 'ready', home + '/carehub/worktrees/carehub-1188-build')]]))
+        self.holds = {'tasks': ['Braise-Lab/carehub#1231'], 'sessions': [], 'dispatches': [], 'repos': ['carehub']}
+
+    def shut(self):
+        out = []
+        for c in map(json.loads, self.device_calls.read_text().splitlines()):
+            if c[0] == 'adb' and c[3:] == ['emu', 'kill']:
+                out.append(c[2])
+            elif c[:3] == ['xcrun', 'simctl', 'shutdown']:
+                out.append(c[3])
+        return sorted(out)
+
+    def test_devices_no_held_worktree_names_are_shut_down_and_the_named_ones_stay(self):
+        self.in_worktree('carehub', 'carehub-1188-build', 'dart', 'flutter_tools.snapshot', 'run', '-d', 'emulator-5554')
+        self.in_worktree('carehub', 'carehub-1231-build', 'fdb', 'launch', '--device', self.UDID1)
+        self.in_worktree('carehub', 'carehub-1157-build', 'fdb', 'launch', '--device', 'emulator-5556')    # a closed task's: holds nothing
+        out = self.reap('--worktree-grace-hours', '0', holds=self.holds)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(self.shut(), sorted(['emulator-5556', self.UDID2]), out.stdout)
+        rows = [json.loads(l) for l in out.stdout.splitlines() if '"device"' in l]
+        self.assertEqual(sorted((r['platform'], r['did']) for r in rows), [('android', 'shut down'), ('ios', 'shut down')])
+
+    def test_a_device_tool_naming_no_device_keeps_every_device(self):
+        self.in_worktree('carehub', 'carehub-1188-build', 'xcodebuild', 'test', '-scheme', 'Runner')
+        out = self.reap('--worktree-grace-hours', '0', holds=self.holds)
+        self.assertEqual(self.shut(), [], out.stdout)
+
+    def test_young_devices_dry_run_and_no_holds_shut_nothing(self):
+        self.reap('--worktree-grace-hours', '1', holds=self.holds)
+        self.assertEqual(self.shut(), [])
+        out = self.reap('--worktree-grace-hours', '0', '--dry-run', holds=self.holds)
+        self.assertEqual(self.shut(), [])
+        self.assertIn('"would shut down"', out.stdout)
+        self.reap('--worktree-grace-hours', '0')
+        self.assertEqual(self.shut(), [])
 
 
 class Housekeeping(unittest.TestCase):
