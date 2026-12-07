@@ -183,6 +183,20 @@ json.dump(db, open(state, 'w'))
 '''
 
 
+FAKE_BASELINE = r'''#!/usr/bin/env python3
+import json, os, sys
+state = os.environ['FAKE_STATE']
+db = json.load(open(state))
+args = sys.argv[1:]
+db['calls'].append(['ui-baseline'] + args)
+new = db.get('baseline_head')
+if new:                                     # the promotion pushed its baseline commit to the PR branch
+    db['prs'][args[args.index('--pr') + 1]]['head'] = new
+json.dump(db, open(state, 'w'))
+print(json.dumps({'head': new, 'note': f'promoted the reviewed UI baseline in {new[:9]}' if new else 'no baseline'}))
+'''
+
+
 FAKE_CLASSIFIER = r'''#!/usr/bin/env python3
 import json, os, sys
 state = os.environ['FAKE_STATE']
@@ -230,7 +244,7 @@ class Dispatch(unittest.TestCase):
         self.bin.mkdir()
         (self.bin / 'osascript').write_text('#!/bin/sh\necho none\n')
         (self.bin / 'osascript').chmod(0o755)
-        for name, text in (('gh', FAKE_GH), ('orca', FAKE_ORCA), ('rsync', FAKE_TOOL), ('ship', FAKE_TOOL), ('open', FAKE_TOOL), ('ssh', FAKE_TOOL), ('wt-cap', FAKE_TOOL), ('sf-install', FAKE_TOOL), ('classifier', FAKE_CLASSIFIER)):
+        for name, text in (('gh', FAKE_GH), ('orca', FAKE_ORCA), ('rsync', FAKE_TOOL), ('ship', FAKE_TOOL), ('open', FAKE_TOOL), ('ssh', FAKE_TOOL), ('wt-cap', FAKE_TOOL), ('sf-install', FAKE_TOOL), ('classifier', FAKE_CLASSIFIER), ('ui-baseline', FAKE_BASELINE)):
             (self.bin / name).write_text(text)
             (self.bin / name).chmod(0o755)
         self.state_file = self.root / 'gh.json'
@@ -316,7 +330,7 @@ class Dispatch(unittest.TestCase):
 
     def run_cli(self, *args, home=None, caller='chat-1'):
         env = {**os.environ, 'PATH': f'{self.bin}:{os.environ["PATH"]}', 'FAKE_STATE': str(self.state_file), 'FAKE_CALLER': caller,
-               'DISPATCH_SHIP': str(self.bin / 'ship'), 'DISPATCH_WT_CAP': str(self.bin / 'wt-cap'), 'DISPATCH_SF_INSTALL': str(self.bin / 'sf-install'), 'GOD_STATE_DIR': str(self.root / 'godstate'),
+               'DISPATCH_SHIP': str(self.bin / 'ship'), 'DISPATCH_WT_CAP': str(self.bin / 'wt-cap'), 'DISPATCH_SF_INSTALL': str(self.bin / 'sf-install'), 'DISPATCH_UI_BASELINE': str(self.bin / 'ui-baseline'), 'GOD_STATE_DIR': str(self.root / 'godstate'),
                'REVIEW_STAGING': str(self.root / 'review-staging'), 'DISPATCH_CLASSIFIER': str(self.bin / 'classifier'),
                'GOD_SPAWN_GATE': str(self.root / 'gate.sh'), 'HOLD_TARGETS': self.hold,
                # libexec/chrome-open: a fake osascript (no tab found), so a test never reads the owner's Chrome and every machine takes

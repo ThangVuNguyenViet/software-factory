@@ -148,17 +148,38 @@ class MergeGate(Dispatch):
         self.assertEqual(self.calls('gh', 'pr', 'merge'), [])
         self.assertIn('/tmp/page', self.actions(done)[0]['url'])
 
-    def test_approved_merge_runs_ship_merge_on_the_head_then_closes_the_task(self):
+    def test_approved_merge_runs_gh_unpinned_then_closes_the_task(self):
+        # sf#782, owner 7 Dec 2026: ship merge is retired; every repo merges with gh pr merge --merge, never pinned to a head
         self.seed(self.gate_issue(), prs={'12': pr()})
         self.run_cli('tick')
         self.run_cli('approve', f'{REPO}#7', 'merge', '--answer', 'Merge')
         done = self.run_cli('tick')
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual([a['action'] for a in self.actions(done)], ['merge'])
-        ship = self.calls('ship')
-        self.assertEqual(ship, [['ship', 'merge', '12', '--commit', HEAD1, '--repo', REPO]])
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [['gh', 'pr', 'merge', '12', '-R', REPO, '--merge']])
+        self.assertEqual(self.calls('ship'), [])
+        self.assertEqual(self.calls('ui-baseline'), [])          # no screens, no baseline promotion
         self.assertEqual(self.labels(), {'step:done', 'approved:grill', 'approved:merge'})
         self.assertTrue(self.db()['issues'][0].get('closed'))
+
+    def test_a_pr_with_screen_pairs_gets_its_baseline_commit_before_the_merge(self):
+        # sf#782: the UI baseline promotion moved from ship merge into the dispatcher, a step before the merge, for a PR with screens
+        self.seed(self.gate_issue(labels=('approved:grill', 'approved:prototype', 'approved:merge')),
+                  prs={'12': pr(files=('src/Export.tsx',))})
+        db = self.db()
+        db['baseline_head'] = HEAD2
+        self.state_file.write_text(json.dumps(db))
+        done = self.run_cli('tick')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        calls = self.db()['calls']
+        baseline = [i for i, c in enumerate(calls) if c[0] == 'ui-baseline']
+        merged = [i for i, c in enumerate(calls) if c[:3] == ['gh', 'pr', 'merge']]
+        self.assertEqual(len(baseline), 1, done.stderr)
+        self.assertEqual(calls[baseline[0]][1:], ['promote', '--repo', REPO, '--pr', '12'])
+        self.assertEqual(len(merged), 1, done.stderr)
+        self.assertLess(baseline[0], merged[0])                 # the baseline commit first, then the merge that carries it
+        self.assertNotIn('--match-head-commit', calls[merged[0]])
+        self.assertEqual(next(a for a in self.actions(done) if a['action'] == 'merge')['head'], HEAD2)
 
     def test_a_merge_ends_the_implementor_and_the_design_session(self):
         # 6 Dec 2026: merged and closed tasks kept ten sessions live; a child's design session is the tracker's and stays
