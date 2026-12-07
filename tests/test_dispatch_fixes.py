@@ -170,13 +170,14 @@ class Fixes(FrontDesk):
         self.assertEqual(len(self.fixes()), 2)
         self.assertIn('fix-filed', [a['action'] for a in self.actions(done)])
 
-    def test_a_repeat_after_a_close_by_hand_files_a_new_issue(self):
+    def test_a_repeat_the_same_day_after_a_close_by_hand_or_a_fold_files_nothing(self):
+        # sf#731 (owner, 7 Dec 2026): one failure files at most one fix issue a day, whether the earlier one was folded or closed
         self.code_checkout()
         self.running(self.before)
         number = self.filed_once()
         self.close(number)
         self.escalate(NO_DONE)
-        self.assertEqual(len(self.fixes()), 2)
+        self.assertEqual(len(self.fixes()), 1)
 
     def test_an_open_issue_is_known_without_reading_closed_ones(self):
         self.code_checkout()

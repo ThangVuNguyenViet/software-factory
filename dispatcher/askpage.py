@@ -254,8 +254,9 @@ def render_list(data: dict, now: Optional[float] = None) -> str:
         age = int((now - i['since']) // 60)
         wait = f'{age // 60} h {age % 60} min' if age >= 60 else f'{age} min'
         link = i['url']
+        title = f'<a href="{e(link)}">{e(i["title"])}</a>' if link else e(i['title'])     # a machine outage has no page (sf#731)
         down = '' if i.get('reachable', True) else '; its machine is not answering, the page comes back when it does'
-        return f'<li><a href="{e(link)}">{e(i["title"])}</a>: {e(i["what"])} <small>(waiting {wait}{down})</small></li>'
+        return f'<li>{title}: {e(i["what"])} <small>(waiting {wait}{down})</small></li>'
     long_keys = {i['key'] for i in data['long']}
     fresh = [i for i in data['items'] if i['key'] not in long_keys]
     out = f'<!doctype html><html class="grill-base"><meta charset="utf-8"><title>Waiting on you</title>{STYLE}<h1>Waiting on you</h1>'

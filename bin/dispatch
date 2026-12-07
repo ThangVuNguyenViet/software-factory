@@ -250,6 +250,7 @@ def tick(config, state: Path) -> int:
     parents = ledger.trackers(tasks)      # a /to-tickets parent whose children are filed is a tracker, not a task
     end_trackers(tasks, parents)
     kept, counts = {}, {'checked': 0, 'changed': 0, 'skipped': 0}
+    waited = {}         # machine -> tasks that waited on it this tick (sf#731)
     for task in tasks:
         if task.id in folded or task.id in parents:
             continue
@@ -263,6 +264,13 @@ def tick(config, state: Path) -> int:
         counts['checked'] += 1
         counts['changed'] += before.get('fp') != fp
         waiting_before = len(WAITING)
+        machine = task.primary.machine if task.primary else None
+        if machine and reach.down(machine):
+            # sf#731 (ADR 0034): its machine's Orca (or ssh) did not answer earlier this tick: the task waits, one call per machine per tick
+            waited[machine] = waited.get(machine, 0) + 1
+            say(task, 'wait', why=f'held: {machine} does not answer; looked at again next tick')
+            kept[task.id] = {'fp': fp, 'quiet': False, 'waiting': keep_listed(waiting_before, before, workers.MachineDown(machine, 'down'))}
+            continue
         try:
             code |= tick_task(task, config, state, tasks, rows)
             said = TASK_ACTIONS.get(task.id, [])
@@ -272,9 +280,11 @@ def tick(config, state: Path) -> int:
         except (ledger.GhError, workers.OrcaError, ledger.GateRefused, merge.MergeError, pages.PageError, focus.FocusError) as err:
             if workers.own_run_refusal(err):
                 raise       # #703: a worker's tick reached a step only the dispatcher runs; never a fix issue, the loop ticks next
-            if isinstance(err, workers.OrcaError) and workers.REMOTE_DOWN.search(str(err)):
-                # #727, #728: a machine's Orca that does not answer is a wait, like a machine ssh cannot reach (#606); never a fix issue
-                say(task, 'wait', why=f'held: the Orca on {task.machine or "its machine"} does not answer; looked at again next tick')
+            if isinstance(err, workers.MachineDown):
+                # sf#731 (ADR 0034): a machine's Orca that does not answer is a wait, like a machine ssh cannot reach (#606): no resume
+                # note, no fix issue; its waiting-list entries stay
+                waited[err.machine] = waited.get(err.machine, 0) + 1
+                say(task, 'wait', why=f'held: {err.machine} does not answer; looked at again next tick')
                 kept[task.id] = {'fp': fp, 'quiet': False, 'waiting': keep_listed(waiting_before, before, err)}
                 continue
             kept[task.id] = {'fp': None, 'quiet': False, 'waiting': keep_listed(waiting_before, before, err)}    # checked again next tick
@@ -297,11 +307,28 @@ def tick(config, state: Path) -> int:
         close_answered_asks(state, tasks)
         if not dryrun.active():
             clean_outbox(state)
-        askpage.write_waiting(state, list(WAITING))
+        askpage.write_waiting(state, list(WAITING) + outage_lines(state, waited))
         needsyou.write_links(state, tasks)      # sf#786: GOD's router links each task's item to its live session and PR
         keep_pages(state, tasks)
         tidy_pages(state, tasks)
     return code
+
+
+def outage_lines(state: Path, waited: dict) -> list:
+    """sf#731 (ADR 0034): a machine whose Orca has not answered for 30 minutes is one line on the owner's waiting list; a machine that
+    is not down this tick has its first-down time cleared, so its line goes."""
+    for machine in reach.known_down(state):
+        if not reach.down(machine):
+            reach.back_up(machine, state)
+    lines = []
+    for o in reach.outages(state, tasks=waited):
+        n = o['tasks']
+        since = time.strftime('%H:%M on %d %b', time.localtime(o['since']))
+        lines.append({'key': f'outage:{o["machine"]}', 'task': None, 'url': '',
+                      'title': f"{o['machine']}'s Orca has not answered since {since}",
+                      'what': f'{n} task{"" if n == 1 else "s"} wait{"s" if n == 1 else ""} there. Check that the machine is on and its '
+                              f'Orca is running (ssh {o["machine"]}, then open Orca); the line goes when it answers'})
+    return lines
 
 
 def keep_listed(waiting_before: int, before: dict, err) -> list:
@@ -826,7 +853,7 @@ def failed(task, failure, log: str, ref, config, state: Path, quiet=False) -> No
             say(task, 'fix-to-session', signature=failure.signature, dispatch=owner.dispatch)
         root = host.code_root()     # #654: a repeat of a failure whose fix merged but is not loaded yet files nothing
         number, how = fixes.file(config.home_repo, failure, log, task.id if task is not None else None, running=host.running_code(root),
-                                 code_root=root)
+                                 code_root=root, state=Path(state))
         info = {'signature': failure.signature, 'issue': number}
         if task is not None:
             say(task, f'fix-{how}', **info)
@@ -1398,7 +1425,7 @@ def gate_line(task, gate: str, url, reachable: bool):
 def still_listed(before: list, err) -> list:
     """#764: a task's tick that failed before its gate (its machine's Orca does not answer, a tunnel failed, a bug) lists what it listed the
     tick before: its pages still wait on the owner. Marked unreachable when the failure says the machine does not answer."""
-    down = isinstance(err, focus.FocusError) or (isinstance(err, workers.OrcaError) and bool(workers.REMOTE_DOWN.search(str(err))))
+    down = isinstance(err, focus.FocusError) or (isinstance(err, workers.OrcaError) and bool(workers.OUTAGE.search(str(err))))
     return [{**line, 'reachable': False} if down else dict(line) for line in before or []]
 
 

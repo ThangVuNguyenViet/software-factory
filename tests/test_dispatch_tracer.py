@@ -53,7 +53,7 @@ elif args[:2] == ['issue', 'comment']:
     i['comments'].append({'body': flag('--body'), 'url': f'https://x/issues/{i["number"]}#issuecomment-{cid}'})
     out = i['comments'][-1]['url'] + '\n'
 elif args[:2] == ['issue', 'view']:
-    out = json.dumps({**issue(args[2]), 'body': issue(args[2]).get('body', '')})
+    out = json.dumps({**issue(args[2]), 'body': issue(args[2]).get('body', ''), 'state': 'CLOSED' if issue(args[2]).get('closed') else 'OPEN'})
 elif args[:1] == ['label']:
     pass
 elif args[:2] == ['issue', 'close']:
