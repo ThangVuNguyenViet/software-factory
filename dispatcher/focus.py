@@ -59,6 +59,23 @@ def tunnel(state: Path, task, url: str, host: str = VM_HOST) -> bool:
     return True
 
 
+def tunnel_alive(state: Path, task, host: str = VM_HOST) -> bool:
+    """The task's tunnel still forwards: `ssh -S <sock> -O check <host>`. A socket file whose ssh died is removed, so `tunnel` opens a new one
+    (#700: 8 of 11 VM pages were unreachable on 7 Dec 2026 because a dead socket made `tunnel` think it was up)."""
+    sock = _socket(state, task)
+    if not sock.exists():
+        return False
+    try:
+        done = subprocess.run(['ssh', '-S', str(sock), '-O', 'check', host], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              check=False, timeout=15)
+        alive = done.returncode == 0
+    except subprocess.TimeoutExpired:
+        alive = False
+    if not alive:
+        sock.unlink(missing_ok=True)
+    return alive
+
+
 def close(state: Path, task, host: Optional[str] = None) -> bool:
     """End the task's tunnel (the design session is over). False when there was none. The host is the machine the task ran on."""
     host = host or getattr(task, 'machine', None) or VM_HOST
@@ -86,6 +103,15 @@ def open_in_chrome(url: str) -> None:
         _run([str(one_tab), url] if one_tab.exists() else ['open', '-g', '-a', 'Google Chrome', url])
     except FocusError:
         _run(['open', '-g', url])
+
+
+def opened_url(state: Path, task, kind: str) -> Optional[str]:
+    """The url this page was last opened at for this kind, or None."""
+    mark = Path(state) / 'opened' / f'{_slug(task)}-{kind}'
+    try:
+        return mark.read_text() or None
+    except OSError:
+        return None
 
 
 def focus(state: Path, task, kind: str, url: str, remote: Optional[str] = None) -> Optional[str]:

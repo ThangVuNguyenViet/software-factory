@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Optional, Tuple
 
-from . import retro as retromod, shouldfix as shouldfixmod, steps as stepmod, ui as uimod
+from . import metrics, retro as retromod, shouldfix as shouldfixmod, steps as stepmod, ui as uimod
 
 WORKERS_MARK = '<!-- dispatch:workers -->'
 DESIGN_ROLES = stepmod.DESIGN_ROLES
@@ -27,6 +27,8 @@ ARRIVAL = re.compile(r'^dispatch: \S+ -> (\S+):')
 RETURN = re.compile(r'^dispatch: (\S+) -> (\S+): ?(.*)', re.S)
 SENDBACK = re.compile(r'^Owner answered "Send back"[.:]?\s*(.*)', re.S)
 RESET = 'Rework count reset by owner.'
+LOST_MARK = 'dispatch: resumed:'   # the tick replaced a lost worker (sf#702); each counts toward the rework cap, so a loop stops
+OWNER_ANSWER = re.compile(r'^Owner answered "([^"]+)"')
 STOPPED = 'needs:owner'
 ASK_MARK = '<!-- dispatch:ask id='
 ASK_ANSWER_MARK = '<!-- dispatch:ask-answer id='
@@ -85,10 +87,13 @@ class Task:
     retro: bool = False             # a retro task: label retro; it gets no retro of its own
     returns: Tuple[str, ...] = ()   # why each return to an earlier step happened since the owner last reset the count (#559)
     stopped: bool = False           # label needs:owner: the task hit max_rework and waits for the owner
+    spend_usd: float = 0.0          # #652: USD the task's sessions spent since the owner last reset the count (their Spend lines)
+    held: bool = False              # the owner's newest answer on one of its pages is Hold: nothing is resumed for it (sf#702)
     asks: Tuple[dict, ...] = ()     # questions a worker put on the issue with `dispatch ask` (a comment with the ask marker), oldest first
     ask_answers: frozenset = frozenset()   # ids of those asks the owner has answered (an ask-answer comment)
     error: Optional[str] = None   # the issue could not be read (a broken workers block); the task does nothing
     seen: str = ''                # what the tick read of the issue (updatedAt, labels, comment count, newest comment), for the change gate
+    notes: Tuple[str, ...] = ()     # bodies of the comments a person or a session wrote; the dispatcher's own are left out (ADR 0030)
     last_move: Tuple[str, ...] = ()   # (from, to, note) of the newest "dispatch: a -> b: note" comment: what changed, for a worker message
     should_fix: Optional[dict] = None   # the critic's Should-Fix list the implementor recorded (dispatcher/shouldfix.py), filed after the merge
 
@@ -147,6 +152,26 @@ def parent_of(task) -> Optional[int]:
     return int(m.group(1)) if m else None
 
 
+LISTED = re.compile(r'^\s*[-*]\s*#(\d+)\b', re.M)
+
+
+def listed_children(tasks, repo: str, but=None) -> set:
+    """Issue numbers that an open issue in `repo` lists on a list line ('- #1202 Outbound layer'): planned children (ADR 0030). Only
+    list lines count, the shape `file-change --parent` and /to-tickets write, so a number named in passing shields nothing. `but`: the
+    issue's own number, whose body never makes it its own child."""
+    out = set()
+    for t in tasks:
+        if t.repo == repo and t.number != but:
+            out |= {int(n) for n in LISTED.findall(t.body or '')}
+    return out
+
+
+def planned_child(task, tasks) -> bool:
+    """A planned child of a design issue (ADR 0030): it names its parent ('parent #1201'), or an open issue in its repo lists it on a
+    list line. Never routed or folded: sending it back to the session that split it would undo a split the owner approved."""
+    return parent_of(task) is not None or task.number in listed_children(tasks, task.repo, but=task.number)
+
+
 def trackers(tasks) -> set:
     """Ids of /to-tickets parents: an issue whose body lists child issues that name it as their parent is a tracker, not a task
     (carehub#1153, 5 Dec 2026). The children run; the parent stays off the queue."""
@@ -193,8 +218,9 @@ def parse_states(comments) -> tuple:
     return tuple(found)
 
 
-def write_state(task: Task, at: str, decided: str, done: str, next_: str, notes: str = '', today: Optional[str] = None) -> Task:
-    """The state comment (ADR 0023): what was decided (the owner's words), what is done, what is next, what a new session must know."""
+def write_state(task: Task, at: str, decided: str, done: str, next_: str, notes: str = '', today: Optional[str] = None, spend: str = '') -> Task:
+    """The state comment (ADR 0023): what was decided (the owner's words), what is done, what is next, what a new session must know.
+    spend: the writing session's Spend line (#652, metrics.spend_line), its tokens and USD so far, read by the metrics and the spend cap."""
     lines = [f'State at {at}, {today or time.strftime("%Y-%m-%d")}.', f'Decided: {decided}', f'Done: {done}', f'Next: {next_}']
     if notes:
         lines.append(f'Notes: {notes}')
@@ -202,6 +228,8 @@ def write_state(task: Task, at: str, decided: str, done: str, next_: str, notes:
                 if ref and ref.dispatch != PENDING]
     if sessions:        # ADR 0024: the owner's deep dive into either session starts from this line (Orca's worker list, or the review page's Open in Orca)
         lines.append(f'Sessions: {", ".join(sessions)}.')
+    if spend:
+        lines.append(spend)
     gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', STATE_MARK + '\n' + '\n'.join(lines))
     return replace(task, states=task.states + ({'at': at, 'text': '\n'.join(lines)},))
 
@@ -273,7 +301,21 @@ def returns_of(comments, config: stepmod.Config) -> tuple:
                 found.append(moved.group(3).strip() or f'{moved.group(1)} sent back to {moved.group(2)}')
         elif sent:
             found.append(re.sub(r'^>\s*', '', sent.group(1).strip().splitlines()[0]) if sent.group(1).strip() else 'sent back by the owner')
+        elif body.startswith(LOST_MARK):
+            found.append(body[len('dispatch: '):].splitlines()[0])
     return tuple(found)
+
+
+def held_of(comments) -> bool:
+    """The owner's newest answer on one of the task's pages (an 'Owner answered "<label>"' comment) is Hold, and he has not reset since."""
+    for c in reversed(comments):
+        body = c.get('body', '').strip()
+        if body == RESET:
+            return False
+        answer = OWNER_ANSWER.match(body)
+        if answer:
+            return answer.group(1) == 'Hold'
+    return False
 
 
 def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) -> Optional[Task]:
@@ -285,7 +327,7 @@ def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) 
     comments = issue.get('comments', [])
     task = Task(id=f'{repo}#{issue["number"]}', repo=repo, number=issue['number'], title=issue.get('title', ''),
                 body=issue.get('body') or '', step=steps[0], ui=False, step_labels=steps,
-                stopped=STOPPED in labels, returns=returns_of(comments, config),
+                stopped=STOPPED in labels, held=held_of(comments), returns=returns_of(comments, config), spend_usd=metrics.spend_since_reset(comments),
                 machine=next((l[3:] for l in labels if l.startswith('on:')), None), pinned='pin' in labels, separate='separate' in labels, fix='fix' in labels,
                 friction=tuple(retromod.friction(comments, labelled='friction' in labels)),
                 retro='retro' in labels or bool(re.search(r'^From: retro\b', issue.get('body') or '', re.M)),
@@ -301,7 +343,21 @@ def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) 
                        [w.__dict__ for w in workers], artifacts], default=str)     # the workers block is edited in place
     return replace(task, seen=seen, last_move=(moves[-1].group(1), moves[-1].group(2), moves[-1].group(3).strip()[:600]) if moves else (), workers=workers, artifacts=artifacts, seen_artifacts=dict(artifacts), seen_workers=workers, workers_comment=cid,
                    ui=uimod.from_artifacts(artifacts),
-                   states=parse_states(comments), asks=asks, ask_answers=answered, should_fix=shouldfixmod.parse(comments))
+                   states=parse_states(comments), asks=asks, ask_answers=answered, notes=notes_of(comments),
+                   should_fix=shouldfixmod.parse(comments))
+
+
+def notes_of(comments) -> tuple:
+    """The comments a person or a session wrote (ADR 0030): every comment of the dispatcher's own (its markers, moves, approvals, the
+    owner's answers it posts, the rework reset) is left out. All are written by one GitHub account, so the text decides."""
+    own = (ARRIVAL, RETURN, ANSWER, SENDBACK)
+    out = []
+    for c in comments:
+        body = c.get('body') or ''
+        if '<!-- dispatch:' in body or body.strip() == RESET or any(r.match(body) for r in own) or body.startswith('Folded in from #'):
+            continue
+        out.append(body)
+    return tuple(out)
 
 
 FIELDS = 'number,title,body,labels,comments,updatedAt'
@@ -526,10 +582,11 @@ def set_machine(task: Task, machine: str) -> Task:
 
 
 def stop(task: Task, reasons: tuple) -> Task:
-    """max_rework reached: label needs:owner and say so on the issue. Nothing starts until the owner answers the card."""
+    """max_rework or max_spend_usd reached: label needs:owner and say so on the issue. Nothing starts until the owner answers the card."""
     ensure_label(task.repo, STOPPED)
     gh('issue', 'edit', str(task.number), '-R', task.repo, '--add-label', STOPPED)
-    gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'dispatch: stopped after {len(reasons)} returns, waiting for the owner.')
+    why = reasons[-1][len('spend: '):] if reasons and reasons[-1].startswith('spend: ') else f'after {len(reasons)} returns'
+    gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'dispatch: stopped {why}, waiting for the owner.')
     return replace(task, stopped=True)
 
 

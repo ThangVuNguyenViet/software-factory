@@ -9,7 +9,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from dispatcher import askpage, needsyou  # noqa: E402
+from dispatcher import askpage, ledger, needsyou  # noqa: E402
+
+
+def task(*workers, pr=None):
+    return ledger.Task(id='a/b#7', repo='a/b', number=7, title='Add export', body='', step='build', ui=False, approvals=frozenset(),
+                       workers=tuple(ledger.WorkerRef(dispatch=d, run='run_1', machine='local', role=r, step=r) for d, r in workers),
+                       artifacts={'pr': pr} if pr else {})
 
 
 class Sync(unittest.TestCase):
@@ -56,6 +62,32 @@ class Sync(unittest.TestCase):
         self.assertEqual([(o['op'], o['key'], o['url']) for o in ops], [('open', 'page:rule-audit', 'http://127.0.0.1:7/')])
         (session / 'state.json').write_text(json.dumps({'questions': [], 'finished': {'at': 'now'}}))
         self.assertEqual([(o['op'], o['item']) for o in self.apply(None)], [('close', '60')])
+
+    def test_an_item_links_the_tasks_live_session_and_pr_and_relinks_a_replaced_worker(self):
+        # owner, 7 Dec 2026: item 284 (carehub#1238) showed only GOD's Home Chat; each item shows its session thread like default Orca
+        needsyou.write_links(self.state, [task(('ctx_design', 'design'), ('ctx_build', 'build'), pr=12)])
+        askpage.write_waiting(self.state, [{'key': 'merge:a/b#7', 'task': 'a/b#7', 'title': 'Add export', 'url': 'u', 'what': 'merge'}])
+        ops = self.apply('44')
+        self.assertEqual([(o['op'], o.get('links')) for o in ops], [('open', ['dispatch:ctx_build', 'pr:a/b#12'])])
+        self.assertEqual(needsyou.plan(self.state), [])
+        # the build worker was lost and a fresh one replaced it (sf#702): its ref is appended after the lost one
+        needsyou.write_links(self.state, [task(('ctx_design', 'design'), ('ctx_build', 'build'), ('ctx_fresh', 'build'), pr=12)])
+        ops = self.apply(None)
+        self.assertEqual([(o['op'], o['item'], o.get('links')) for o in ops], [('link', '44', ['dispatch:ctx_fresh'])])
+        self.assertEqual(needsyou.plan(self.state), [])
+
+    def test_before_the_build_the_item_links_the_design_session(self):
+        self.assertEqual(needsyou.refs(task(('ctx_design', 'design'))), ['dispatch:ctx_design'])
+        self.assertEqual(needsyou.refs(task((ledger.PENDING, 'design'))), [])
+
+    def test_a_ref_orca_keeps_refusing_is_dropped_and_the_others_stay_linked(self):
+        needsyou.write_links(self.state, [task(('ctx_gone', 'build'), pr=12)])
+        (self.state / 'items.json').write_text(json.dumps({'a/b#7': '44'}))
+        for _ in range(needsyou.GIVE_UP):
+            ops = needsyou.plan(self.state)
+            needsyou.applied(self.state, [{**o, 'ok': True, 'linked': ['pr:a/b#12'], 'unlinked': ['dispatch:ctx_gone']} for o in ops])
+            self.assertEqual([o['links'] for o in ops], [['dispatch:ctx_gone']] if _ else [['dispatch:ctx_gone', 'pr:a/b#12']])
+        self.assertEqual(needsyou.plan(self.state), [])
 
     def test_a_failed_op_stays_planned(self):
         askpage.write_waiting(self.state, [{'key': 'merge:a/b#3', 'task': 'a/b#3', 'title': 'x', 'url': 'u', 'what': 'review and merge'}])

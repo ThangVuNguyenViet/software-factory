@@ -1,8 +1,9 @@
 """#513: one issue through the grill gate to a started worker, driven through bin/dispatch with fake `gh` and `orca` on PATH (the
-pattern the old merge-queue tests used). The fakes record every call; tests check labels, cards and command lines."""
+pattern the old merge-queue tests used). The fakes record every call; tests check labels, pages and command lines."""
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -13,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from dispatcher import ledger, steps  # noqa: E402
+from dispatcher import askpage, ledger, steps  # noqa: E402
 
 REPO = 'acme/app'
 FAKE_GH = r'''#!/usr/bin/env python3
@@ -61,7 +62,7 @@ elif args[:2] == ['pr', 'view']:
     pr = db['prs'][args[2]]
     out = json.dumps({'headRefOid': pr['head'], 'files': [{'path': p} for p in pr['files']], 'headRefName': pr.get('branch', 'feature'),
                       'state': pr.get('state', 'OPEN'), 'body': pr.get('body', ''), 'baseRefName': pr.get('base', 'main'),
-                      'mergeCommit': pr.get('mergeCommit')})
+                      'mergeCommit': pr.get('mergeCommit'), 'mergeable': pr.get('mergeable', 'MERGEABLE')})
 elif args[:2] == ['pr', 'diff']:
     out = db['prs'][args[2]]['diff']
 elif args[:2] == ['pr', 'list']:
@@ -72,6 +73,27 @@ elif args[:2] == ['pr', 'create']:
     out = 'https://github.com/x/pull/99\n'
 elif args[:2] == ['pr', 'merge']:
     pass
+elif args[:3] == ['api', '-X', 'PUT'] and args[3].endswith('/update-branch'):
+    # GitHub's branch update (ADR 0035): a PR's 'update' says what GitHub answers; by default the merge conflicts (a real overlap)
+    pr = db['prs'][args[3].split('/')[-2]]
+    if pr.get('update') == 'slow':      # GitHub accepted it (202) and has not moved the head yet
+        pass
+    elif pr.get('update', 'conflict') != 'ok':
+        json.dump(db, open(state, 'w'))
+        sys.stderr.write('merge conflict between base and head (HTTP 422)' if pr.get('update', 'conflict') == 'conflict' else 'HTTP 502')
+        sys.exit(1)
+    if pr.get('update') == 'slow':
+        json.dump(db, open(state, 'w')); sys.exit(0)
+    pr['updates'] = pr.get('updates', 0) + 1       # each update is a new merge commit: 'e' * 40, then 'f' * 40, ...
+    pr['head'], pr['mergeable'] = chr(ord('d') + pr['updates']) * 40, 'MERGEABLE'
+elif args[:1] == ['api'] and db.get('deps_api') and (args[-1].startswith('issue_id=') or '/comments/' not in args[1]):
+    # GitHub's issue dependencies API, when a test turns it on: an issue's numeric id, the blocked-by list, a new link
+    if 'POST' in args:
+        db.setdefault('deps', []).append([args[3], args[-1]])
+    elif args[1].endswith('/dependencies/blocked_by'):
+        out = '[]'
+    else:
+        out = json.dumps({'id': 9000 + int(args[1].rsplit('/', 1)[1])})
 elif args[:3] == ['api', '-X', 'PATCH']:
     if db.get('fail_api_patch_and_new_block') and 'ctx_' in args[5]:
         sys.stderr.write('HTTP 502'); sys.exit(1)
@@ -221,7 +243,7 @@ class Dispatch(unittest.TestCase):
         self.bin.mkdir()
         (self.bin / 'osascript').write_text('#!/bin/sh\necho none\n')
         (self.bin / 'osascript').chmod(0o755)
-        for name, text in (('gh', FAKE_GH), ('orca', FAKE_ORCA), ('rsync', FAKE_TOOL), ('ship', FAKE_TOOL), ('open', FAKE_TOOL), ('ssh', FAKE_TOOL), ('wt-cap', FAKE_TOOL), ('sf-install', FAKE_TOOL), ('classifier', FAKE_CLASSIFIER)):
+        for name, text in (('gh', FAKE_GH), ('orca', FAKE_ORCA), ('rsync', FAKE_TOOL), ('ship', FAKE_TOOL), ('open', FAKE_TOOL), ('ssh', FAKE_TOOL), ('wt-cap', FAKE_TOOL), ('contain', FAKE_TOOL), ('sf-install', FAKE_TOOL), ('classifier', FAKE_CLASSIFIER)):
             (self.bin / name).write_text(text)
             (self.bin / name).chmod(0o755)
         self.state_file = self.root / 'gh.json'
@@ -307,7 +329,7 @@ class Dispatch(unittest.TestCase):
 
     def run_cli(self, *args, home=None, caller='chat-1'):
         env = {**os.environ, 'PATH': f'{self.bin}:{os.environ["PATH"]}', 'FAKE_STATE': str(self.state_file), 'FAKE_CALLER': caller,
-               'DISPATCH_SHIP': str(self.bin / 'ship'), 'DISPATCH_WT_CAP': str(self.bin / 'wt-cap'), 'DISPATCH_SF_INSTALL': str(self.bin / 'sf-install'), 'GOD_STATE_DIR': str(self.root / 'godstate'),
+               'DISPATCH_SHIP': str(self.bin / 'ship'), 'DISPATCH_WT_CAP': str(self.bin / 'wt-cap'), 'DISPATCH_CONTAIN': str(self.bin / 'contain'), 'DISPATCH_SF_INSTALL': str(self.bin / 'sf-install'), 'GOD_STATE_DIR': str(self.root / 'godstate'),
                'REVIEW_STAGING': str(self.root / 'review-staging'), 'DISPATCH_CLASSIFIER': str(self.bin / 'classifier'),
                'GOD_SPAWN_GATE': str(self.root / 'gate.sh'), 'HOLD_TARGETS': self.hold,
                # libexec/chrome-open: a fake osascript (no tab found), so a test never reads the owner's Chrome and every machine takes
@@ -333,16 +355,14 @@ class Dispatch(unittest.TestCase):
 
 
 class GateRefusal(Dispatch):
-    def test_grill_posts_one_card_and_never_reaches_build(self):
+    def test_grill_opens_its_page_and_never_reaches_build(self):
         self.seed(issue())
         done = self.run_cli('tick')
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual([a['action'] for a in self.actions(done)], ['start-worker', 'wait'])    # no card until the page is up (#517)
+        self.assertEqual([a['action'] for a in self.actions(done)], ['start-worker', 'wait'])    # nothing for the owner until the page is up (#517)
         self.run_cli('grill-ready', f'{REPO}#7', '--url', 'http://localhost:4317/?t=x', '--session', self.grill_session())
-        self.run_cli('tick')
-        card = json.loads(next((self.home / 'outbox').glob('*.json')).read_text())
-        self.assertEqual(card['task'], f'{REPO}#7')
-        self.assertEqual(card['asks'], [])
+        done = self.run_cli('tick')
+        self.assertEqual([(a['task'], a['action'], a['gate']) for a in self.actions(done)], [(f'{REPO}#7', 'gate-open', 'grill')])
         self.assertEqual(self.labels(), {'step:grill', 'on:brother-vm'})
         self.assertEqual(self.started_names(), ['app-7-grill'])        # the primary thread runs the grill; nothing builds
 
@@ -391,7 +411,6 @@ class Approve(Dispatch):
         self.assertIn('approved:grill', edits[-1])
         self.assertIn('> Go, CSV only', comments[-1][-1])
         self.assertEqual(len(self.starts()), 1)                          # only the grill thread so far
-        self.assertFalse((self.home / 'outbox' / f'{REPO.replace("/", "__")}-7.json').exists())   # answered: the card is replaced
 
         done = self.run_cli('tick')
         self.assertEqual([a['action'] for a in self.actions(done)], ['move', 'start-worker'], done.stderr)
@@ -503,7 +522,7 @@ class Placement(Dispatch):
         self.hold = 'local'
         done = self.run_cli('tick')
         self.assertEqual(self.started(done)[0]['machine'], 'brother-vm')
-        self.assertEqual([c[2] for c in self.calls('orca')], ['run-use', 'worker-start'])
+        self.assertEqual([c[2] for c in self.calls('orca')], ['run-use', 'worker-start', 'worker-show'])   # its workspace, for the cap (sf#796)
 
     def test_vm_worker_is_started_on_the_vm_and_never_addresses_a_mac_item(self):
         self.seed(issue(labels=['approved:grill']))
@@ -574,7 +593,8 @@ class Recovery(Dispatch):
             second = self.run_cli('tick', home=self.root / 'b')
             self.assertEqual(self.actions(first), [{**a, 'file': a['file'].replace('/b/', '/a/')} if 'file' in a else a
                                                    for a in self.actions(second)])
-            self.assertEqual(calls_first, [[x.replace('/b/', '/a/') for x in c] for c in self.db()['calls']])
+            # the state folder is an argument of wt-cap (--state, sf#701), so it is the same folder under its other name
+            self.assertEqual(calls_first, [[re.sub(r'/b(/|$)', r'/a\1', x) for x in c] for c in self.db()['calls']])
 
     def test_tick_after_losing_state_does_not_repeat_what_the_issue_records(self):
         self.seed(issue(labels=['approved:grill']))
@@ -798,27 +818,26 @@ class StuckPrompt(Dispatch):
             'liveness': 'live', 'terminal': 'term_1'}}}
         self.state_file.write_text(json.dumps(db))
 
-    def test_trust_prompt_gives_one_card_and_no_retry(self):
+    def test_trust_prompt_gives_one_ask_page_and_no_retry(self):
         self.stuck(self.TRUST)
         for _ in range(2):
             done = self.run_cli('tick')
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertEqual([a['action'] for a in self.actions(done) if a['task'] == f'{REPO}#7'], ['stuck'])     # #8 is the fix issue (#560)
-        cards = sorted((self.home / 'outbox').glob('*.json'))
-        self.assertEqual(len(cards), 1)
-        card = json.loads(cards[0].read_text())
-        self.assertIn('Trust project folder?', card['context'])
-        self.assertIn('Session to open: app-7-grill', card['context'])
-        self.assertEqual([o['label'] for o in card['asks'][0]['options']][:1], ['Open session'])
+        asks = [a for a in askpage.all_asks(self.home) if a['kind'] == 'stuck']
+        self.assertEqual(len(asks), 1)
+        self.assertIn('Trust project folder?', asks[0]['context'])
+        self.assertEqual([o['label'] for o in asks[0]['options']][:1], ['Open session'])
+        self.assertFalse((self.home / 'outbox').exists())
         self.assertEqual([n for n in self.started_names() if n.startswith('app-7')], [])
         self.assertEqual(self.calls('orca', 'orchestration', 'send'), [])
         self.assertEqual(self.labels(), {'step:grill', 'approved:grill'})      # nothing moved on
 
-    def test_not_ready_with_no_prompt_waits_without_a_card(self):
+    def test_not_ready_with_no_prompt_waits_without_an_ask(self):
         self.stuck('starting agent...\n')
         done = self.run_cli('tick')
         self.assertEqual([a['action'] for a in self.actions(done)], ['wait'])
-        self.assertFalse((self.home / 'outbox').exists())
+        self.assertEqual(askpage.all_asks(self.home), [])
         self.assertEqual(self.starts(), [])
 
 

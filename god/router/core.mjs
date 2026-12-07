@@ -14,15 +14,8 @@ export function isMail(text) {
   return parseHeader(text) !== null || /nudge/i.test(text)
 }
 
-// The owner's answers in an Orca items mail, one per answered line (a mail can carry several):
-//   - item 45 "title": answered your question e3718 (event e3724):\n<<<\n<answer>\n>>>
-export function parseAnswers(text) {
-  const out = []
-  const re = /item\s+(\d+)\s+"[^\n]*":\s*answered your question\s+\S+\s+\(event\s+(\w+)\):\s*\n<<<\n([\s\S]*?)\n>>>/g
-  for (const m of text.matchAll(re)) out.push({ item: m[1], event: m[2], answer: m[3].trim() })
-  return out
-}
-
+// An Orca items mail: the owner moved or answered a Needs-you item. His decisions are made on pages (#646), so code records nothing from
+// it; the text reaches GOD's chat, which points him to the page. Its header type reads (status), so it must never reach `dispatch event`.
 export function isItemsMail(text) {
   const h = parseHeader(text)
   return h !== null && (h.senderKind === 'orca:items' || /^ORCA:ITEMS$/i.test(h.sender))
@@ -33,38 +26,27 @@ function jsonLines(stdout) {
 }
 
 // Returns { handled, log } . handled true => the model is skipped for this input.
-export function route(text, run, orca = null) {
-  if (text.length < 600 && text.includes(NEEDS_YOU_NUDGE)) {     // Orca may wrap an automation's prompt in its own header lines
-    const results = orca ? syncNeedsYou(run, orca) : []
-    return { handled: true, log: JSON.stringify({ action: 'needs-you-sync', ops: results.length, failed: results.filter((r) => !r.ok).length }) + '\n' }
+export function route(text, run) {
+  if (text.length < 600 && text.includes(NEEDS_YOU_NUDGE)) {     // the retired automation's prompt (owner, 6 Dec 2026): a leftover is dropped
+    return { handled: true, log: JSON.stringify({ action: 'needs-you-nudge-dropped', why: 'the sync runs on a file watch now' }) + '\n' }
   }
-  if (isItemsMail(text)) {
-    const answers = parseAnswers(text)
-    if (answers.length === 0) return { handled: false, log: '' }
-    let handled = true
-    let log = ''
-    for (const a of answers) {
-      const done = run(['reply', '--item', a.item, '--answer', a.answer, '--event', a.event], '')
-      log += done.stdout
-      const first = jsonLines(done.stdout)[0]
-      if (done.code !== 0 || !first || first.handled === false) handled = false   // free text or no card: GOD's judgement
-    }
-    return { handled, log }
-  }
+  if (isItemsMail(text)) return { handled: false, log: '' }
   if (!isMail(text)) return { handled: false, log: '' }
   const done = run(['event'], text)
   const lines = jsonLines(done.stdout)
-  const handled = done.code === 0 && lines.length > 0 && lines[0].handled !== false
+  // one line per mail in the delivery (sf#656): any mail the dispatcher could not handle sends the whole delivery to GOD's chat
+  const handled = done.code === 0 && lines.length > 0 && lines.every((l) => l.handled !== false)
   return { handled, log: done.stdout }
 }
 
-// The waiting list and Orca's Needs you are one list (owner, 6 Dec 2026). Only a bot's own chat writes items, so this runs here, in GOD's
-// chat, as code: `dispatch needs-you --plan` says what to open and close, orca does it, `dispatch needs-you --applied` records it.
-// run(args, stdin) runs bin/dispatch; orca(args) runs the orca CLI. Returns the results it recorded.
+// The waiting list and Orca's Needs you are one list (owner, 6 Dec 2026). Only a bot's own process writes its items, so this runs in GOD's
+// Pi process, in the router extension, on a watch of the waiting list (god-router.ts watchNeedsYou), never as a chat message: `dispatch
+// needs-you --plan` says what to open and close, orca does it, `dispatch needs-you --applied` records it. run(args, stdin) runs
+// bin/dispatch and orca(args) the orca CLI; each may return a promise. Returns the results it recorded.
 export const NEEDS_YOU_NUDGE = 'nudge: needs-you sync'
 
-export function syncNeedsYou(run, orca) {
-  const planned = run(['needs-you', '--plan'], '')
+export async function syncNeedsYou(run, orca) {
+  const planned = await run(['needs-you', '--plan'], '')
   let ops = []
   try { ops = JSON.parse(planned.stdout || '[]') } catch { return [] }
   const results = []
@@ -73,7 +55,7 @@ export function syncNeedsYou(run, orca) {
     let ok = true
     if (op.op === 'open') {
       if (!item) {
-        const added = orca(['bot', 'item', 'add', '--title', (op.title || op.line).slice(0, 120), '--json'])
+        const added = await orca(['bot', 'item', 'add', '--title', (op.title || op.line).slice(0, 120), '--json'])
         try {
           const d = JSON.parse(added.stdout || '{}')
           const r = d.result || d
@@ -82,15 +64,25 @@ export function syncNeedsYou(run, orca) {
         if (added.code !== 0 || !item) ok = false
       }
       if (ok) {
-        const set = orca(['bot', 'item', 'set', item, '--status', 'needs-you', '--ask', op.line,
+        const set = await orca(['bot', 'item', 'set', item, '--status', 'needs-you', '--ask', op.line,
           '--comment', `Open in Chrome: ${op.url}`])
         ok = set.code === 0
       }
     } else if (op.op === 'close') {
-      ok = !item || orca(['bot', 'item', 'set', item, '--status', 'in-progress', '--note', 'Answered on the page.']).code === 0
+      ok = !item || (await orca(['bot', 'item', 'set', item, '--status', 'in-progress', '--note', 'Answered on the page.'])).code === 0
     }
-    results.push({ op: op.op, key: op.key, item, task: op.task, item_key: op.item_key, ok })
+    // the item shows its task's session thread and PR like default Orca (owner, 7 Dec 2026, sf#786); a failed link is planned again
+    // all refs in one call; when Orca refuses it, one ref per call, so a ref it refuses (a worker it does not know) keeps no other off
+    let linked = [], unlinked = []
+    if ((op.op === 'open' || op.op === 'link') && ok && item && op.links?.length) {
+      if ((await orca(['bot', 'item', 'link', item, ...op.links])).code === 0) linked = [...op.links]
+      else if (op.links.length > 1) {
+        for (const ref of op.links) ((await orca(['bot', 'item', 'link', item, ref])).code === 0 ? linked : unlinked).push(ref)
+      } else unlinked = [...op.links]
+      if (op.op === 'link') ok = linked.length > 0
+    }
+    results.push({ op: op.op, key: op.key, item, task: op.task, item_key: op.item_key, ok, linked, unlinked })
   }
-  if (results.length) run(['needs-you', '--applied'], JSON.stringify(results))
+  if (results.length) await run(['needs-you', '--applied'], JSON.stringify(results))
   return results
 }

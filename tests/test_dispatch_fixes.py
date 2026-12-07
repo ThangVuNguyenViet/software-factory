@@ -40,6 +40,8 @@ class Fixes(FrontDesk):
 
     def test_worker_ended_without_worker_done_files_one_issue_and_a_repeat_none(self):
         self.started()
+        self.assertTrue(self.actions(self.escalate(NO_DONE))[-1].get('asked'))     # sf#656: the first silent stop asks the worker once
+        self.assertEqual(self.fixes(), [])
         done = self.escalate(NO_DONE)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertTrue(self.actions(done)[-1]['handled'])
@@ -83,6 +85,7 @@ class Fixes(FrontDesk):
     def test_a_failure_inside_a_fix_run_files_and_starts_nothing(self):
         self.fix_task()
         before = len(self.starts())
+        self.escalate(NO_DONE)          # sf#656: the first silent stop asks the worker once
         done = self.escalate(NO_DONE)
         self.assertEqual(self.actions(done)[0]['action'], 'fix-ignored')
         self.assertEqual(len(self.fixes()), 1)      # only the task itself
@@ -142,6 +145,8 @@ class Fixes(FrontDesk):
 
     def filed_once(self):
         self.started()
+        # sf#656: the first silent stop asks the worker once
+        self.escalate(NO_DONE)
         self.escalate(NO_DONE)
         self.assertEqual(len(self.fixes()), 1)
         return self.fixes()[0]['number']

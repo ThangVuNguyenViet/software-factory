@@ -1,24 +1,30 @@
 """The merge decision is a grill-with-ui session in review mode (#610, ADR 0021): grill-with-ui's server shows the review artifact full
 width in its own layout, with Merge / Send back / Hold (Pick this if), the per-question thread and the Open in Orca button, the same as
-every other owner page. The listener is plain code, not an agent: `run` reads the session's events.jsonl and calls the dispatcher's own
-handlers (answer_review, comment_on_review), writes the worker's replies into the thread, and ends after the first accepted answer.
-No model call."""
+every other owner page. A click is handled by plain code, not an agent and not a listener process (#717): the page server runs the
+session's on-send hook (`dispatch page-event <session>`) on every saved Send, and every tick handles any Send still past agent.handled,
+so a crash only delays a click to the next tick. `handle_pending` reads events.jsonl and calls the dispatcher's own handlers
+(answer_review, comment_on_review); the worker's replies reach the thread from the tick. No model call."""
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
 import shutil
 import subprocess
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Callable, Optional
 
-IDLE_SECONDS = 24 * 3600
-GRACE_SECONDS = 300          # the page stays up after an answer, so the banner is read
-PULL_SECONDS = 10
-HEARTBEAT_SECONDS = 2
-POLL_SECONDS = 0.5
+from . import proc
+
+GRACE_SECONDS = 300          # a page stays up this long after its answer, so "Handled" is read; then the tick stops its server
+HOOK_FILE = 'on-send.json'   # grill-with-ui runs this argv on every saved Send (#717)
+WHO_FILE = 'dispatch.json'   # what the session is for: {"kind": "review", "task", "head"} or {"kind": "ask", "ask"}
+HANDLING = set()             # sessions this process is handling a click on: a merge that click starts never stops their page
 CHOICES = ('merge', 'send-back', 'hold')
 KEYS = {'A': 'merge', 'B': 'send-back', 'C': 'hold'}
 LETTER = {v: k for k, v in KEYS.items()}
@@ -181,7 +187,7 @@ def _record_answer(session: Path, choice: str, message: str) -> None:
         q = next(q for q in st['questions'] if q['id'] == QUESTION)
         q['status'] = 'answered'
         q['answer'] = {'kind': 'option', 'option': LETTER[choice]}
-        st['finished'] = {'at': _now(), 'note': message}
+        st['finished'] = {'at': _now(), 'ts': time.time(), 'note': message}
     patch_state(session, fn)
 
 
@@ -220,39 +226,84 @@ def handle(session: Path, ev: dict, thread_file, on_answer: Callable[[str, str],
     return done
 
 
-def run(session: Path, thread_file, on_answer, on_comment, on_pull: Optional[Callable[[], None]] = None, idle: float = IDLE_SECONDS,
-        grace: float = GRACE_SECONDS, sleep=time.sleep) -> bool:
-    """Listen to the session until an answer is accepted (then `grace` seconds more) or `idle` seconds pass. True when answered."""
-    if read_state(session).get('finished'):     # answered before a restart: nothing left to listen for
-        return True
-    end = time.time() + idle
-    pulled = beat = 0.0
-    answered_at = None
-    while True:
-        now = time.time()
-        if answered_at is not None and now > answered_at + grace:
+def handle_pending(session: Path, thread_file, on_answer, on_comment, wait: bool = True) -> Optional[bool]:
+    """Handle every Send past agent.handled, once each, in order. True once an answer was accepted (now or before). A Send that lands
+    after the answer (a second click, a stale tab) is marked handled and changes nothing. With wait=False (the tick) a session another
+    process is handling right now is left to it and None is returned."""
+    with session_lock(session, wait) as got:
+        if not got:
+            return None
+        HANDLING.add(str(session))
+        try:
+            return _handle_pending(session, thread_file, on_answer, on_comment)
+        finally:
+            HANDLING.discard(str(session))
+
+
+def _handle_pending(session: Path, thread_file, on_answer, on_comment) -> bool:
+    handled = int(read_state(session)['agent'].get('handled') or 0)
+    for ev in events(session):
+        seq = int(ev.get('seq') or 0)
+        if seq <= handled or ev.get('type') != 'send':
+            continue
+        if read_state(session).get('finished'):
+            _mark_handled(session, seq)
+        else:
+            handle(session, ev, thread_file, on_answer, on_comment)
+        handled = seq
+    return bool(read_state(session).get('finished'))
+
+
+class session_lock:
+    """One handler per session at a time across processes (the page server's hook and the tick): flock on <session>/handle.lock."""
+    def __init__(self, session: Path, wait: bool = True):
+        self.path, self.wait, self.f = Path(session) / 'handle.lock', wait, None
+
+    def __enter__(self) -> bool:
+        self.f = open(self.path, 'w')
+        try:
+            fcntl.flock(self.f, fcntl.LOCK_EX | (0 if self.wait else fcntl.LOCK_NB))
             return True
-        if answered_at is None and now > end:
+        except BlockingIOError:
             return False
-        if now - beat >= HEARTBEAT_SECONDS:      # the page shows "listening" while this beat is fresh
-            beat = now
-            _write(Path(session) / 'listener.json', {'via': 'wait', 'pid': os.getpid(), 'at': time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime())})
-        if answered_at is None:
-            if on_pull and now - pulled >= PULL_SECONDS:
-                pulled = now
-                try:
-                    on_pull()
-                except Exception:       # a failed pull leaves the thread as it is
-                    pass
-                sync_thread(session, thread_file)
-            handled = int(read_state(session)['agent'].get('handled') or 0)
-            for ev in events(session):
-                if int(ev.get('seq') or 0) > handled and ev.get('type') == 'send':
-                    if handle(session, ev, thread_file, on_answer, on_comment):
-                        answered_at = time.time()
-                        break
-                    handled = int(ev.get('seq') or 0)
-        sleep(POLL_SECONDS)
+
+    def __exit__(self, *exc) -> None:
+        self.f.close()
+
+
+def sync_replies(session: Path, thread_file, pull: Optional[Callable[[], None]] = None, wait: bool = True) -> Optional[bool]:
+    """Bring the worker's replies into the page's thread (pull() adds the ones on the issue to the thread file first), under the session
+    lock: state.json and the thread file have one writer at a time, so a hook's answer written meanwhile is never overwritten. True when
+    the thread changed; None when another process holds the session (wait=False, the tick: it comes back next tick)."""
+    with session_lock(session, wait) as got:
+        if not got:
+            return None
+        if pull is not None:
+            pull()
+        return sync_thread(session, thread_file)
+
+
+def set_hook(session: Path, argv: list, who: dict) -> None:
+    """The page server runs argv + [session] on every saved Send; who says what the session is for."""
+    _write(Path(session) / HOOK_FILE, {'argv': [*map(str, argv), str(session)]})
+    _write(Path(session) / WHO_FILE, who)
+
+
+def busy(session: Path) -> bool:
+    """A click on this session is being handled right now, in this process or another (its lock is held)."""
+    if str(session) in HANDLING:
+        return True
+    if not Path(session).is_dir():
+        return False
+    with session_lock(session, wait=False) as got:
+        return not got
+
+
+def who(session: Path) -> dict:
+    try:
+        return json.loads((Path(session) / WHO_FILE).read_text())
+    except (OSError, ValueError):
+        return {}
 
 
 # ---- the grill-with-ui server and the info file that says it is up ----
@@ -275,31 +326,61 @@ def _info(state: Path, task) -> Path:
     return Path(state) / 'review-serve' / f'{_slug(task)}.json'
 
 
-def _alive(pid) -> bool:
-    try:
-        os.kill(int(pid), 0)
-        return True
-    except (OSError, ValueError, TypeError):
-        return False
+def current(state: Path) -> list:
+    """The review pages being served now: [{task, url, server_pid, head, page, session}] from the info files. An info file written
+    before #717 names neither task nor session (and names its listener as pid): both are filled in from its name and head, and its
+    listener is stopped and dropped from the file, so the tick handles that page's clicks alone."""
+    out = []
+    for f in sorted((Path(state) / 'review-serve').glob('*.json')):
+        try:
+            got = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        if not got.get('task'):
+            slug, _, number = f.stem.rpartition('-')
+            if not slug or not number.isdigit():
+                continue
+            got['task'] = f'{slug.replace("__", "/", 1)}#{number}'
+        if not got.get('session') and got.get('head'):
+            repo, _, number = got['task'].partition('#')
+            got['session'] = str(session_dir(state, _Task(repo, number), got['head']))
+        if got.get('pid'):
+            if proc.alive(got['pid']) and int(got['pid']) != os.getpid():
+                try:
+                    os.kill(int(got['pid']), 15)
+                except (OSError, ValueError):
+                    pass
+            got.pop('pid')
+            _write(f, got)
+        out.append(got)
+    return out
 
 
-def ensure(state: Path, task, page: Path, head: str, argv: list, wait: float = 20.0) -> str:
-    """The url of this task's review session at this head. Starts `argv` (the dispatcher's review-serve, which starts the server and the
-    listener and writes the info file) when none is running for this head; a new head replaces the old session."""
+class _Task:
+    def __init__(self, repo: str, number):
+        self.repo, self.number = repo, number
+
+
+def ensure(state: Path, task, page: Path, head: str, hook: list, prepare: Optional[Callable[[Path], None]] = None) -> str:
+    """The url of this task's review session at this head. When its server is not up, the session is made (kept when it exists), its
+    on-send hook set (`hook` + the session folder), `prepare` run on it (the Open in Orca terminal) and the server started; a new head
+    replaces the old session. No listener process (#717): the server runs the hook, the tick is the backstop."""
     info = _info(state, task)
     if info.exists():
-        got = json.loads(info.read_text())
-        if got.get('head') == head and got.get('page') == str(page) and _alive(got.get('pid')):
+        try:
+            got = json.loads(info.read_text())
+        except (OSError, ValueError):
+            got = {}
+        if got.get('head') == head and got.get('page') == str(page) and got.get('session') and proc.alive(got.get('server_pid')):
             return got['url']
         stop(state, task)
-    info.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-    end = time.time() + wait
-    while time.time() < end:
-        if info.exists():
-            return json.loads(info.read_text())['url']
-        time.sleep(0.05)
-    raise RuntimeError('the review page server did not start')
+    session = create(state, task, page, head)
+    set_hook(session, hook, {'kind': 'review', 'task': f'{task.repo}#{task.number}', 'head': head})
+    if prepare:
+        prepare(session)
+    served = start_server(session)
+    announce(state, task, served['url'], head, page, session)
+    return served['url']
 
 
 def announce(state: Path, task, url: str, head: str, page: Path, session: Path) -> None:
@@ -309,30 +390,163 @@ def announce(state: Path, task, url: str, head: str, page: Path, session: Path) 
         server_pid = json.loads((Path(session) / 'server.json').read_text()).get('pid')
     except (OSError, ValueError):
         server_pid = None
-    tmp = info.with_suffix('.tmp')
-    tmp.write_text(json.dumps({'url': url, 'pid': os.getpid(), 'server_pid': server_pid, 'head': head, 'page': str(page)}))
-    tmp.replace(info)
+    _write(info, {'task': f'{task.repo}#{task.number}', 'url': url, 'server_pid': server_pid, 'head': head, 'page': str(page),
+                  'session': str(session)})
 
 
 def stop(state: Path, task) -> bool:
-    """End the task's review session. Called from the listener itself (an answer's merge), it leaves the server up for the grace period."""
+    """End the task's review page. A page answered in the last GRACE_SECONDS keeps its server, so the owner reads "Handled"; the tick's
+    `reap` stops it after that. An info file from before #717 also names its listener process, which is stopped."""
     info = _info(state, task)
     if not info.exists():
         return False
     try:
         got = json.loads(info.read_text())
-        if int(got.get('pid')) != os.getpid():
+    except (OSError, ValueError):
+        got = {}
+    if got.get('pid') and proc.alive(got['pid']) and int(got['pid']) != os.getpid():     # a listener started before #717
+        try:
             os.kill(int(got['pid']), 15)
-            if got.get('server_pid'):
+        except (OSError, ValueError, TypeError):
+            pass
+    session = got.get('session')
+    if not session or not (_answered_lately(Path(session)) or busy(Path(session))):
+        if session:
+            kill_server(Path(session))
+        elif got.get('server_pid') and proc.alive(got['server_pid']):
+            try:
                 os.kill(int(got['server_pid']), 15)
-    except (OSError, ValueError, TypeError):
-        pass
+            except (OSError, ValueError, TypeError):
+                pass
     info.unlink(missing_ok=True)
     return True
 
 
-def kill_server(session: Path) -> None:
+def _answered_lately(session: Path, now: Optional[float] = None) -> bool:
     try:
-        os.kill(int(json.loads((Path(session) / 'server.json').read_text())['pid']), 15)
-    except (OSError, ValueError, TypeError, KeyError):
-        pass
+        done = read_state(session).get('finished') or {}
+    except (OSError, ValueError):
+        return False
+    return bool(done) and (now or time.time()) - float(done.get('ts') or 0) < GRACE_SECONDS
+
+
+def serves(session: Path) -> Optional[int]:
+    """The pid of the server that answers for this session now (server.json's pid alive and its url naming this session), else None:
+    a pid reused by another process is never killed."""
+    try:
+        got = json.loads((Path(session) / 'server.json').read_text())
+    except (OSError, ValueError):
+        return None
+    if not proc.alive(got.get('pid')):
+        return None
+    try:
+        parts = urllib.parse.urlsplit(got['url'])
+        probe = urllib.parse.urlunsplit((parts.scheme, parts.netloc, '/listener', parts.query, ''))
+        with urllib.request.urlopen(probe, timeout=3) as r:
+            if os.path.normpath(str(json.loads(r.read().decode() or '{}').get('session') or '')) == os.path.normpath(str(session)):
+                return int(got['pid'])
+    except (OSError, ValueError, KeyError, urllib.error.URLError):
+        return None
+    return None
+
+
+def kill_server(session: Path) -> None:
+    pid = serves(Path(session))
+    if pid:
+        try:
+            os.kill(pid, 15)
+        except OSError:
+            pass
+
+
+def reap(state: Path, keep: set, now: Optional[float] = None) -> list:
+    """Stop the page servers no one needs (the tick): a session answered over GRACE_SECONDS ago, or one under review-sessions/ or
+    ask-sessions/ that is not in `keep` (the sessions still waiting on the owner). Returns the sessions stopped."""
+    now = now or time.time()
+    out = []
+    for parent in ('review-sessions', 'ask-sessions'):
+        for session in sorted((Path(state) / parent).glob('*')):
+            if not (session / 'server.json').exists() or _answered_lately(session, now) or busy(session):
+                continue
+            if str(session) in keep and not _finished(session):
+                continue
+            pid = serves(session)
+            if pid:
+                try:
+                    os.kill(pid, 15)
+                    out.append(str(session))
+                except OSError:
+                    pass
+    return out
+
+
+def _finished(session: Path) -> bool:
+    try:
+        return bool(read_state(session).get('finished'))
+    except (OSError, ValueError):
+        return False
+
+
+# ---- while the PR is updated with main (ADR 0031, #709; owner 7 Dec 2026: Merge stays on, never pinned to a head) ----
+UPDATING = 'Updating with main'
+
+
+def live(state: Path, task) -> Optional[dict]:
+    """The task's review page being served now: its info file (task, url, head, page, session) when its server is up, else None."""
+    try:
+        got = json.loads(_info(state, task).read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(got, dict) or not got.get('session') or not proc.alive(got.get('server_pid')):
+        return None
+    return got if _state_file(Path(got['session'])).exists() else None
+
+
+def hold(state: Path, task, text: str) -> bool:
+    """The PR went back to be updated with main: the open page says so at the top and Merge is off (only Send back and Hold stay) until
+    the new head is verified. The page stays open (the tick keeps it, bin/dispatch tidy_pages). True when a live page was held."""
+    got = live(state, task)
+    if got is None:
+        return False
+
+    def fn(st):
+        q = next(q for q in st['questions'] if q['id'] == QUESTION)
+        if 'held' not in st:
+            st['held'] = {'options': q['options'], 'rec': q.get('rec'), 'title': q.get('title'), 'body': q.get('body')}
+        st['intent'] = f'{UPDATING}: {text}'
+        q['title'] = f'{UPDATING}: PR #{task.artifacts.get("pr", "")}'.rstrip('#: ')
+        # owner, 7 Dec 2026: Merge stays on; a conflict fix is no change, so Merge merges once the update lands
+        q['rec'] = {'why': 'Merge still works: it merges as soon as the update with main lands.'}
+    patch_state(Path(got['session']), fn)
+    return True
+
+
+def repin(state: Path, task, head: str) -> bool:
+    """The updated head is verified and the PR's own change is the same (patch-id): Merge comes back on the same page, pinned to the new
+    head (the session's dispatch.json, which the click handler answers at, and the info file). True when the live page was re-pinned."""
+    got = live(state, task)
+    if got is None:
+        return False
+    session = Path(got['session'])
+
+    def fn(st):
+        q = next(q for q in st['questions'] if q['id'] == QUESTION)
+        held = st.pop('held', None) or {}
+        q['options'] = held.get('options') or q['options']
+        q['rec'] = held.get('rec') or q.get('rec')
+        q['title'] = held.get('title') or q.get('title')
+        q['body'] = (f'{task.title}\n\nUpdated with main; nothing else changed.')
+        st['intent'] = ''
+    patch_state(session, fn)
+    _write(session / WHO_FILE, {**who(session), 'head': head})
+    _write(_info(state, task), {**got, 'head': head})
+    return True
+
+
+def held(state: Path, task) -> bool:
+    """The live page is held for an update with main."""
+    got = live(state, task)
+    try:
+        return got is not None and 'held' in read_state(Path(got['session']))
+    except (OSError, ValueError):
+        return False

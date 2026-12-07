@@ -1,5 +1,5 @@
 ---
-status: superseded by ADR 0020
+status: superseded by ADR 0020 and #646 (no cards at all, 6 Dec 2026)
 date: 2026-12-04
 decided-by: owner (GOD redesign grill, round 3: "okay agree")
 ---

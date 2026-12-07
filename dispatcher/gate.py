@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Optional
 
 FULL_EVERY = 15 * 60
-QUIET = ('wait', 'post-card')        # actions that change nothing: a task whose tick did only these may be skipped next time
+QUIET = ('wait', 'gate-open')        # actions that change nothing: a task whose tick did only these may be skipped next time
 
 
 def _file(state: Path) -> Path:
@@ -60,13 +60,16 @@ def orca_rows(config) -> Optional[list]:
 
 
 def pr_heads(repos) -> dict:
-    """repo -> {pr number: head sha} for the open PRs of the repos that have tasks with a PR (one gh call each)."""
+    """repo -> {pr number: [head sha, mergeable]} for the open PRs of the repos that have tasks with a PR (one gh call each). GitHub's
+    mergeable state is in the fingerprint so a PR waiting at the merge gate is ticked again when main moves under it and it conflicts
+    (the pre-merge check, ADR 0031); with neither its head nor that state changed, the tick may skip it."""
     from .ledger import gh, GhError
     out = {}
     for repo in repos:
         try:
-            out[repo] = {str(p['number']): p.get('headRefOid') for p in json.loads(gh('pr', 'list', '-R', repo, '--state', 'open', '--limit', '200',
-                                                                                     '--json', 'number,headRefOid') or '[]')}
+            out[repo] = {str(p['number']): [p.get('headRefOid'), p.get('mergeable')]
+                         for p in json.loads(gh('pr', 'list', '-R', repo, '--state', 'open', '--limit', '200',
+                                                '--json', 'number,headRefOid,mergeable') or '[]')}
         except (GhError, ValueError, TypeError, KeyError):
             out[repo] = None
     return out
