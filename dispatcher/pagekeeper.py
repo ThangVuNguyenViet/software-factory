@@ -121,7 +121,8 @@ def keep_one(state: Path, item: dict) -> Optional[dict]:
 
 
 def keep(state: Path, config, waiting: list, open_tasks=None, now: Optional[float] = None) -> list:
-    """One pass: one record per page the keeper acted on (for the tick log). Never opens a browser tab, never raises for one page."""
+    """One pass: one record per page the keeper acted on (for the tick log). Never opens a browser tab, never raises for one page.
+    Each page it probed gets `reachable` set on its item (#764): whether it answers from the Mac after this pass."""
     now = now or time.time()
     out = []
     for item in pages(Path(state), waiting, open_tasks):
@@ -131,6 +132,7 @@ def keep(state: Path, config, waiting: list, open_tasks=None, now: Optional[floa
             done = keep_one(Path(state), item)
         except Exception as err:        # noqa: BLE001 -- one page's failure never stops the others or the tick
             done = {'action': 'page-keep', 'key': item.get('key'), 'did': 'failed', 'up': False, 'why': f'{type(err).__name__}: {err}'[:300]}
+        item['reachable'] = done is None or bool(done.get('up'))
         if done:
             out.append(done)
     return out
