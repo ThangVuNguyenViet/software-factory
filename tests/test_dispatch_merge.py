@@ -252,6 +252,71 @@ class MergeGate(Dispatch):
         self.assertIn('step:done', self.labels(), done.stdout)               # build -> verify -> merge-gate -> merged, no new owner page
         self.assertEqual(self.db()['merged_heads'][-1], HEAD2)
 
+    def test_a_conflict_fix_of_a_verified_big_pr_runs_no_new_critic_however_often_main_moves(self):
+        # sf#736, PR #669: each conflict-fix head got a fresh 20-40 minute critic, so main moved again under it (owner, 7 Dec 2026:
+        # "the cap IS PER PR"; the warm worker merges main, tests, pushes, and the PR merges on the standing Merge)
+        import subprocess
+        patch = subprocess.run(['git', 'patch-id', '--stable'], input=DIFF, capture_output=True, text=True).stdout.split()[0]
+        self.seed(issue(step='merge-gate', labels=['approved:grill', 'approved:merge'],
+                        comments=[block([worker('build', 'build')], {'pr': '12', 'review-page': self.built_page(), 'verified-patch': patch})]),
+                  prs={'12': pr()})
+        self.critic_decided(decision='big')
+        conflict = '#!/bin/sh\necho "Not merged: main conflicts with b in src/schema.ts." >&2\nexit 1\n'
+        (self.bin / 'ship').write_text(conflict)
+        self.run_cli('tick')
+        for n, (head, diff) in enumerate([(HEAD2, OTHER), ('c' * 40, OTHER.replace('x = 3', 'x = 4'))], 1):
+            self.assertIn('step:build', self.labels())
+            db = self.db()
+            db['prs']['12'] = pr(head=head, diff=diff)
+            self.state_file.write_text(json.dumps(db))
+            self.evidenced()
+            done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', self.built_page())
+            self.assertEqual(done.returncode, 0, done.stderr)
+            if n == 1:
+                done = self.run_cli('tick')         # build -> verify -> merge-gate with no critic; the merge conflicts again, a second hand-back
+                self.assertEqual([a['action'] for a in self.actions(done)], ['move', 'move', 'merge-conflict', 'resume-worker'], done.stdout)
+                (self.bin / 'ship').write_text(FAKE_TOOL)
+        done = self.run_cli('tick')
+        self.assertNotIn('resume-worker', [a['action'] for a in self.actions(done)], done.stdout)
+        self.assertIn('step:done', self.labels(), done.stdout)
+        self.assertEqual(self.calls('ship')[-1][4], 'c' * 40)
+        sends = [c for c in self.calls('orca', 'orchestration', 'send') if 'dispatch:ctx_aaaaaaaaaaaa' in c]
+        self.assertEqual(len(sends), 2)                         # the two conflict hand-backs, no critic request
+
+    def test_a_send_back_after_a_conflict_fix_is_verified_again(self):
+        import subprocess
+        patch = subprocess.run(['git', 'patch-id', '--stable'], input=DIFF, capture_output=True, text=True).stdout.split()[0]
+        self.seed(issue(step='merge-gate', labels=['approved:grill', 'approved:merge'],
+                        comments=[block([worker('build', 'build')], {'pr': '12', 'review-page': self.built_page(), 'verified-patch': patch})]),
+                  prs={'12': pr()})
+        self.critic_decided(decision='big')
+        (self.bin / 'ship').write_text('#!/bin/sh\necho "Not merged: main conflicts with b in src/schema.ts." >&2\nexit 1\n')
+        self.run_cli('tick')
+        db = self.db()
+        db['prs']['12'] = pr(head=HEAD2, diff=OTHER)
+        self.state_file.write_text(json.dumps(db))
+        self.evidenced()
+        self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', self.built_page())
+        (self.bin / 'ship').write_text(FAKE_TOOL)
+        db = self.db()
+        issue_ = db['issues'][0]
+        issue_['labels'] = [l for l in issue_['labels'] if l['name'] != 'approved:merge']   # the owner looks again before merging
+        self.state_file.write_text(json.dumps(db))
+        self.run_cli('tick')
+        self.assertIn('step:merge-gate', self.labels())
+        done = self.run_cli('review-answer', f'{REPO}#7', '--head', HEAD2, '--choice', 'send-back', '--note', 'rename the flag')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('step:build', self.labels())
+        db = self.db()
+        db['prs']['12'] = pr(head='d' * 40, diff=OTHER.replace('x = 3', 'x = 5'))
+        self.state_file.write_text(json.dumps(db))
+        self.evidenced()
+        done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', self.built_page())
+        self.assertEqual(done.returncode, 0, done.stderr)
+        done = self.run_cli('tick')
+        self.assertIn('resume-worker', [a['action'] for a in self.actions(done)], done.stdout)   # a real change gets its critic again
+        self.assertIn('step:verify', self.labels())
+
     def test_a_conflict_fix_is_no_change_no_critic_no_evidence_no_page(self):
         # owner, 7 Dec 2026: "we treat merge conflict resolve as nothing changed at all, so we don't waste tokens on re-criticing"
         self.seed(issue(step='merge-gate', labels=['approved:grill', 'approved:merge'],

@@ -166,7 +166,7 @@ class CriticDecide(FakeGod):
         self.assertEqual(entry['critic']['status'], 'started')
         self.assertEqual(entry['critic']['dispatch'], 'ctx_00000000beef')
 
-    def test_the_same_head_again_starts_no_second_critic_and_a_new_head_is_a_new_decision(self):
+    def test_the_same_head_again_starts_no_second_critic(self):
         self.decide('--pr', 'o/app#12', '--decision', 'big', '--why', 'risky')
         code, out, err = self.decide('--pr', 'o/app#12', '--decision', 'small', '--why', 'changed my mind')
         self.assertEqual(code, 0, err)
@@ -174,10 +174,22 @@ class CriticDecide(FakeGod):
         self.assertIn('already running', err)
         self.assertEqual(len(self.enqueue_args()), 1)
         self.assertEqual(self.ledger()[f'o/app#12@{BIG_HEAD}']['decision'], 'big')
-        code, out, _ = self.decide('--pr', 'o/app#12', '--decision', 'big', '--why', 'fixes moved the head', PR_12_HEAD=NEW_HEAD)
-        self.assertEqual(code, 0)
+
+    def test_a_new_head_keeps_the_prs_one_decision_and_starts_no_critic(self):
+        # sf#736 (owner, 7 Dec 2026: "the cap IS PER PR"): PR #669 got a fresh critic for each of three conflict-fix heads
+        self.decide('--pr', 'o/app#12', '--decision', 'big', '--why', 'risky')
+        code, out, err = self.decide('--pr', 'o/app#12', '--decision', 'big', '--why', 'merged main', PR_12_HEAD=NEW_HEAD)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(self.enqueue_args()), 1)
+        self.assertIn('one critic per PR', out)
+        entry = self.ledger()[f'o/app#12@{NEW_HEAD}']
+        self.assertEqual((entry['decision'], entry['reuse'], entry['critic']), ('big', BIG_HEAD, None))
+        code, out, err = self.decide('--pr', 'o/app#12', '--decision', 'small', '--why', 'now small', PR_12_HEAD='4' * 40)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.ledger()[f'o/app#12@{"4" * 40}']['decision'], 'big')
+        code, out, err = self.decide('--pr', 'o/app#11', '--decision', 'big', '--why', 'another PR')
+        self.assertEqual(code, 0, err)
         self.assertEqual(len(self.enqueue_args()), 2)
-        self.assertEqual(set(self.ledger()), {f'o/app#12@{BIG_HEAD}', f'o/app#12@{NEW_HEAD}'})
 
     def test_small_over_the_size_guide_is_recorded_with_a_note(self):
         code, _out, err = self.decide('--pr', 'o/app#12', '--decision', 'small', '--why', 'looks small to me')
@@ -218,16 +230,15 @@ class CriticDecide(FakeGod):
         self.assertEqual(self.ledger()[f'o/app#12@{BIG_HEAD}']['critic']['dispatch'], 'ctx_0000000000aa')
         code, _out, _ = self.decide(
             '--pr',
-            'o/app#12',
+            'o/app#11',
             '--decision',
             'big',
             '--why',
             'risky',
-            PR_12_HEAD=NEW_HEAD,
             FAKE_QUEUE_OUT='Enqueued enqueue (reviewer) item null job 0123456789ab effort=medium (queue length: 1).\nHOLD item null job 0123456789ab: HOLD target=local mem_used=17.5GB',
         )
         self.assertEqual(code, 0)
-        critic = self.ledger()[f'o/app#12@{NEW_HEAD}']['critic']
+        critic = self.ledger()[f'o/app#11@{SMALL_HEAD}']['critic']
         self.assertEqual((critic['status'], critic['job']), ('queued', '0123456789ab'))
         self.assertIn('HOLD', critic['why'])
 
