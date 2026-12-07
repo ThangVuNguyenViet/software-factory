@@ -16,7 +16,7 @@ from . import metrics
 WEEK = 7 * 24 * 3600
 REFILE_AFTER = 4 * WEEK
 ROOT = Path(__file__).resolve().parent.parent
-FIELDS = 'number,title,labels,comments,createdAt,closedAt'
+FIELDS = 'number,title,body,labels,comments,createdAt,closedAt'
 PART_WORDS = {'agent': 'agent working', 'owner': 'waiting on the owner', 'machine': 'waiting on a machine', 'spend': 'spend'}
 
 
@@ -36,12 +36,39 @@ def _gh():
     return gh
 
 
+def label_events(repo: str, number: int, gh=None) -> list:
+    """The issue's label history from its timeline: [{'at', 'event': 'labeled'|'unlabeled', 'label'}], oldest first (sf#739)."""
+    gh = gh or _gh()
+    got = gh('api', '--paginate', f'repos/{repo}/issues/{number}/timeline?per_page=100', '--jq',
+             '.[] | select(.event == "labeled" or .event == "unlabeled") | {at: .created_at, event: .event, label: .label.name}')
+    return [json.loads(line) for line in (got or '').splitlines() if line.strip()]
+
+
 def issues(repo: str, since: float, gh=None) -> list:
-    """The dispatcher's tasks in `repo` touched since `since`, open or closed, with each comment's time."""
+    """The dispatcher's tasks in `repo` touched since `since`, open or closed, with each comment's time and the issue's label history
+    (`labelEvents`; left out when the timeline cannot be read, and the task is then counted from its opening)."""
     gh = gh or _gh()
     day = time.strftime('%Y-%m-%d', time.gmtime(since))
     got = json.loads(gh('issue', 'list', '-R', repo, '--state', 'all', '--limit', '300', '--search', f'updated:>={day}', '--json', FIELDS) or '[]')
-    return [dict(i, repo=repo) for i in got if any(l['name'].startswith('step:') for l in i.get('labels') or [])]
+    out = []
+    for i in got:
+        if not any(l['name'].startswith('step:') for l in i.get('labels') or []):
+            continue
+        try:
+            i = dict(i, labelEvents=label_events(repo, i['number'], gh))
+        except Exception as err:        # noqa: BLE001 - an unreadable timeline counts the task from its opening, never drops it
+            print(f'dispatch: weekly: {repo}#{i["number"]} timeline: {str(err)[:200]}', flush=True)
+        out.append(dict(i, repo=repo))
+    return out
+
+
+def trackers(found: list) -> set:
+    """Ids of the trackers among the issues read (ledger.trackers: the workers block says so, or its tickets name it as parent)."""
+    from types import SimpleNamespace
+    from .ledger import parse_block, trackers as ledger_trackers
+    tasks = [SimpleNamespace(id=f'{i["repo"]}#{i["number"]}', repo=i['repo'], number=i['number'], title=i.get('title') or '',
+                             body=i.get('body') or '', artifacts=parse_block(i.get('comments') or [])[1]) for i in found]
+    return ledger_trackers(tasks)
 
 
 def wakeups(state) -> list:
@@ -127,8 +154,10 @@ def gather(config, state, now: float, gh=None, small_max: int = 150, window: flo
         except Exception as err:        # noqa: BLE001 - one unreadable repo leaves its row out, never the page
             print(f'dispatch: weekly: {repo}: {str(err)[:200]}', flush=True)
             continue
+        tracking = trackers(found)
         for issue in found:
-            f = metrics.task_facts(issue, gates, [r for r in rows if r.get('task') == f'{repo}#{issue["number"]}'], now=now)
+            f = metrics.task_facts(issue, gates, [r for r in rows if r.get('task') == f'{repo}#{issue["number"]}'], now=now,
+                                   trackers=tracking)
             if f.get('merged') is not None and since <= f['merged'] < now and f.get('pr'):
                 f['size'] = pr_size(repo, f['pr'], small_max, gh)
                 commits = pr_commits(repo, f['pr'], gh)
@@ -160,11 +189,10 @@ def gather(config, state, now: float, gh=None, small_max: int = 150, window: flo
 
 
 def _trim(span: dict, since: float, until: float) -> dict:
-    """The part of a step visit inside the week; the split keeps its proportions."""
-    s, e = max(span['start'], since), min(span['end'], until)
-    whole = span['end'] - span['start']
-    k = (e - s) / whole if whole else 0
-    return {**span, 'start': s, 'end': e, **{p: span[p] * k for p in metrics.PARTS}}
+    """The part of a step visit inside the week: each part's own intervals clipped to the week (sf#739)."""
+    clipped = {p: [(max(a, since), min(b, until)) for a, b in span['parts'][p] if b > since and a < until] for p in metrics.PARTS}
+    return {**span, 'start': max(span['start'], since), 'end': min(span['end'], until), 'parts': clipped,
+            **{p: sum(b - a for a, b in clipped[p]) for p in metrics.PARTS}}
 
 
 def hours(seconds: float) -> str:
@@ -176,7 +204,8 @@ def problem_text(p: dict, week: str) -> str:
     what = (f'${p["value"]:.2f}, {p["share"]:.0%} of the week\'s ${p["total"]:.2f}' if p['part'] == 'spend'
             else f'{hours(p["value"])} {PART_WORDS[p["part"]]}, {p["share"]:.0%} of the week\'s {hours(p["total"])}')
     title = f'Weekly metrics: {p["step"]} in {p["repo"]} took {p["share"]:.0%} of the week\'s {"spend" if p["part"] == "spend" else "time"}'
-    tasks = ''.join(f'\n- {t}' for t in p['tasks'][:10])
+    figure = (lambda v: f'${v:.2f}') if p['part'] == 'spend' else hours
+    tasks = ''.join(f'\n- {t}: {figure(v)}' for t, v in p['tasks'][:10])
     return (f'{title}\n\nThe week to {week}: the {p["step"]} step in {p["repo"]} took {what} ({PART_WORDS[p["part"]]}). '
             f'The tasks behind it:{tasks}\n\nFind the cause from these numbers and the tasks\' sessions, then propose one fix that cuts '
             f'it, with the number it should move. Numbers from dispatcher/metrics.py; the weekly page is in the dispatcher\'s state '
@@ -220,7 +249,7 @@ def render(data: dict, problems: list) -> str:
         what = (f'${p["value"]:.2f} of ${p["total"]:.2f}' if p['part'] == 'spend' else f'{hours(p["value"])} of {hours(p["total"])}')
         link = f'<a href="{e(p["url"])}">{e(p["url"].rsplit("/", 1)[-1] if p.get("url") else "")}</a>' if p.get('url') else ''
         filed = ('Filed earlier, still open for its design session: ' if p.get('filed_before') else 'Filed for a design session: ') + link if link else ''
-        tasks = ', '.join(f'<a href="https://github.com/{e(t.split("#")[0])}/issues/{e(t.split("#")[1])}">{e(t)}</a>' for t in p['tasks'][:6])
+        tasks = ', '.join(f'<a href="https://github.com/{e(t.split("#")[0])}/issues/{e(t.split("#")[1])}">{e(t)}</a>' for t, _v in p['tasks'][:6])
         cards.append(f'<div class="grill-card problem"><div class="rank">{i}</div><div><h3>{e(p["step"])} in {e(p["repo"])}: '
                      f'{e(PART_WORDS[p["part"]])}, {p["share"]:.0%} of the week\'s {"spend" if p["part"] == "spend" else "time"}</h3>'
                      f'<p>{e(what)}. Tasks: {tasks}</p><p class="small">{filed}</p></div></div>')
