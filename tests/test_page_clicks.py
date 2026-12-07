@@ -170,7 +170,8 @@ class DeadServer(Gate):
         self.assertNotEqual(got['server_pid'], first['server_pid'])
         self.assertIn('questions', json.loads(urllib.request.urlopen(got['url'] + 'state', timeout=5).read()))
 
-class Pending(unittest.TestCase):
+
+class PendingSession(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
         page = self.dir / 'page'
@@ -183,6 +184,8 @@ class Pending(unittest.TestCase):
         self.answers.append(choice)
         return {'ok': True, 'message': 'Merging.'}
 
+
+class Pending(PendingSession):
     def test_a_second_click_after_the_answer_changes_nothing(self):
         save_click(self.session, 1, MERGE)
         save_click(self.session, 2, {'q': 'q1', 'type': 'answer', 'kind': 'option', 'option': 'C'})
@@ -195,7 +198,7 @@ class Pending(unittest.TestCase):
         self.assertEqual(st['finished']['note'], 'Merging.')
 
 
-class ReplySyncLock(Pending):
+class ReplySyncLock(PendingSession):
     """Critic of #732: the tick's reply sync wrote state.json outside the session lock, so a hook's answer written in between was lost
     and the click handled again."""
     def test_replies_wait_for_the_session_lock_and_never_overwrite_the_answer(self):
