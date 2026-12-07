@@ -166,11 +166,11 @@ class Scope(Box):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.show(unit + '.scope', 'MemoryMax'), str(4 * 1024 ** 3))
 
-    def test_cap_without_a_workspace_caps_every_worker_and_never_a_main_checkout(self):
+    def test_cap_under_a_repo_caps_every_worker_there_and_never_its_main_checkout(self):
         worker_unit, main_unit = self.scope(), self.scope()
         self.worker(self.worktree('sf-796-build'), scope=worker_unit)
         self.worker(self.worktree('software-factory', linked=False), scope=main_unit)
-        done = self.contain('cap')
+        done = self.contain('cap', '--under', str(self.root))     # housekeeping: the repos the dispatcher tracks on that machine
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.show(worker_unit + '.scope', 'MemoryMax'), str(4 * 1024 ** 3))
         self.assertEqual(self.show(main_unit + '.scope', 'MemoryMax'), 'infinity')
@@ -190,6 +190,76 @@ class Scope(Box):
         self.assertIn(unit + '.scope', [r.get('unit') for r in self.rows(done)])
         self.assertTrue(gone_within(worker) and gone_within(server) and gone_within(hidden.pid))
         self.assertEqual(self.show(unit + '.scope', 'ActiveState'), 'inactive')
+
+
+FAKE_ORCA = """#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+with open(os.environ['FAKE_ORCA_LOG'], 'a') as f:
+    f.write(json.dumps(args) + '\\n')
+if args[:2] == ['orchestration', 'worker-show']:
+    print(json.dumps({'ok': True, 'result': {'dispatchId': 'ctx_0000000000aa', 'liveness': 'live', 'stage': 'input_accepted',
+                                             'terminal': 'term_1', 'workspace': os.environ['FAKE_WORKSPACE']}}))
+elif args[:2] == ['orchestration', 'worker-start']:
+    print(json.dumps({'dispatch': {'id': 'ctx_0000000000bb'}, 'run': {'id': 'run_000000000001'}}))
+"""
+
+# `ssh <options> <host> <command>` run here, so a VM worker's path runs the real script through the remote shell's command line
+FAKE_SSH = """#!/bin/sh
+while [ $# -gt 1 ]; do case "$1" in -o) shift 2 ;; -*) shift ;; *) shift; break ;; esac; done
+exec sh -c "$1"
+"""
+
+
+class Dispatcher(Box):
+    """workers.stop and workers.start, with a fake `orca` (Orca is not under test) and the real libexec/contain."""
+
+    def setUp(self):
+        super().setUp()
+        sys.path.insert(0, str(ROOT))
+        bin_ = self.root / 'bin'
+        bin_.mkdir()
+        for name, text in (('orca', FAKE_ORCA), ('ssh', FAKE_SSH)):
+            (bin_ / name).write_text(text)
+            (bin_ / name).chmod(0o755)
+        env = {'PATH': f'{bin_}:{os.environ["PATH"]}', 'FAKE_ORCA_LOG': str(self.root / 'orca.log'), 'DISPATCH_REMOTE_SF': str(ROOT)}
+        old = {k: os.environ.get(k) for k in [*env, 'FAKE_WORKSPACE']}
+        os.environ.update(env)
+        self.addCleanup(lambda: [os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v) for k, v in old.items()])
+
+    def ref(self, machine: str):
+        from dispatcher.ledger import WorkerRef
+        return WorkerRef(dispatch='ctx_0000000000aa', run='run_000000000001', machine=machine, role='build', step='build')
+
+    def test_ending_a_mac_worker_ends_the_server_it_detached(self):
+        from dispatcher import workers
+        mine = self.worktree('sf-796-build')
+        os.environ['FAKE_WORKSPACE'] = mine
+        worker, server = self.worker(mine)
+        workers.stop(self.ref('local'))
+        self.assertTrue(gone_within(worker), 'the worker still runs')
+        self.assertTrue(gone_within(server), 'the server it detached still runs')
+
+    def test_ending_a_vm_worker_ends_the_server_it_detached_on_the_vm(self):
+        from dispatcher import workers
+        mine = self.worktree('sf-796-build')
+        os.environ['FAKE_WORKSPACE'] = mine
+        worker, server = self.worker(mine)
+        workers.stop(self.ref('brother-vm'))
+        self.assertTrue(gone_within(worker) and gone_within(server))
+
+    @unittest.skipUnless(systemd_user(), 'needs a systemd user manager (Linux)')
+    def test_a_worker_started_on_a_vm_is_capped_at_4_gb(self):
+        from dispatcher import workers
+        from dispatcher.ledger import Task
+        mine, unit = self.worktree('sf-796-build'), f'orca_pty_sftest_{uuid.uuid4().hex[:10]}'
+        os.environ['FAKE_WORKSPACE'] = mine
+        self.worker(mine, scope=unit)        # the terminal Orca opened for it
+        task = Task(id='o/r#1', repo='o/r', number=1, title='t', body='', step='build', ui=False, approvals=frozenset())
+        worker = type('W', (), {'agent': 'pi', 'model': None, 'effort': None})()
+        workers.start(task, 'build', 'build', worker, 'brother-vm', None, self.root / 'state')
+        got = subprocess.run(['systemctl', '--user', 'show', unit + '.scope', '-p', 'MemoryMax', '--value'], capture_output=True, text=True).stdout.strip()
+        self.assertEqual(got, str(4 * 1024 ** 3))
 
 
 if __name__ == '__main__':

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """contain: each worker in its own box, capped, and the whole box ended when the worker ends (ADR 0035 items 1 and 4, sf#796).
 
-  contain cap [--workspace WS ...] [--memory-max 4G] [--swap-max 1G] [--dry-run] [--json]
+  contain cap [--workspace WS ... | --under DIR ...] [--memory-max 4G] [--swap-max 1G] [--dry-run] [--json]
   contain end --workspace WS [--grace 5] [--dry-run] [--json]
 
 A worker's box is what Orca gives each terminal it opens in the worker's workspace: every process there, and every process those start,
@@ -12,7 +12,8 @@ daemons it had detached.
 
 cap (Linux): puts MemoryMax (default 4G, CONTAIN_MEMORY_MAX) and MemorySwapMax (default 1G, CONTAIN_SWAP_MAX: a runaway is killed
 alone instead of filling swap, which is how brother-vm went down) on the scope of every terminal of each WS; with no --workspace, on
-every worker's terminal on this machine: a terminal whose workspace is a linked worktree (its .git is a file). The Mac has no cap: the
+every worker's terminal on this machine: a terminal whose workspace is a linked worktree (its .git is a file), under one of the DIRs
+when --under is given (housekeeping passes the repos the dispatcher tracks there, so nobody else's worktrees are touched). The Mac has no cap: the
 spawn gate guards it (item 4).
 end: SIGTERM to everything in the workspace's boxes at once, SIGKILL after --grace seconds to what is left: on Linux the whole scope of
 each of its terminals (a process that dropped the environment goes too), and the process group of any of its processes outside an
@@ -142,12 +143,13 @@ def say(rows: list, as_json: bool, **row) -> None:
         print(' '.join(f'{k}={v}' for k, v in row.items()), flush=True)
 
 
-def cap(workspaces: list, memory_max: str, swap_max: str, dry_run: bool, as_json: bool) -> int:
+def cap(workspaces: list, under: list, memory_max: str, swap_max: str, dry_run: bool, as_json: bool) -> int:
     rows = []
     if not Path('/proc/self/stat').exists():
         say(rows, as_json, action='skip', why='no cap on this machine: the spawn gate guards the Mac (ADR 0035 item 4)')
         return 0
     wanted = {path_of(w) for w in workspaces}
+    roots = [path_of(u).rstrip('/') + '/' for u in under]
     for w in sorted(wanted):
         if main_checkout(w):
             print(f'contain: {w} is a main checkout, not a worker: no cap', file=sys.stderr)
@@ -155,7 +157,11 @@ def cap(workspaces: list, memory_max: str, swap_max: str, dry_run: bool, as_json
     for p in procs():
         if not p.workspace or not p.unit or not ORCA_SCOPE.match(p.unit) or main_checkout(p.workspace):
             continue
-        if (p.workspace in wanted) if wanted else linked_worktree(p.workspace):
+        if wanted:
+            ours = p.workspace in wanted
+        else:
+            ours = linked_worktree(p.workspace) and (not roots or any(p.workspace.startswith(r) for r in roots))
+        if ours:
             units.setdefault(p.unit, p.workspace)
     for unit, ws in sorted(units.items()):
         if dry_run:
@@ -263,6 +269,7 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest='cmd', required=True)
     c = sub.add_parser('cap')
     c.add_argument('--workspace', action='append', default=[])
+    c.add_argument('--under', action='append', default=[])
     c.add_argument('--memory-max', default=os.environ.get('CONTAIN_MEMORY_MAX', '4G'))
     c.add_argument('--swap-max', default=os.environ.get('CONTAIN_SWAP_MAX', '1G'))
     e = sub.add_parser('end')
@@ -273,7 +280,7 @@ def main(argv=None) -> int:
         p.add_argument('--json', action='store_true')
     a = ap.parse_args(argv)
     if a.cmd == 'cap':
-        return cap(a.workspace, a.memory_max, a.swap_max, a.dry_run, a.json)
+        return cap(a.workspace, a.under, a.memory_max, a.swap_max, a.dry_run, a.json)
     return end(a.workspace, a.grace, a.dry_run, a.json)
 
 
