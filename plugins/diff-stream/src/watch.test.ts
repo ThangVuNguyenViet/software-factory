@@ -1,10 +1,10 @@
 // The watcher on real temporary folders and real git: every kind of change shows, nothing secret does.
 import { assert, test } from 'orca/testing'
-import { execFileSync } from 'node:child_process'
-import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawn } from 'node:child_process'
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { defaultRoots, skipRel, startWatcher, type WatchChange, type WatchRoot } from './watch.ts'
+import { defaultRoots, mainCheckoutRoots, skipRel, startWatcher, type WatchChange, type WatchRoot } from './watch.ts'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 function setup(roots: (base: string) => WatchRoot[]) {
@@ -193,4 +193,117 @@ test('the snapshot store stays bounded: after many edits and a gc only the lates
   const objects = execFileSync('git', [`--git-dir=${gitDir}`, 'count-objects', '-v']).toString()
   const n = (k: string) => Number(new RegExp(`^${k}: (\\d+)`, 'm').exec(objects)?.[1] ?? 0)
   assert.ok(n('count') + n('in-pack') <= 4, objects) // one commit, one tree, one blob (and slack)
+})
+
+/** A fake home with ~/Workspace/app as a repo's main checkout and Orca's worktrees inside it, as on brother-vm. */
+function brotherHome(base: string) {
+  const app = join(base, 'Workspace/app')
+  mkdirSync(app, { recursive: true })
+  const g = (...a: string[]) => execFileSync('git', ['-C', app, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { stdio: 'ignore' })
+  g('init', '-q')
+  writeFileSync(join(app, 'main.ts'), 'm\n')
+  g('add', '.')
+  g('commit', '-qm', 'init')
+  g('worktree', 'add', '-q', join(app, 'worktrees/app/app-1-build'))
+  g('worktree', 'add', '-q', join(app, '.worktrees/side'))
+  g('worktree', 'add', '-q', join(app, 'apps/inner'))
+  for (const d of ['node_modules/x', 'build', '.dart_tool']) mkdirSync(join(app, d), { recursive: true })
+  // a worktree checked out as its own folder in ~/Workspace, and a plain folder: neither is a main checkout
+  g('worktree', 'add', '-q', join(base, 'Workspace/app-wt'))
+  mkdirSync(join(base, 'Workspace/notes'))
+  writeFileSync(join(base, 'Workspace/notes/n.md'), 'n\n')
+  writeFileSync(join(base, 'Workspace/sync.log'), 'l\n')
+  mkdirSync(join(base, 'tmp'))
+  return app
+}
+/** Writes to every place a worker touches on brother-vm; only main.ts is the main checkout's own file. */
+function touchEverywhere(base: string, app: string, n: string) {
+  for (const f of ['worktrees/app/app-1-build/main.ts', '.worktrees/side/main.ts', 'apps/inner/main.ts', 'node_modules/x/i.js', 'build/o.js', '.dart_tool/p.json'])
+    writeFileSync(join(app, f), `${n}\n`)
+  writeFileSync(join(base, 'Workspace/app-wt/main.ts'), `${n}\n`)
+  writeFileSync(join(base, 'Workspace/notes/n.md'), `${n}\n`)
+  writeFileSync(join(base, 'tmp/scratch.txt'), `${n}\n`)
+  writeFileSync(join(app, 'main.ts'), `${n}\n`)
+}
+
+test('brother-vm roots: only the repos\' main checkouts in ~/Workspace, never a worktree or a plain folder', () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'diff-stream-main-')))
+  const app = brotherHome(base)
+  const roots = mainCheckoutRoots(base)
+  assert.deepEqual(roots.map((r) => r.path), [app])
+  assert.equal(roots[0].mainCheckout, true)
+})
+
+test('a main-checkout root shows its own edits, never its worktrees, node_modules, build or .dart_tool', async () => {
+  const s = setup((b) => mainCheckoutRoots(b))
+  const app = brotherHome(s.base)
+  const w = s.make()
+  await w.ready
+  touchEverywhere(s.base, app, 'two')
+  await sleep(400)
+  await w.flush()
+  await w.stop()
+  assert.deepEqual(s.got.map((c) => `${rel(c, s.base)}:${c.op}`), ['Workspace/app/main.ts:edit'])
+  const files = execFileSync('git', [`--git-dir=${join(s.state, readdirOnly(s.state))}`, 'ls-tree', '-r', '--name-only', 'HEAD']).toString()
+  assert.equal(files.trim(), 'main.ts')
+})
+
+test('watch-cli (what runs on brother-vm) streams the main checkout\'s edits only', async () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'diff-stream-cli-')))
+  const app = brotherHome(base)
+  const cli = spawn(process.execPath, [join(import.meta.dirname, 'watch-cli.ts'), '--host', 'vm', '--state', join(base, '.state')], {
+    env: { ...process.env, HOME: base },
+    stdio: ['pipe', 'pipe', 'inherit']
+  })
+  const lines: { type: string; file?: string; root?: string }[] = []
+  let buf = ''
+  const seen = (want: (l: { type: string; file?: string }) => boolean) =>
+    new Promise<void>((done, fail) => {
+      const t = setTimeout(() => fail(new Error(`no such line within 20 s: ${JSON.stringify(lines)}`)), 20_000) // only a hang guard
+      const check = () => {
+        if (lines.some(want)) {
+          clearTimeout(t)
+          cli.stdout.off('data', check)
+          done()
+        }
+      }
+      cli.stdout.on('data', check)
+      check()
+    })
+  cli.stdout.on('data', (d: Buffer) => {
+    buf += d.toString('utf8')
+    const parts = buf.split('\n')
+    buf = parts.pop() ?? ''
+    for (const p of parts) if (p) lines.push(JSON.parse(p))
+  })
+  try {
+    await seen((l) => l.type === 'ready')
+    // the main checkout's edit comes last, so the watcher has had every other event before it reports
+    touchEverywhere(base, app, 'two')
+    await seen((l) => l.type === 'change' && l.file === join(app, 'main.ts'))
+  } finally {
+    cli.stdin.end()
+  }
+  const changes = lines.filter((l) => l.type === 'change').map((l) => l.file)
+  assert.deepEqual(changes, [join(app, 'main.ts')])
+  const roots = new Set(lines.filter((l) => l.type === 'log' && /^snapshot /.test((l as { message?: string }).message ?? '')).map((l) => (l as { message?: string }).message!.split(':')[0]))
+  assert.deepEqual([...roots], [`snapshot ${app}`])
+})
+
+test('snapshots of folders no longer watched are removed when asked; the watched folder keeps its own', async () => {
+  const s = setup((b) => [{ path: join(b, 'w') }])
+  mkdirSync(join(s.base, 'w'))
+  writeFileSync(join(s.base, 'w/a.txt'), 'a\n')
+  const first = s.make()
+  await first.ready
+  await first.stop()
+  const kept = readdirSync(s.state)
+  mkdirSync(join(s.state, 'Workspace-old.git'))
+  writeFileSync(join(s.state, 'Workspace-old.git/HEAD'), 'ref: refs/heads/main\n')
+  writeFileSync(join(s.state, 'notes.txt'), 'not a snapshot\n')
+  const w = startWatcher({ roots: [{ path: join(s.base, 'w') }], stateDir: s.state, emit: () => {}, rescanMs: 0, dropOtherSnapshots: true })
+  await w.ready
+  await w.stop()
+  assert.deepEqual(readdirSync(s.state).sort(), [...kept, 'notes.txt'].sort())
+  assert.ok(!existsSync(join(s.state, 'Workspace-old.git')))
 })
