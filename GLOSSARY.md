@@ -88,6 +88,14 @@ _Avoid_: escalate, give up
 One behaviour change backed by one piece of evidence, built and declared on its own in a PR (a test with its red, a verification run, a formal check or a named exception).
 _Avoid_: ticket (a ticket may hold several slices), task
 
+**Red twin**:
+A copy of a checked state model with the guarded bug put back (a constant such as `FIXED = FALSE`, or the before-model), under which the model checker must report that one named rule broken. It proves the rule can fail (ADR 0034, owner 7 Dec 2026).
+_Avoid_: mutant model, negative test
+
+**Page session**:
+The folder behind one owner page (a review page or a one-question page): its `state.json`, events and thread. The page server's hook and the tick both write it, only through its one locked writer (ADR 0034).
+_Avoid_: grill session (for a review page), page state
+
 **Red evidence**:
 The fact, read from git, that a test the PR adds failed at the commit that added it for the behaviour (not for a missing import or name) and passes at the head; the PR body's Red section names each test and its failing output.
 _Avoid_: test report, coverage
