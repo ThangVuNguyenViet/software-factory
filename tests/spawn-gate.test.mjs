@@ -98,13 +98,13 @@ function remoteGate(reading, env = {}) {
 test('linux: holds the reading brother-vm dropped at (12% free, swap 8186 of 8191 MB)', { skip }, () => {
   const r = remoteGate(linuxReading({ availPct: 12, swapUsedMb: 8186, idle: 13 }));
   assert.equal(r.status, 1, r.stdout + r.stderr);
-  assert.match(r.stdout, /^HOLD target=brother-vm mem_free=12% \(min 20%\) swap_used=99% \(max 90%\)/);
+  assert.match(r.stdout, /^HOLD target=brother-vm mem_free=12% \(min 20%\) swap_used=99% \(max 50%\)/);
 });
 
 test('linux: allows with 30% free, swap a quarter used and no paging', { skip }, () => {
   const r = remoteGate(linuxReading({ availPct: 30, swapUsedMb: 2048 }));
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.match(r.stdout, /^ALLOW target=brother-vm mem_free=30% \(min 20%\) swap_used=25% \(max 90%\) swap_io=0KB\/s \(max 1024KB\/s\) cpu_idle=90%/);
+  assert.match(r.stdout, /^ALLOW target=brother-vm mem_free=30% \(min 20%\) swap_used=25% \(max 50%\) swap_io=0KB\/s \(max 1024KB\/s\) cpu_idle=90%/);
 });
 
 test('linux: the free-memory floor is 20%: 19% holds, 20% allows', { skip }, () => {
@@ -112,11 +112,11 @@ test('linux: the free-memory floor is 20%: 19% holds, 20% allows', { skip }, () 
   assert.equal(remoteGate(linuxReading({ availPct: 20, swapUsedMb: 0 })).status, 0);
 });
 
-test('linux: swap 90% full holds even with free memory', { skip }, () => {
-  const r = remoteGate(linuxReading({ availPct: 33, swapUsedMb: Math.ceil(SWAP_TOTAL_KB * 0.9 / 1024) }));
+test('linux: swap above 50% holds even with free memory (ADR 0035 item 5): 51% holds, 50% allows', { skip }, () => {
+  const r = remoteGate(linuxReading({ availPct: 33, swapUsedMb: Math.ceil(SWAP_TOTAL_KB * 0.51 / 1024) }));
   assert.equal(r.status, 1, r.stdout);
-  assert.match(r.stdout, /swap_used=90% \(max 90%\)/);
-  assert.equal(remoteGate(linuxReading({ availPct: 33, swapUsedMb: Math.floor(SWAP_TOTAL_KB * 0.89 / 1024) })).status, 0);
+  assert.match(r.stdout, /swap_used=51% \(max 50%\)/);
+  assert.equal(remoteGate(linuxReading({ availPct: 33, swapUsedMb: Math.ceil(SWAP_TOTAL_KB * 0.5 / 1024) })).status, 0);
 });
 
 test('linux: paging in and out at 1 MB/s or more holds', { skip }, () => {
