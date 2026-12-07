@@ -108,6 +108,7 @@ def main() -> int:
     ap.add_argument('--dest', default=str(Path.home() / '.orca/bots/god'))
     ap.add_argument('--restore', action='store_true')
     ap.add_argument('--dry-run', action='store_true')
+    ap.add_argument('--checkout', help='STUB(sf#802)')
     args = ap.parse_args()
     dest = Path(args.dest).expanduser()
     return restore(dest, args.dry_run) if args.restore else install(dest, args.dry_run)

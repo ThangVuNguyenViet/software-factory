@@ -94,6 +94,60 @@ class GodInstall(unittest.TestCase):
             subprocess.run([sys.executable, str(CLI), '--dest', tmp, '--restore'], capture_output=True, check=True)
             self.assertFalse((Path(tmp) / 'SOUL.md').exists())
 
+# brother-vm's reading on 7 Dec 2026 (sf#790), as the gate reads it over ssh: /proc/meminfo, '---', then the one-second vmstat sample.
+# 12% of memory available, swap 8186 of 8191 MB full. GOD's home copy of the gate, which ignored swap, said ALLOW to it.
+DROP_READING = '\n'.join([
+    'MemTotal:       15559492 kB', 'MemAvailable:    1867139 kB', 'SwapTotal:        8388604 kB', 'SwapFree:           5120 kB', '---',
+    ' 1  0 8381248 1445232 1080464 3035156    0    0  2567   380 2087    1  1  1 13  0  0  0'])
+HOME_GATE = '#!/bin/sh\necho "ALLOW target=$1 mem_free=12% (min 10%) cpu_idle=13%"\n'   # the old home copy: no swap check
+
+
+class SpawnGate(unittest.TestCase):
+    """sf#802: GOD's queue runs <home>/bin/spawn-gate.sh. After the install that is the software-factory checkout's libexec/spawn-gate.sh
+    (ADR 0035 item 5: HOLD on swap above 50%), never a copy outside git."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.home = self.tmp / 'god'
+        (self.home / 'bin').mkdir(parents=True)
+        self.gate = self.home / 'bin' / 'spawn-gate.sh'
+        self.gate.write_text(HOME_GATE)
+        self.gate.chmod(0o755)
+
+    def cli(self, *args):
+        return subprocess.run([sys.executable, str(CLI), '--dest', str(self.home), *args], capture_output=True, text=True, check=False)
+
+    def ask_gate(self, reading):
+        fake = self.tmp / 'fake-bin'
+        fake.mkdir(exist_ok=True)
+        (fake / 'reading').write_text(reading + '\n')
+        (fake / 'ssh').write_text(f'#!/bin/sh\nexec /bin/cat {fake / "reading"}\n')
+        (fake / 'ssh').chmod(0o755)
+        env = {'PATH': f'{fake}:/usr/bin:/bin'}
+        return subprocess.run([str(self.gate), 'brother-vm'], capture_output=True, text=True, check=False, env=env)
+
+    def test_the_queue_gate_holds_the_reading_brother_vm_dropped_at(self):
+        self.assertEqual(self.ask_gate(DROP_READING).returncode, 0, 'the old home copy allows it: the bug')
+        out = self.cli('--checkout', str(ROOT))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        r = self.ask_gate(DROP_READING)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r'^HOLD target=brother-vm mem_free=12% \(min 20%\) swap_used=99% \(max 50%\)')
+
+    def test_restore_puts_the_home_copy_back(self):
+        self.cli('--checkout', str(ROOT))
+        self.assertEqual(self.cli('--restore').returncode, 0)
+        self.assertEqual(self.gate.read_text(), HOME_GATE)
+
+    def test_by_default_the_gate_is_the_main_checkouts_not_a_worktrees(self):
+        main = subprocess.run(['git', 'worktree', 'list', '--porcelain'], cwd=ROOT, capture_output=True, text=True, check=True)
+        main_tree = main.stdout.splitlines()[0].split(' ', 1)[1]
+        out = self.cli('--dry-run')
+        self.assertIn(f'{main_tree}/libexec/spawn-gate.sh', out.stdout)
+
+
 class FrontDeskAsPiLoadsIt(unittest.TestCase):
     def test_node_suites(self):
         out = subprocess.run(['node', '--test', 'tests/test_god_frontdesk.mjs', 'tests/test_god_router.mjs', 'tests/test_god_tools.mjs', 'tests/test_god_watch.mjs'],
