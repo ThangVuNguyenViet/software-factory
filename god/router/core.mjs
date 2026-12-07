@@ -25,7 +25,8 @@ function jsonLines(stdout) {
   return stdout.split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l) } catch { return {} } })
 }
 
-// Returns { handled, log } . handled true => the model is skipped for this input.
+// Returns { handled, log, text? }. handled true => the model is skipped for this input. handled false with text => the model gets only
+// `text`: the mails of a delivery the dispatcher did not handle, with Orca's note (sf#655). handled false, no text => the input unchanged.
 export function route(text, run) {
   if (text.length < 600 && text.includes(NEEDS_YOU_NUDGE)) {     // the retired automation's prompt (owner, 6 Dec 2026): a leftover is dropped
     return { handled: true, log: JSON.stringify({ action: 'needs-you-nudge-dropped', why: 'the sync runs on a file watch now' }) + '\n' }
@@ -34,8 +35,16 @@ export function route(text, run) {
   if (!isMail(text)) return { handled: false, log: '' }
   const done = run(['event'], text)
   const lines = jsonLines(done.stdout)
-  // one line per mail in the delivery (sf#656): any mail the dispatcher could not handle sends the whole delivery to GOD's chat
-  const handled = done.code === 0 && lines.length > 0 && lines.every((l) => l.handled !== false)
+  // sf#655: event's summary line, found by its action (the tick after it prints lines of its own). A delivery of several mails hands
+  // the model only the ones left; a single mail goes on whole, as before.
+  const block = lines.find((l) => l.action === 'event-block')
+  if (done.code === 0 && block) {
+    if (!block.rest) return { handled: true, log: done.stdout }
+    return block.mails > 1 ? { handled: false, log: done.stdout, text: block.rest } : { handled: false, log: done.stdout }
+  }
+  // no summary (an older dispatcher, a crash): one line per mail (sf#656), any mail not handled sends the whole delivery to GOD's chat
+  const mails = lines.filter((l) => l.action !== 'event-block')
+  const handled = done.code === 0 && mails.length > 0 && mails.every((l) => l.handled !== false)
   return { handled, log: done.stdout }
 }
 

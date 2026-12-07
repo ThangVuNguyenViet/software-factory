@@ -376,7 +376,8 @@ class Dispatch(unittest.TestCase):
         self.state_file.write_text(json.dumps(db))
 
     def actions(self, done):
-        return [json.loads(l) for l in done.stdout.splitlines()]
+        # the per-mail and tick lines; `dispatch event`'s one event-block summary for the router (sf#655) is read on its own
+        return [a for a in (json.loads(l) for l in done.stdout.splitlines()) if a.get('action') != 'event-block']
 
 
 class GateRefusal(Dispatch):
