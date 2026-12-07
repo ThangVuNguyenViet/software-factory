@@ -382,6 +382,7 @@ def main():
                     help='the dispatcher state whose waiting pages and questions hold their workspaces')
     ap.add_argument('--hold', action='append', default=[], metavar='TASK_OR_PATH', help='a waiting page\'s task (owner/repo#n) or folder')
     ap.add_argument('--open-task', metavar='SELECTOR', help='exit 0 and print the task when SELECTOR is an open task\'s workspace')
+    ap.add_argument('--disk-hold', action='store_true', help='STUB(sf#827)')
     ap.add_argument('--environment', help='with --open-task: the machine the folder is on')
     args = ap.parse_args()
     if args.open_task:

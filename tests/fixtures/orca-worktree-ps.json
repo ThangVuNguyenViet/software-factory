@@ -1,0 +1,186 @@
+{
+ "id": "f7d40c9d-c2ec-4ac4-bfe9-255ea872ce3c",
+ "ok": true,
+ "result": {
+  "worktrees": [
+   {
+    "workspaceKind": "git",
+    "worktreeId": "857b3989-3a8e-4993-b15d-de1060b674d3::/home/azuraith/Workspace/software-factory/worktrees/software-factory/software-factory-774-build",
+    "repoId": "857b3989-3a8e-4993-b15d-de1060b674d3",
+    "hostId": "local",
+    "identity": {
+     "key": "wt2:local:becbdcd5-224c-4bf9-bbce-e73d4f42d66b",
+     "executionHostId": "local",
+     "instanceId": "becbdcd5-224c-4bf9-bbce-e73d4f42d66b"
+    },
+    "terminalPlatform": "linux",
+    "repo": "software-factory",
+    "path": "/home/azuraith/Workspace/software-factory/worktrees/software-factory/software-factory-774-build",
+    "branch": "refs/heads/ThangVuNguyenViet/software-factory-774-build",
+    "isArchived": false,
+    "isMainWorktree": false,
+    "hasHostSidebarActivity": true,
+    "defaultBranch": false,
+    "worktreeInstanceId": "becbdcd5-224c-4bf9-bbce-e73d4f42d66b",
+    "parentWorktreeId": null,
+    "childWorktreeIds": [
+     "857b3989-3a8e-4993-b15d-de1060b674d3::/home/azuraith/Workspace/software-factory/worktrees/software-factory/critic-858-f804d1b"
+    ],
+    "workspaceLineage": null,
+    "displayName": "software-factory-774-build",
+    "workspaceStatus": "in-progress",
+    "sortOrder": 1796636901248,
+    "lastActivityAt": 1796636701984,
+    "createdAt": 1796628701139,
+    "creatorProvenance": {
+     "kind": "host"
+    },
+    "linkedIssue": null,
+    "linkedPR": null,
+    "linkedLinearIssue": null,
+    "linkedGitLabMR": null,
+    "linkedGitLabIssue": null,
+    "linkedItems": [],
+    "comment": "",
+    "isPinned": false,
+    "isActive": false,
+    "unread": true,
+    "liveTerminalCount": 2,
+    "hasAttachedPty": true,
+    "unverifiableTerminalCount": 0,
+    "lastOutputAt": 1796638543589,
+    "preview": "...",
+    "status": "working",
+    "agents": [
+     {
+      "paneKey": "f13f0a46-1de4-4120-ac54-9cfdc541b651:0d20ea81-b6f0-4d51-9e3a-295c7e64cf4f",
+      "address": "term_e30636db-50ee-469d-9b0c-83ceb21a6527",
+      "orcaSessionId": "342da09c-63a2-4c06-8173-c81ef0443885",
+      "parentPaneKey": "peer:peerconv_babac750d087",
+      "state": "working",
+      "agentType": "pi",
+      "prompt": "...",
+      "taskTitle": "ThangVuNguyenViet/software-factory#774: step verify:bc3256329a69",
+      "displayName": "ThangVuNguyenViet/software-factory#774: step verify:bc3256329a69",
+      "conversationName": "\u03c0 - software-factory-774-build",
+      "lastAssistantMessage": "...",
+      "toolName": "bash",
+      "toolInput": "...",
+      "interrupted": false,
+      "stateStartedAt": 1796638508257,
+      "updatedAt": 1796638525692,
+      "hasLivePty": true,
+      "programStatus": {
+       "state": "working",
+       "observedAt": 1796638508256
+      }
+     }
+    ],
+    "sidebarStatus": "working",
+    "terminalVerdict": "live",
+    "environment": {
+     "id": "local",
+     "name": "local"
+    },
+    "parent": null,
+    "address": {
+     "environment": "local",
+     "worktree": "identity:wt2:local:becbdcd5-224c-4bf9-bbce-e73d4f42d66b",
+     "line": "--environment local --worktree identity:wt2:local:becbdcd5-224c-4bf9-bbce-e73d4f42d66b"
+    }
+   },
+   {
+    "workspaceKind": "git",
+    "worktreeId": "e753c7ac-156c-4a07-931f-0e19b8d7bf15::/home/azuraith/Workspace/carehub/worktrees/carehub/carehub-1231-grill",
+    "repoId": "e753c7ac-156c-4a07-931f-0e19b8d7bf15",
+    "hostId": "local",
+    "identity": {
+     "key": "wt2:local:5d30b715-a57a-46f1-82ea-e4c1e1ddbfa9",
+     "executionHostId": "local",
+     "instanceId": "5d30b715-a57a-46f1-82ea-e4c1e1ddbfa9"
+    },
+    "terminalPlatform": "linux",
+    "repo": "carehub",
+    "path": "/home/azuraith/Workspace/carehub/worktrees/carehub/carehub-1231-grill",
+    "branch": "refs/heads/ThangVuNguyenViet/carehub-1231-grill",
+    "isArchived": false,
+    "isMainWorktree": false,
+    "hasHostSidebarActivity": true,
+    "defaultBranch": false,
+    "worktreeInstanceId": "5d30b715-a57a-46f1-82ea-e4c1e1ddbfa9",
+    "parentWorktreeId": null,
+    "childWorktreeIds": [],
+    "workspaceLineage": null,
+    "displayName": "carehub-1231-grill",
+    "workspaceStatus": "in-progress",
+    "sortOrder": 1796628251632,
+    "lastActivityAt": 1796628040008,
+    "createdAt": 1796585328681,
+    "creatorProvenance": {
+     "kind": "host"
+    },
+    "linkedIssue": null,
+    "linkedPR": null,
+    "linkedLinearIssue": null,
+    "linkedGitLabMR": null,
+    "linkedGitLabIssue": null,
+    "linkedItems": [],
+    "comment": "",
+    "isPinned": false,
+    "isActive": false,
+    "unread": true,
+    "liveTerminalCount": 2,
+    "hasAttachedPty": true,
+    "unverifiableTerminalCount": 0,
+    "lastOutputAt": 1796638542959,
+    "preview": "...",
+    "status": "active",
+    "agents": [
+     {
+      "paneKey": "ba43495e-4a6c-4cec-a5fa-fdcd146cd036:8b2e9fb7-3dc6-4fc6-af3f-15497b1cd5ca",
+      "address": "term_8f96a383-9020-4af1-9f9c-85245b42489b",
+      "orcaSessionId": "f28178a5-7442-4819-b6bb-54119a3b5e27",
+      "parentPaneKey": "peer:peerconv_babac750d087",
+      "state": "done",
+      "agentType": "pi",
+      "prompt": "...",
+      "taskTitle": "CareHub assistant bot as its own design: scope, UI approach, token cost and pric",
+      "displayName": "CareHub assistant bot as its own design: scope, UI approach, token cost and pric",
+      "conversationName": "\u03c0 - carehub-1231-grill",
+      "lastAssistantMessage": "...",
+      "toolName": "bash",
+      "toolInput": "...",
+      "interrupted": false,
+      "stateStartedAt": 1796628038536,
+      "updatedAt": 1796628038536,
+      "hasLivePty": true
+     }
+    ],
+    "sidebarStatus": "active",
+    "terminalVerdict": "live",
+    "environment": {
+     "id": "local",
+     "name": "local"
+    },
+    "parent": null,
+    "address": {
+     "environment": "local",
+     "worktree": "identity:wt2:local:5d30b715-a57a-46f1-82ea-e4c1e1ddbfa9",
+     "line": "--environment local --worktree identity:wt2:local:5d30b715-a57a-46f1-82ea-e4c1e1ddbfa9"
+    }
+   }
+  ],
+  "hostScope": {
+   "hostIds": [
+    "local"
+   ],
+   "omittedHostIds": []
+  },
+  "totalCount": 2,
+  "truncated": false,
+  "installationId": "98147cd0-043e-4709-8703-670c821f1835"
+ },
+ "_meta": {
+  "runtimeId": "baf7e978-1d07-4578-b934-8b892c933d0e"
+ }
+}

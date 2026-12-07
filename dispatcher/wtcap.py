@@ -57,3 +57,12 @@ def run(config, state: Path, dry_run: bool = False, skip=()) -> None:
                 log.write(f'{time.strftime("%Y-%m-%dT%H:%M:%S")} {name} {repo} exit={code}\n' + ''.join(f'  {l}\n' for l in text.splitlines()))
                 if code:
                     print(f'dispatch: wt-cap {name} {repo}: {text[:200] or "exit " + str(code)}', file=sys.stderr, flush=True)
+
+
+def forget() -> None:
+    """A new tick: no machine has been cleaned for a disk hold yet."""
+
+
+def clean_on_disk_hold(config, state, machine: str, ask) -> tuple:
+    """STUB(sf#827): run wt-cap for every repo of `machine`, then ask its capacity check again."""
+    return ask()

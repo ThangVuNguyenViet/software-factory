@@ -500,6 +500,114 @@ class Orphans(Fixture):
         self.assertFalse(keep.exists())
 
 
+class DiskHold(Fixture):
+    """ADR 0038, sf#827 (owner, grill #665 Q3 A): with --disk-hold, after its normal pass wt-cap prunes the pnpm store and deletes the
+    untracked build output (Flutter build/, .dart_tool/, test-results/, playwright-report/) of every worktree whose Orca agent is idle.
+    Orca is a fake that answers `worktree ps --json` from the sample captured on brother-vm (7 Dec 2026), rows swapped per test."""
+
+    CAPTURED = json.loads((Path(__file__).parent / 'fixtures' / 'orca-worktree-ps.json').read_text())
+    BUILD = ('build', '.dart_tool', 'test-results', 'playwright-report', 'app/build')
+
+    def setUp(self):
+        super().setUp()
+        t = Path(self.tmp.name)
+        self.pnpm_log = t / 'pnpm.log'
+        self.pnpm = t / 'pnpm'
+        self.pnpm.write_text(f'#!/bin/sh\necho "$@" >> "{self.pnpm_log}"\n')
+        self.pnpm.chmod(0o755)
+
+    def orca_ps(self, rows, fail=False):
+        """rows: [(path, agent state, minutes since its last update)]; the captured working row is the template for each."""
+        import time
+        answer = json.loads(json.dumps(self.CAPTURED))
+        template = answer['result']['worktrees'][0]
+        listed = []
+        for path, state, minutes in rows:
+            at = int((time.time() - minutes * 60) * 1000)
+            agents = [dict(a, state=state, stateStartedAt=at, updatedAt=at) for a in template['agents']] if state else []
+            listed.append(dict(template, path=str(path), agents=agents))
+        answer['result']['worktrees'] = listed
+        answer['result']['totalCount'] = len(listed)
+        out = Path(self.tmp.name) / 'orca-ps.json'
+        out.write_text(json.dumps(answer))
+        fake = Path(self.tmp.name) / 'orca-ps'
+        fake.write_text('#!/bin/sh\nexit 1\n' if fail else f'#!/bin/sh\n[ "$2" = ps ] && cat "{out}" && exit 0\nexit 1\n')
+        fake.chmod(0o755)
+        return fake
+
+    def with_build_output(self, path):
+        for d in self.BUILD:
+            (path / d).mkdir(parents=True, exist_ok=True)
+            (path / d / 'out.bin').write_text('x' * 100)
+        (path / 'node_modules').mkdir()
+        (path / 'node_modules' / 'dep.js').write_text('dep')
+        return path
+
+    def run_hold(self, orca, *args):
+        return subprocess.run([sys.executable, str(WT_CAP), '--repo', str(self.repo), '--disk-hold', *args], capture_output=True, text=True,
+                              env=self.env(WT_CAP_ORCA=str(orca), WT_CAP_PNPM=str(self.pnpm))).stdout
+
+    def test_an_idle_worktree_loses_its_build_output_and_the_store_is_pruned(self):
+        p = self.with_build_output(self.worktree('idle'))
+        out = self.run_hold(self.orca_ps([(self.repo, 'done', 0), (p, 'done', 120)]))
+        for d in self.BUILD:
+            self.assertFalse((p / d).exists(), d)
+        self.assertTrue((p / 'node_modules' / 'dep.js').exists())
+        self.assertTrue((p / 'idle').exists())
+        self.assertIn(f'deleted build output in {p}', out)
+        self.assertEqual(self.pnpm_log.read_text().split(), ['store', 'prune'])
+
+    def test_a_worktree_whose_agent_works_or_worked_within_the_hour_keeps_its_build_output(self):
+        busy = self.with_build_output(self.worktree('busy'))
+        recent = self.with_build_output(self.worktree('recent'))
+        out = self.run_hold(self.orca_ps([(self.repo, 'done', 0), (busy, 'working', 120), (recent, 'done', 20)]))
+        for p in (busy, recent):
+            self.assertTrue((p / 'build' / 'out.bin').exists(), p)
+            self.assertIn(f'keep build output in {p}: agent active', out)
+
+    def test_an_orphan_has_no_agent_and_loses_its_build_output(self):
+        p = self.with_build_output(self.worktree('orphan'))
+        self.run_hold(self.orca_ps([(self.repo, 'done', 0)]))
+        self.assertFalse((p / 'build').exists())
+
+    def test_a_build_folder_with_tracked_files_is_kept(self):
+        p = self.worktree('tracked')
+        (p / 'build').mkdir()
+        (p / 'build' / 'config.yaml').write_text('kept')
+        git(p, 'add', '.')
+        git(p, 'commit', '-m', 'tracked build folder')
+        git(p, 'push')
+        self.run_hold(self.orca_ps([(self.repo, 'done', 0), (p, 'done', 120)]))
+        self.assertEqual((p / 'build' / 'config.yaml').read_text(), 'kept')
+
+    def test_the_main_checkout_keeps_its_build_output(self):
+        self.with_build_output(self.repo)
+        self.run_hold(self.orca_ps([(self.repo, 'done', 120)]))
+        self.assertTrue((self.repo / 'build' / 'out.bin').exists())
+
+    def test_no_build_output_is_deleted_when_orca_does_not_answer(self):
+        p = self.with_build_output(self.worktree('idle'))
+        out = self.run_hold(self.orca_ps([], fail=True))
+        self.assertTrue((p / 'build' / 'out.bin').exists())
+        self.assertIn('build output kept: orca worktree ps gave no answer', out)
+        self.assertEqual(self.pnpm_log.read_text().split(), ['store', 'prune'])
+
+    def test_dry_run_names_what_it_would_delete_and_changes_nothing(self):
+        p = self.with_build_output(self.worktree('idle'))
+        out = self.run_hold(self.orca_ps([(self.repo, 'done', 0), (p, 'done', 120)]), '--dry-run')
+        self.assertTrue((p / 'build' / 'out.bin').exists())
+        self.assertIn(f'would delete build output in {p}', out)
+        self.assertIn('would run pnpm store prune', out)
+        self.assertFalse(self.pnpm_log.exists())
+
+    def test_without_disk_hold_build_output_and_the_store_are_left_alone(self):
+        p = self.with_build_output(self.worktree('idle'))
+        subprocess.run([sys.executable, str(WT_CAP), '--repo', str(self.repo)], capture_output=True, text=True,
+                       env=self.env(WT_CAP_ORCA=str(self.orca_ps([(self.repo, 'done', 0), (p, 'done', 120)])), WT_CAP_PNPM=str(self.pnpm)))
+        self.assertTrue((p / 'build' / 'out.bin').exists())
+        self.assertFalse(self.pnpm_log.exists())
+
+
 class DispatcherHolds(unittest.TestCase):
     """dispatcher/wtcap.py: the tick hands wt-cap what waits on the owner, on the Mac as its state folder, elsewhere as task ids."""
 
