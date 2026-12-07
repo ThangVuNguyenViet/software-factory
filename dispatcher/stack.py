@@ -4,7 +4,7 @@ its implementor starts from the blocker's branch and opens its PR on that branch
 merges the PR is retargeted to main and its implementor merges main; when the base's head moves its implementor merges the new base.
 Conflicts on the way are the implementor's (AGENTS.md). The owner merges bottom-up: a Merge on a PR whose base is still open waits for it.
 
-Facts only, from the issue and GitHub: the edges are GitHub's native blocked-by links, else the "Blocked by" section /to-tickets writes."""
+Facts only, from the issue and GitHub: the edges are GitHub's native blocked-by links and the "Blocked by" section /to-tickets writes."""
 from __future__ import annotations
 
 import json
@@ -139,7 +139,7 @@ def link_native(task, ref: str, gh) -> bool:
 
 def link(task, ref: str, gh) -> str:
     """Write the blocked-by edge for `ref`: GitHub's own link, else a "Blocked by" section in the body. 'native' | 'section'."""
-    # blockers() reads GitHub's links when there are any, else the section: a new edge goes where the others are, so none hides another
+    # a new edge goes where the others are (blockers() reads both since sf#778, so this only keeps one place to look)
     if (native(task, gh) or not from_body(task)) and link_native(task, ref, gh):
         return 'native'
     gh('issue', 'edit', str(task.number), '-R', task.repo, '--body', section_body(task.body, ref, task.repo))
@@ -147,8 +147,10 @@ def link(task, ref: str, gh) -> str:
 
 
 def blockers(task, gh=None) -> list:
+    """Every blocker the ticket names: GitHub's own links and its Blocked by section together (sf#778: a link added to a ticket whose
+    section named another hid the section's blocker, and the build started before it)."""
     got = native(task, gh) if gh else []
-    return got or from_body(task)
+    return got + [r for r in from_body(task) if r not in got]
 
 
 def pr_of(task) -> str:

@@ -45,7 +45,7 @@
   dispatch session "<owner request>" [--repo R] [--machine M]   GOD's walkthroughs, deep dives and research: one worker in the caller's (GOD's chat) Run,
                                                                briefed in his words, opened for him in Orca; no issue, steps or gates (sessions.jsonl)
   dispatch session-open <id> --url URL                         the session's page opens in the owner's Chrome
-  dispatch file-change "<what>" --repo R --from <session|ctx> [--file F] [--blocked-by #N]   a change out of a session becomes a step:grill issue (prints its url);
+  dispatch file-change "<what>" --repo R --from <session|ctx> [--file F] [--parent N --blocked-by #N|none]   a change out of a session becomes a step:grill issue (prints its url);
                                                                the product repos' pre-push hook (libexec/push-guard) refuses any other push
   dispatch dream [--pending|--brief|--done]                    the nightly "GOD dream" automation: --pending is its precheck (exit 0 only on new owner
                                                                feedback), --brief its prompt, --done stamps the run (dispatcher/feedback.py)
@@ -1952,7 +1952,7 @@ def main(argv=None) -> int:
     ap_fc.add_argument('--from', dest='origin', required=True, help='the session or worker it came from (session id, ctx_..., or a note)')
     ap_fc.add_argument('--file', action='append', default=[], help='notes or a screenshot to attach (a path; repeat for more)')
     ap_fc.add_argument('--parent', type=int, default=None, help='a design session files an approved addition as a child of this tracker (ADR 0026)')
-    ap_fc.add_argument('--blocked-by', action='append', default=[], help='a ticket this one waits for (#N or owner/repo#N; repeat for more): GitHub\'s blocked-by link and a Blocked by section (ADR 0030)')
+    ap_fc.add_argument('--blocked-by', action='append', default=[], help='a ticket this one waits for (#N or owner/repo#N; repeat for more): GitHub\'s blocked-by link and a Blocked by section (ADR 0030); none when it waits for nothing. Required with --parent (sf#778)')
     ap_fc.add_argument('--route', help="GOD: the route id of its decision to start a new session (dispatch route --to new); intake then skips it")
     ap_fc.add_argument('--settled', action='store_true', help='the filing session already grilled it with the owner: it arrives approved (ADR 0026)')
     ap_fc.add_argument('--decided', default='', help="--settled: the owner's decisions, in his words, for the state comment")

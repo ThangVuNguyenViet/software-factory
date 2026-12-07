@@ -15,7 +15,7 @@ The implementor decides, by its own judgement of size and risk, once its PR is p
 ```
 
 - For big it fills GOD's reviewer spec (`review-gate.mjs spec`), puts `Role: S3 review` first (so `bin/cost-ledger` files the spend under S3) and this role text after it, and queues it through GOD's queue (`queue.mjs enqueue --role reviewer`, spawn gate included): Pi, `anthropic/claude-opus-5-5` at medium effort, `--worktree new-child --base-branch origin/<PR branch> --name critic-<n>-<sha7>`, `--from` the implementor's own session so the critic's `worker_done` comes back to it. Never Sonnet, never the author's session, never the implementor's worktree.
-- One per PR head: the decision is kept in GOD's `state/critic-decisions.json` under `<pr>@<head>`, and the queue keys a reviewer by PR and head, so a repeat (the script again, or GOD's router with `spawn_worker` role critic, `pr` and `head`) prints EXISTS and starts nothing. A new head after a push is a new decision.
+- One per PR (owner, 2026-12-07): the decision is kept in GOD's `state/critic-decisions.json` under `<pr>@<head>`, and the queue keys a reviewer by PR and head, so a repeat (the script again, or GOD's router with `spawn_worker` role critic, `pr` and `head`) prints EXISTS and starts nothing. A new head of the same PR keeps the PR's first decision and starts nothing; only `--fix-of` after a Must-Fix push can start the second and last critic.
 - The task spec must say: this worker may start helper workers only when it is the main session spawning these roles. The `code-reviewer` starts none.
 
 ## Skills
