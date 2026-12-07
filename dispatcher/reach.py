@@ -28,6 +28,11 @@ def probe(machine: str) -> Tuple[bool, str]:
     return got
 
 
+def seen() -> dict:
+    """What this round's probes saw, {machine: (reachable, why not)}; local is never probed."""
+    return dict(_cache)
+
+
 def forget() -> None:
     _cache.clear()
 
