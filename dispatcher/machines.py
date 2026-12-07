@@ -32,7 +32,7 @@ def check(name: str, machine) -> Tuple[bool, List[str]]:
     return True, [f'machine {name}: reachable, tools, auth and repos present']
 
 
-def report(config) -> Tuple[bool, List[str]]:
+def report(config, state=None) -> Tuple[bool, List[str]]:
     """Every machine in dispatcher.yaml; local is the one running doctor, so it is listed and not probed."""
     ok, lines = True, []
     for name, machine in config.machines.items():
