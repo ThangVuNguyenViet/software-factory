@@ -78,12 +78,12 @@ def update_branch(repo: str, number, head: str) -> str:
 TURN_WAIT = 'merges after'      # a wait for the merge turn is never quiet: the change gate ticks it again (bin/dispatch)
 
 
-def turn(task, tasks, merged=frozenset(), waits=None) -> Optional[str]:
+def turn(task, tasks, merged=frozenset(), waits=None, head_of=None) -> Optional[str]:
     """One approved merge at a time per repo, oldest first (ADR 0035; owner, 7 Dec 2026). None when this PR may merge now; else one
     line saying what it merges after: a PR of the same repo merged this tick (`merged`: the repos), or an older approved PR (a lower PR
     number) waits at the merge gate. An older PR that cannot merge first never holds it up: one stopped or held, whose merge failed three
     times and waits on the owner, or that waits on another ticket (stacked on it or blocked by it: an open task here, or what `waits`,
-    stack.merge_waits with GitHub, says). A docs-only PR needs no approval and keeps only the one-per-tick limit (critic, PR #785)."""
+    stack.merge_waits with GitHub, says; `head_of` reads an older PR's head, which the tick's task list lacks). A docs-only PR needs no approval and keeps only the one-per-tick limit (critic, PR #785)."""
     pr = _number(task.artifacts.get('pr'))
     if task.repo in merged:
         return f'{TURN_WAIT} the PR of {task.repo} that merged this tick: PR #{pr} merges on the next tick, once GitHub has seen main move.'
@@ -94,7 +94,8 @@ def turn(task, tasks, merged=frozenset(), waits=None) -> Optional[str]:
         if (other.id == task.id or other.repo != task.repo or not n or n >= pr or other.step != 'merge-gate'
                 or 'merge' not in other.approvals or other.stopped or other.held or _waits_on(other, task)):
             continue
-        if other.head and int(other.artifacts.get(f'merge-fails-{other.head[:12]}') or 0) >= FAILS_BEFORE_OWNER:
+        head = other.head or (head_of(other) if head_of else None)     # the tick's task list has no head: `head_of` reads it
+        if head and int(other.artifacts.get(f'merge-fails-{head[:12]}') or 0) >= FAILS_BEFORE_OWNER:
             continue
         if _blocked(other, tasks) or (waits is not None and waits(other)):
             continue

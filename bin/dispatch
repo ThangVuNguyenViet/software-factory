@@ -548,16 +548,20 @@ def hot_stacks(tasks, state: Path) -> None:
         except (ledger.GhError, ValueError, TypeError, KeyError):
             continue
     for group in hotfiles.groups(tasks, files):
-        row = hotfiles.judge(state, group, tasks, lambda text, key=group['key']: classify.ask(state, key, 'hot-stack', text))
-        for pair in (row or {}).get('stack', []):
-            at = next(n for n, t in enumerate(tasks) if t.id == pair['task'])
+        hotfiles.judge(state, group, tasks, lambda text, key=group['key']: classify.ask(state, key, 'hot-stack', text))
+    # every judged stack not linked yet, new or one whose link failed on an earlier tick (second critic, PR #785)
+    for row in hotfiles.load(state):
+        for pair in row.get('stack', []):
+            at = next((n for n, t in enumerate(tasks) if t.id == pair['task']), None)
+            if at is None or tasks[at].artifacts.get(f'{hotfiles.HOT}{pair["on"]}') or tasks[at].step not in hotfiles.STACKABLE:
+                continue
             newer = tasks[at]
             try:
                 if pair['on'] not in stack.blockers(newer, ledger.gh):
                     if stack.link(newer, pair['on'], ledger.gh) == 'section':
                         newer = replace(newer, body=stack.section_body(newer.body, pair['on'], newer.repo))
                 tasks[at] = ledger.record_artifacts(newer, {f'{hotfiles.HOT}{pair["on"]}': row['why'][:200]})
-                say(newer, 'hot-stack', on=pair['on'], files=group['files'][:5], why=row['why'])
+                say(newer, 'hot-stack', on=pair['on'], files=row['files'][:5], why=row['why'])
             except ledger.GhError as err:
                 say(newer, 'error', why=f'hot-stack on {pair["on"]}: {str(err)[:200]}')
 
@@ -583,6 +587,14 @@ def hand_back_conflict(task, why: str, config, state: Path, seen: str = 'merge')
     return task
 
 
+def pr_head(task) -> str:
+    """The PR's head as GitHub has it now (merge.turn: an older PR's three failed merges are counted per head)."""
+    try:
+        return prs.facts(task.repo, task.artifacts['pr']).get('headRefOid') or ''
+    except (ledger.GhError, ValueError):
+        return ''
+
+
 def update_key(task) -> str:
     return f'branch-update-{(task.head or "")[:12]}'
 
@@ -590,8 +602,8 @@ def update_key(task) -> str:
 def try_branch_update(task, state: Path, seen: str):
     """ADR 0035 (owner, 7 Dec 2026: "code tries GitHub's branch update first, the implementor only for a real overlap"): before a conflict
     or an out-of-date branch goes back to the build worker, GitHub is asked to merge main into the PR's branch, once per head. 'updated':
-    the PR stays at the merge gate, its open page says it is being updated (Merge off), and the next tick reads the new head; its own
-    change is the same, so the page gets Merge back pinned to it (keep_page) and a standing Merge runs. 'conflict': a real overlap, the
+    the PR stays at the merge gate, its open page says it is being updated (Merge stays on, owner 7 Dec 2026), and the next tick reads
+    the new head; when its own change is the same the page is kept (keep_page) and a standing Merge runs. 'conflict': a real overlap, the
     implementor's. 'failed', or 'tried' when this head was tried or handed back already: the old path."""
     pr = task.artifacts.get('pr')
     if task.head and pr and task.artifacts.get(update_key(task)) == 'updated' and not task.artifacts.get(update_key(task) + '-waited'):
@@ -1515,7 +1527,7 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
             if int(task.artifacts.get(merge_fails_key(task)) or 0) >= merge.FAILS_BEFORE_OWNER:
                 say(task, 'wait', why=f'the merge failed {merge.FAILS_BEFORE_OWNER} times; waiting for the owner on its page')
                 return 0
-            after = merge.turn(task, tasks, MERGED_NOW, lambda other: stack.merge_waits(other, tasks, ledger.gh))     # ADR 0035: one approved merge at a time per repo, oldest first
+            after = merge.turn(task, tasks, MERGED_NOW, lambda other: stack.merge_waits(other, tasks, ledger.gh), pr_head)     # ADR 0035: one approved merge at a time per repo, oldest first
             if after:
                 say(task, 'wait', why=after)
                 return 0
