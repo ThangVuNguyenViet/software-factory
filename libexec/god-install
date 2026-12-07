@@ -3,19 +3,22 @@
 
 Pi loads GOD from <home>/.pi/: SYSTEM.md (the prompt), settings.json (model, defaultTools), extensions/*.ts and what they
 import. This copies god/SYSTEM.md, god/settings.json, god/extensions/god-router.ts, god/router/core.mjs and god/router/tools.mjs
-there, and god/SOUL.md into <home>. A file that was there is first saved as <file>.pre-cutover, once: a second run never
+there, and god/SOUL.md into <home>. <home>/bin/spawn-gate.sh, the gate GOD's queue (bin/queue.mjs) runs before each start, becomes
+a two-line script that runs the software-factory checkout's libexec/spawn-gate.sh (sf#802: the home copy was outside git and ignored
+swap, ADR 0035 item 5); the checkout is the main working tree, never a worktree that goes away, unless --checkout names one. A file that was there is first saved as <file>.pre-cutover, once: a second run never
 overwrites the first backup. A file that was not there is listed in <home>/.pi/.cutover-created.json. Other files in .pi/
 (skill-passthrough.ts, mcp.json, npm/) are left as they are.
 
 Then it migrates <home>/MEMORY.md into the dated wiki <home>/wiki (libexec/god-wiki migrate; MEMORY.md is never edited and is
 kept as MEMORY.md.pre-wiki). A wiki that already has index.md is never migrated again.
 
-  god-install [--dest DIR] [--dry-run]     install (--dry-run: print each step; the wiki migration runs on a copy and prints its counts)
+  god-install [--dest DIR] [--checkout DIR] [--dry-run]     install (--dry-run: print each step; the wiki migration runs on a copy and prints its counts)
   god-install [--dest DIR] --restore       put every .pre-cutover file back and remove the files the install created (the wiki stays)
 GOD's chat must be restarted afterwards to load the extension."""
 import argparse
 import json
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -32,20 +35,42 @@ FILES = {                          # repo file under god/ -> place in GOD's home
     'router/core.mjs': '.pi/router/core.mjs',
     'router/tools.mjs': '.pi/router/tools.mjs',
 }
+GATE = 'bin/spawn-gate.sh'         # GOD's queue runs this before each start; installed as a pointer to the checkout's gate
 SUFFIX = '.pre-cutover'
 CREATED = '.pi/.cutover-created.json'
 
 
-def install(dest: Path, dry: bool) -> int:
+def main_checkout() -> Path:
+    """The main working tree of this repository (the first `git worktree list` entry), so GOD's gate outlives the worktree it was
+    installed from; this checkout when git cannot say."""
+    out = subprocess.run(['git', 'worktree', 'list', '--porcelain'], cwd=SRC.parent, capture_output=True, text=True, check=False)
+    first = out.stdout.splitlines()[0] if out.returncode == 0 and out.stdout else ''
+    return Path(first.split(' ', 1)[1]) if first.startswith('worktree ') else SRC.parent
+
+
+def gate_script(checkout: Path) -> bytes:
+    return f'#!/bin/sh\n# Installed by software-factory libexec/god-install (sf#802): the gate lives in git.\nexec "{checkout}/libexec/spawn-gate.sh" "$@"\n'.encode()
+
+
+def install(dest: Path, dry: bool, checkout: Path) -> int:
     created_file = dest / CREATED
     created = json.loads(created_file.read_text()) if created_file.exists() else []
-    for src_rel, rel in FILES.items():
-        target, backup, source = dest / rel, dest / (rel + SUFFIX), SRC / src_rel
-        if not source.is_file():
-            print(f'god-install: {source} is missing', file=sys.stderr)
-            return 2
-        if target.exists() and target.read_bytes() == source.read_bytes():
-            print(f'same    {rel}')
+    gate = checkout / 'libexec' / 'spawn-gate.sh'
+    for src_rel, rel in [*FILES.items(), (None, GATE)]:
+        target, backup = dest / rel, dest / (rel + SUFFIX)
+        if src_rel is None:
+            if not gate.is_file():      # an older checkout: GOD's queue keeps the gate it has
+                print(f'skip    {rel}: {gate} is missing; the home copy stays')
+                continue
+            content, note = gate_script(checkout), f' -> {gate}'
+        else:
+            source = SRC / src_rel
+            if not source.is_file():
+                print(f'god-install: {source} is missing', file=sys.stderr)
+                return 2
+            content, note = source.read_bytes(), ''
+        if target.exists() and target.read_bytes() == content:
+            print(f'same    {rel}{note}')
             continue
         if target.exists() and not backup.exists() and rel not in created:
             print(f'backup  {rel} -> {backup.name}')
@@ -53,10 +78,12 @@ def install(dest: Path, dry: bool) -> int:
                 shutil.copy2(target, backup)
         if not target.exists() and rel not in created:
             created.append(rel)
-        print(f'install {rel}')
+        print(f'install {rel}{note}')
         if not dry:
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, target)
+            target.write_bytes(content)
+            if src_rel is None:
+                target.chmod(0o755)
     if not dry and created:
         created_file.parent.mkdir(parents=True, exist_ok=True)
         created_file.write_text(json.dumps(sorted(created), indent=1) + '\n')
@@ -86,7 +113,7 @@ def migrate_wiki(dest: Path, dry: bool) -> int:
 def restore(dest: Path, dry: bool) -> int:
     created_file = dest / CREATED
     created = json.loads(created_file.read_text()) if created_file.exists() else []
-    for rel in FILES.values():
+    for rel in [*FILES.values(), GATE]:
         target, backup = dest / rel, dest / (rel + SUFFIX)
         if backup.exists():
             print(f'restore {rel} from {backup.name}')
@@ -108,10 +135,10 @@ def main() -> int:
     ap.add_argument('--dest', default=str(Path.home() / '.orca/bots/god'))
     ap.add_argument('--restore', action='store_true')
     ap.add_argument('--dry-run', action='store_true')
-    ap.add_argument('--checkout', help='STUB(sf#802)')
+    ap.add_argument('--checkout', help="software-factory checkout whose libexec/spawn-gate.sh GOD's queue runs (default: the main working tree)")
     args = ap.parse_args()
     dest = Path(args.dest).expanduser()
-    return restore(dest, args.dry_run) if args.restore else install(dest, args.dry_run)
+    return restore(dest, args.dry_run) if args.restore else install(dest, args.dry_run, Path(args.checkout).expanduser().resolve() if args.checkout else main_checkout())
 
 
 if __name__ == '__main__':
