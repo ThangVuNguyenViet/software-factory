@@ -136,7 +136,8 @@ class Doctor(unittest.TestCase):
     def test_lists_every_machine(self):
         ok, lines = self.run_doctor(0, '')
         self.assertTrue(ok)
-        self.assertEqual([l.split(':')[0] for l in lines], ['machine local', 'machine brother-vm', 'machine my-pc'])
+        # sf#801 (ADR 0035 item 8): each machine has a second line, its load, swap and sweep
+        self.assertEqual([l.split(':')[0] for l in lines], [f'machine {m}' for m in ('local', 'brother-vm', 'my-pc') for _ in (1, 2)])
 
     def test_names_what_is_missing(self):
         ok, lines = self.run_doctor(0, 'missing tool: pnpm\nmissing repo: ~/Workspace/kfc\nmissing auth: gh\n')
