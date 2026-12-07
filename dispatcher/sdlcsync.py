@@ -76,8 +76,9 @@ def sync_repo(repo: str, work: Path) -> dict:
 
 def run(repos, work: Path, pull: bool = True) -> List[dict]:
     """Bring the dispatcher's own checkout up to the merged main, then every repo. A repo that fails is a row with `error`."""
-    pulled = subprocess.run(['git', '-C', str(ROOT), 'pull', '--ff-only', '--quiet'], capture_output=True, text=True, check=False) if pull else None
-    out = [] if not pulled or not pulled.returncode else [{'repo': 'software-factory', 'result': 'pull-failed', 'error': pulled.stderr.strip()[:200]}]
+    from dispatcher import host
+    error = host.pull_main(ROOT) if pull else ''      # the same lock as the loop's own pull (#766)
+    out = [{'repo': 'software-factory', 'result': 'pull-failed', 'error': error}] if error else []
     for repo in repos:
         try:
             out.append(sync_repo(repo, work))
