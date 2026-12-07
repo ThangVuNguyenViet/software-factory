@@ -2,9 +2,5 @@
  "proposed.cfg": {
   "NoDeadFix": "today.cfg",
   "NoEndlessHold": "nocap.cfg"
- },
- "before": {
-  "today.cfg": "today's flow (no hold): it breaks NoDeadFix, so it is a twin, not a checked model",
-  "nocap.cfg": "the hold without its 2-day cap: it breaks NoEndlessHold, so it is a twin, not a checked model"
  }
 }
