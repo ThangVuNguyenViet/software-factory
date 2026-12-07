@@ -452,6 +452,29 @@ class Orphans(Fixture):
         self.assertIn('task #30 open', out)
         self.assertTrue(p.exists())
 
+    def test_a_detached_orphan_of_an_open_task_or_a_waiting_page_is_kept(self):
+        # critic on PR #856 (Must-Fix 1): 'detached HEAD' came before the task and page holds, so the orphan rule took it
+        p = self.orphan('remote-31-build')
+        git(p, 'checkout', '--detach')
+        q = self.orphan('scratch-32')
+        self.age(p, 8)
+        self.age(q, 8)
+        out = self.run_orca('--save-leftovers', str(Path(self.tmp.name) / 'leftovers'), '--hold', str(q), orca=self.orca_listing(),
+                            open_issues='31')
+        self.assertIn(f'refuse {p} (None): task #31 open', out)
+        self.assertIn(f'refuse {q} (scratch-32): page waits', out)
+        self.assertTrue(p.exists() and q.exists())
+
+    def test_an_orphan_whose_patch_cannot_be_written_is_kept(self):
+        # critic on PR #856 (Must-Fix 2): a stale index.lock made `git add -N` fail, the patch missed the untracked file, --force deleted it
+        p = self.orphan('locked')
+        (p / 'untracked.txt').write_text('only copy')
+        self.age(p, 8)
+        (self.repo / '.git' / 'worktrees' / 'locked' / 'index.lock').write_text('')
+        out = self.run_orca('--save-leftovers', str(Path(self.tmp.name) / 'leftovers'), orca=self.orca_listing())
+        self.assertIn(f'refuse {p} (locked): orphan, patch failed', out)
+        self.assertTrue((p / 'untracked.txt').exists())
+
     def test_the_current_worktree_and_main_are_never_touched(self):
         p = self.orphan('here')
         self.age(p, 8)
