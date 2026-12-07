@@ -83,7 +83,33 @@ def turn(task, tasks, merged=frozenset()) -> Optional[str]:
     line saying what it merges after: a PR of the same repo merged this tick (`merged`: the repos), or an older approved PR (a lower PR
     number) waits at the merge gate. An older PR that waits on this one (stacked on it or blocked by it), is stopped or held, or whose
     merge failed three times and waits on the owner, never holds it up."""
+    pr = _number(task.artifacts.get('pr'))
+    if task.repo in merged:
+        return f'{TURN_WAIT} the PR of {task.repo} that merged this tick: PR #{pr} merges on the next tick, once GitHub has seen main move.'
+    for other in sorted(tasks, key=lambda t: _number(t.artifacts.get('pr'))):
+        n = _number(other.artifacts.get('pr'))
+        if (other.id == task.id or other.repo != task.repo or not n or n >= pr or other.step != 'merge-gate'
+                or 'merge' not in other.approvals or other.stopped or other.held or _waits_on(other, task)):
+            continue
+        if other.head and int(other.artifacts.get(f'merge-fails-{other.head[:12]}') or 0) >= FAILS_BEFORE_OWNER:
+            continue
+        return f'{TURN_WAIT} PR #{n} ({other.id}), approved earlier: one approved merge at a time per repo, oldest first.'
     return None
+
+
+def _number(pr) -> int:
+    try:
+        return int(str(pr or '').rsplit('/', 1)[-1])
+    except ValueError:
+        return 0
+
+
+def _waits_on(other, task) -> bool:
+    """`other` waits on `task`'s merge: it is stacked on it, or its ticket is blocked by it."""
+    from .stack import from_body
+    arts = other.artifacts
+    return (arts.get('stack-on') == task.id or bool(arts.get(f'prose-linked-{task.id}')) or bool(arts.get(f'hot-stack-{task.id}'))
+            or task.id in from_body(other))
 
 
 MERGEABLE = {'MERGEABLE': 'clean', 'CONFLICTING': 'conflicting'}

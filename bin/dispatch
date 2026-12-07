@@ -231,6 +231,7 @@ def tick(config, state: Path) -> int:
     reach.forget()                         # a machine is probed afresh each tick: one that answers again takes work again
     WAITING.clear()
     STOPPED_NOW.clear()
+    MERGED_NOW.clear()
     TASK_ACTIONS.clear()
     rows = gate.orca_rows(config)
     heads = gate.pr_heads(sorted({t.repo for t in tasks if t.artifacts.get('pr')})) if rows is not None else {}
@@ -257,7 +258,7 @@ def tick(config, state: Path) -> int:
             code |= tick_task(task, config, state, tasks, rows)
             said = TASK_ACTIONS.get(task.id, [])
             # a wait on something outside the task (a machine to free up, a critic decision in a file) is never quiet
-            quiet = bool(said) and all(a in gate.QUIET and not w.startswith(('held', 'verify waits', UNKNOWN_WAIT)) for a, w in said)
+            quiet = bool(said) and all(a in gate.QUIET and not w.startswith(('held', 'verify waits', UNKNOWN_WAIT, merge.TURN_WAIT)) for a, w in said)
             kept[task.id] = {'fp': fp, 'quiet': quiet, 'waiting': WAITING[waiting_before:]}
         except (ledger.GhError, workers.OrcaError, ledger.GateRefused, merge.MergeError, pages.PageError, focus.FocusError) as err:
             if isinstance(err, workers.OrcaError) and workers.REMOTE_DOWN.search(str(err)):
@@ -687,6 +688,7 @@ def guess_fold(task, tasks, known, state: Path):
     return ((pick, {f'the same change ({fmt.clip(str(got.get("why") or ""), 120)})'}) if pick else None), task
 
 
+MERGED_NOW = set()      # repos a PR merged into this tick: the next approved merge there waits for the next tick (ADR 0035)
 STOPPED_NOW = set()     # tasks this tick stopped itself (the list read at the start of the tick does not show the label yet)
 WAITING = []        # the gate pages (grill, merge) that wait on the owner this tick, for the waiting-list page (#605)
 
@@ -1423,6 +1425,10 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
             if int(task.artifacts.get(merge_fails_key(task)) or 0) >= merge.FAILS_BEFORE_OWNER:
                 say(task, 'wait', why=f'the merge failed {merge.FAILS_BEFORE_OWNER} times; waiting for the owner on its page')
                 return 0
+            after = merge.turn(task, tasks, MERGED_NOW)     # ADR 0035: one approved merge at a time per repo, oldest first
+            if after:
+                say(task, 'wait', why=after)
+                return 0
             try:
                 merge.run(task.repo, task.artifacts['pr'], task.head, task.docs_only)
             except merge.MergeError as err:
@@ -1430,6 +1436,7 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
                 if go_on:
                     continue
                 return 0
+            MERGED_NOW.add(task.repo)
             task = ledger.finish(task, act.reason)
             focus.close(state, task)
             reviewsession.stop(state, task)
