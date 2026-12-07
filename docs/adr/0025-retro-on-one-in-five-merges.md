@@ -8,7 +8,7 @@ decided-by: owner (5 Dec 2026, reversing the same morning's "no automatic retro"
 
 The owner takes Matt Pocock's chief-of-staff rule: after friction, fix the cause, not the workaround. So when a PR merges, the dispatcher starts a retro (`start_retro`, `dispatcher/retro.py` `decide`) for:
 
-- every task with friction: a Send back, a failed verify, a critic Must-Fix, or the `friction` label;
+- every task with friction: a Send back, a failed verify, more than one rework, or the `friction` label (a critic Must-Fix alone is the critic working and starts none; it is named beside the others: owner, 7 Dec 2026, when 15 of 22 retros came from it alone);
 - about one in five of the rest (`dispatcher.yaml` `retro.sample: 5`, a hash of the task id, so a repeated tick gives the same answer).
 
 A retro task never gets a retro: an issue a retro files carries `From: retro:<task>` in its body, or the `retro` label.
