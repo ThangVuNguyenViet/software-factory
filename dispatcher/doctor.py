@@ -41,8 +41,17 @@ def pi_settings():
 
 
 def reviewer_tool_installed(settings=None) -> bool:
-    """Pi on this machine loads pi-subagents, the critic's reviewer tool (ADR 0034)."""
-    return True
+    """Pi on this machine loads pi-subagents, the critic's reviewer tool (ADR 0034): it is in packages of Pi's settings (a source string,
+    or {"source": ...}, with or without a version)."""
+    try:
+        data = json.loads((settings or pi_settings()).read_text() or '{}')
+    except (OSError, ValueError):
+        return False
+    for p in (data.get('packages') or []) if isinstance(data, dict) else []:
+        source = p.get('source') if isinstance(p, dict) else p
+        if isinstance(source, str) and (source == REVIEWER_PACKAGE or source.startswith(REVIEWER_PACKAGE + '@')):
+            return True
+    return False
 
 
 def research_check(worker, run=None) -> list:

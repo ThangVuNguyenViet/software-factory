@@ -84,6 +84,8 @@ The PR declares its evidence per behaviour change: a Red section (tests it adds)
 - **Flaky timing**: sleeps, real clocks, network or order dependence.
 - **Coverage padding / mirror test**: executes lines, asserts little, written from the code after it.
 - **Unclear failure**: a name that states no behaviour.
+- **Retired format without old files** (sf#755, ADR 0034): a change that stops writing a file format or stops starting a process ships no fixture of the old on-disk files (as a machine has them today) and no tick test over them.
+- **Message path untested end to end** (sf#755, ADR 0034): a change that adds or moves a path a message takes between actors (a click, an answer, a reply) has no test that follows it from the sender to what the owner sees.
 
 "Write nothing" is a valid, good answer: a test that fails none of the three questions (which behaviour, which credible regression turns it red, why do the existing tests not catch it) is a Must-Fix to delete. A mutation flag (a new test that kills no mutant, a survivor on a changed line) is for you to judge, never an automatic finding.
 

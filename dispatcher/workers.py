@@ -102,6 +102,10 @@ IMPLEMENTOR_BRIEF = ('You are this ticket\'s one implementor (ADR 0024), started
                      'Every later message for this ticket comes to you, warm or cold: fixes, Send backs, CI failures, folded scope, '
                      'verify. The independent critic is the pi-subagents reviewer on the frozen head, your fresh child (critic-decide decides; one round). You build the review page, '
                      'then the merge gate opens it for the owner. The owner may open this session any time.\n'
+                     'Before critic-decide, check two things the critic\'s rubric makes Must-Fix (ADR 0034): a change that stops writing a '
+                     'file format or stops starting a process ships a fixture of the old on-disk files and a tick test over them; a change '
+                     'that adds or moves a path a message takes between actors (a click, an answer, a reply) has one test from the sender '
+                     'to what the owner sees.\n'
                      'Read first: gh issue view {n} -R {repo} --comments\n')
 
 
@@ -359,7 +363,9 @@ CRITIC_NUDGE = ('Verify waits on your critic decision and none is recorded for y
 
 CRITIC_CHILD = ('Your critic decision was big, so the PR gets one independent review, and you run it (ADR 0024: one implementor per '
                 'ticket; no separate verify session). Use the pi-subagents reviewer on the frozen head of PR {repo}#{pr}: a fresh child '
-                'with no history of this work (its model is pinned in ~/.pi/agent/settings.json), never an Orca worker. Run `bin/dispatch test-evidence {repo}#{n} '
+                'with no history of this work (its model is pinned in ~/.pi/agent/settings.json), never an Orca worker. When the `subagent` tool is '
+                'not in your session, run `~/Workspace/software-factory/bin/critic-decide --pr {repo}#{pr} --decision big --why "<size and risk>" '
+                '--no-subagent-tool` and wait for the queued critic it starts; never improvise a critic with `pi -p` or `claude -p`. Run `bin/dispatch test-evidence {repo}#{n} '
                 '--pr {pr}` first and give the critic the Tests section of ~/Workspace/software-factory/sdlc/roles/review.md as its rubric, with '
                 'the test-evidence.json it wrote (red check, static flags, mutation facts); the code-review skill on both axes (standards, spec) plus that rubric. Fix every Must-Fix it finds in this same session '
                 'and push, then run `~/Workspace/software-factory/bin/critic-decide --pr {repo}#{pr} --fix-of <the head the critic read>`: when '

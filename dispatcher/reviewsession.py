@@ -274,13 +274,17 @@ def _held_key(session: Path) -> tuple:
 
 class session_lock:
     """One writer per session at a time across processes (the page server's hook and the tick): flock on <session>/handle.lock.
-    Re-entrant within one thread (patch_state takes it inside a caller that holds it already); another thread waits like a process."""
+    Re-entrant within one thread for a waiting writer (patch_state inside a caller that holds it already); another thread waits like a
+    process. wait=False (the tick's backstop, busy) on a lock this thread holds returns False, as for another process's: a handler that
+    runs the tick in-process never handles its own session a second time inside itself."""
     def __init__(self, session: Path, wait: bool = True):
         self.path, self.wait, self.key = Path(session) / 'handle.lock', wait, None
 
     def __enter__(self) -> bool:
         key = _held_key(self.path.parent)
         held = _HELD.get(key)
+        if held and not self.wait:
+            return False
         if held:
             held[1] += 1
             self.key = key
@@ -330,8 +334,6 @@ def busy(session: Path) -> bool:
         return True
     if not Path(session).is_dir():
         return False
-    if _held_key(session) in _HELD:
-        return True
     with session_lock(session, wait=False) as got:
         return not got
 

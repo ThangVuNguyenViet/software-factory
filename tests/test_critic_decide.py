@@ -217,7 +217,7 @@ class CriticDecide(FakeGod):
                 self.assertEqual((at('--head'), at('--base-branch'), at('--model'), at('--effort')),
                                  (SMALL_HEAD, 'origin/feat/x', 'anthropic/claude-opus-5-5', 'medium'))
                 critic = self.ledger()[f'o/app#14@{SMALL_HEAD}']['critic']
-                self.assertEqual((critic['status'], critic['task']), ('started', 'o/app#14'))
+                self.assertEqual((critic['status'], critic['task']), ('started', 'o/app#5'))   # the issue PR 14 closes
 
     def test_a_small_head_can_still_be_judged_big(self):
         self.decide('--pr', 'o/app#11', '--decision', 'small', '--why', 'looked small')

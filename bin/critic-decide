@@ -4,7 +4,8 @@ independent critic, and for a big PR it starts that critic (owner, 2026-12-04: "
 
   critic-decide --pr OWNER/REPO#N --decision big|small --why "<size and risk, in a sentence or two>"
                 [--implementor-dispatch ctx_...] [--ticket URL] [--spec-ref REF] [--ui]
-                [--head SHA] [--branch BRANCH] [--item N] [--repo SELECTOR] [--target local|<machine in dispatcher.yaml>] [--from HANDLE] [--json]
+                [--head SHA] [--branch BRANCH] [--item N] [--repo SELECTOR] [--target local|<machine in dispatcher.yaml>] [--from HANDLE]
+                [--no-subagent-tool] [--json]
 
 The decision is the implementor's, made by reading its own diff: size, and the risk of what it touches (services, APIs, data models, queues,
 workflows, dataflow, auth, money, screens). The size guide is guidance, not a refusal (rule audit, owner 6 Dec 2026: trust the implementor's
@@ -18,6 +19,8 @@ such a PR is recorded with a note saying what it is over, and the record keeps t
          queue (queue.mjs enqueue --role reviewer) as Opus at medium effort, in its own new worktree started from origin/<PR branch>
          (new-child), never in the implementor's worktree. The critic reports to the session in --from (default: this session,
          $ORCA_AGENT_SESSION_ID), so its worker_done comes back to the implementor, which runs review-gate.mjs verify and fixes any Must-Fix.
+         A dispatcher task whose implementor has no reviewer tool (--no-subagent-tool, or npm:pi-subagents not in Pi's packages on this
+         machine) gets that same queued critic and prints QUEUED (ADR 0034): never an improvised `pi -p` or `claude -p` critic.
 
 After a Must-Fix push (owner, 6 Dec 2026, carehub#1190 decision 3: "A second, last critic only when the Must-Fix touched tenant access, money
 or a screen, reading only the fix diff"):
@@ -373,10 +376,16 @@ def second_critic(a, repo, number):
     else:
         scope = fix_scope(base, head)
         owned = dispatcher_task(repo, facts)
-        entry['critic'] = ({'status': 'child', 'dispatch': None, 'job': None, 'task': owned} if owned
+        queued = bool(owned) and reviewer_tool_missing(a)
+        entry['critic'] = ({'status': 'child', 'dispatch': None, 'job': None, 'task': owned} if owned and not queued
                            else start_critic(a, repo, number, head, branch, facts, scope=scope))
+        if queued:
+            entry['critic']['task'] = owned
         c = entry['critic']
-        if c['status'] == 'child':
+        if queued:
+            print(f'{queued_line(a.pr, head)} (the fix touches {kinds}; it reads only {base[:8]}..{head[:8]}); critic {c["status"]}'
+                  f'{" " + c["dispatch"] if c.get("dispatch") else ""}.')
+        elif c['status'] == 'child':
             print(f'SECOND {a.pr} at {head[:8]}: the fix touches {kinds}. {owned} is a dispatcher task, so you run this second and last '
                   f'critic as your own child (a fresh subagent on this head), telling it: {scope}')
         else:
@@ -391,6 +400,18 @@ def second_critic(a, repo, number):
         print(f'critic-decide: the second critic did not start: {entry["critic"].get("why")}', file=sys.stderr)
         return 1
     return 0
+
+
+def reviewer_tool_missing(a):
+    """This session cannot run the critic as its own child: the implementor said so, or Pi here has no pi-subagents (ADR 0034)."""
+    if a.no_subagent_tool:
+        return True
+    from dispatcher import doctor
+    return not doctor.reviewer_tool_installed()
+
+
+def queued_line(pr, head):
+    return f"QUEUED {pr} at {head[:8]}: no reviewer tool here; GOD's reviewer reads this head"
 
 
 def main(argv=None):
@@ -488,8 +509,11 @@ def main(argv=None):
                 file=sys.stderr,
             )
         owned = dispatcher_task(repo, facts)
-        entry['critic'] = ({'status': 'child', 'dispatch': None, 'job': None, 'task': owned} if owned
+        queued = bool(owned) and reviewer_tool_missing(a)
+        entry['critic'] = ({'status': 'child', 'dispatch': None, 'job': None, 'task': owned} if owned and not queued
                            else start_critic(a, repo, number, head, branch, facts))
+        if queued:
+            entry['critic']['task'] = owned
         ledger = load_ledger(ledger_path)  # the queue ran meanwhile; re-read before the one write
         kept = (ledger.get(key) or {}).get('critic') or {}
         if kept.get('status') == 'started' and entry['critic']['status'] == 'exists':
@@ -497,7 +521,10 @@ def main(argv=None):
         ledger[key] = entry
         save_ledger(ledger_path, ledger)
         c = entry['critic']
-        if c['status'] == 'child':
+        if queued:
+            print(f'{queued_line(a.pr, head)}: critic {c["status"]}{" " + c["dispatch"] if c.get("dispatch") else ""} from origin/{branch}, '
+                  f'reporting to {a.from_ or "this session"}. ({entry["why"]})')
+        elif c['status'] == 'child':
             print(f'BIG {a.pr} at {head[:8]}: {c["task"]} is a dispatcher task, so you run the critic as your own child (a fresh subagent or '
                   f'child worker on this head); the dispatcher sends you the verify step. ({entry["why"]})')
         else:
