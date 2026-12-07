@@ -18,6 +18,8 @@ export type WatchRoot = {
   skip?: RegExp[]
   /** Changes here sit under the panel's "scratch" filter. */
   scratch?: boolean
+  /** A repo's main checkout: a folder below it that holds its own `.git` (a worktree, a nested repo) is never walked, watched or shown. */
+  mainCheckout?: boolean
 }
 
 export type WatchChange = {
@@ -74,6 +76,14 @@ export function defaultRoots(home: string): WatchRoot[] {
     { path: join(home, 'AGENTS.md') },
     { path: join(home, 'tmp'), scratch: true }
   ]
+}
+
+/**
+ * The roots on brother-vm (ADR 0035 item 6): each repo's main checkout in `~/Workspace` (its `.git` is a folder),
+ * never its worktrees.
+ */
+export function mainCheckoutRoots(home: string): WatchRoot[] {
+  return [] // STUB(#797)
 }
 
 /** True when a path (relative to its root) never shows: dependency and build folders, secrets, noise, binaries. */
