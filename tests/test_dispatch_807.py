@@ -135,7 +135,8 @@ class TickStopsWhenItCannotCoordinate(Case):
         return stepped, filed, raised
 
     def test_stable_pane_required_is_never_filed_and_stops_the_tick(self):
-        for text in (STABLE, 'no_active_sender_terminal: no live terminal for this caller'):
+        for n, text in enumerate((STABLE, 'no_active_sender_terminal: no live terminal for this caller')):
+            self.home = self.root / f'god-{n}'      # each case from a fresh tick state
             err = workers.OrcaError(f'orca orchestration run-use --id run_9846c507a3d5 --from bot:GOD: error: {text}')
             stepped, filed, raised = self.tick_with(err)
             self.assertEqual((filed, len(stepped)), ([], 1), text)
