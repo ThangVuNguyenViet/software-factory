@@ -197,7 +197,12 @@ def tick_now(config, state: Path) -> None:
     """#597: record, then tick at once so the next step starts sooner; poll stays the source of truth. Only where the dispatcher runs
     (its loop has a fresh heartbeat in this state dir: the Mac); a worker on another machine leaves the tick to the loop and the router.
     A tick that fails is said, never the command's failure."""
-    if dryrun.active() or not host.fresh(Path(state)):
+    if dryrun.active():
+        return
+    if not host.in_orca():
+        host.wake(Path(state))      # sf#807: outside Orca a tick's run-use is refused; the loop, inside its terminal, ticks within seconds
+        return
+    if not host.fresh(Path(state)):
         return
     try:
         local = config.machines.get('local')
@@ -205,7 +210,7 @@ def tick_now(config, state: Path) -> None:
             return      # #703: a worker cannot coordinate the dispatcher's Run; the command only records and the loop ticks as GOD
         tick(config, Path(state))
     except Exception as err:
-        if workers.own_run_refusal(err):
+        if workers.cannot_coordinate(err):
             return      # a worker's own command cannot coordinate its Run; the loop ticks next (#623, #703)
         print(f'dispatch: tick after recording failed: {type(err).__name__}: {err}', file=sys.stderr, flush=True)
 
@@ -278,8 +283,8 @@ def tick(config, state: Path) -> int:
             quiet = bool(said) and all(a in gate.QUIET and not w.startswith(('held', 'verify waits', UNKNOWN_WAIT, merge.TURN_WAIT)) for a, w in said)
             kept[task.id] = {'fp': fp, 'quiet': quiet, 'waiting': WAITING[waiting_before:]}
         except (ledger.GhError, workers.OrcaError, ledger.GateRefused, merge.MergeError, pages.PageError, focus.FocusError) as err:
-            if workers.own_run_refusal(err):
-                raise       # #703: a worker's tick reached a step only the dispatcher runs; never a fix issue, the loop ticks next
+            if workers.cannot_coordinate(err):
+                raise       # #703, sf#807 (no live Orca terminal): a worker's tick reached a step only the dispatcher runs; never a fix issue, the loop ticks next
             if isinstance(err, workers.MachineDown):
                 # sf#731 (ADR 0034): a machine's Orca that does not answer is a wait, like a machine ssh cannot reach (#606): no resume
                 # note, no fix issue; its waiting-list entries stay
@@ -1282,7 +1287,7 @@ def answer_review(config, state: Path, task_id: str, head: str, choice: str, not
         if choice == 'merge':
             if 'merge' not in task.approvals:       # a click handled again after a crash records nothing twice (#717)
                 ledger.record_approval(task, 'merge', 'Merge (review page)', 'owner', config)
-            tick(config, state)
+            tick_now(config, state)     # sf#807: the page server is outside Orca; it wakes the loop, which merges within seconds
             return {'ok': True, 'message': 'Merging.'}
         if choice == 'send-back':
             out = send_back(config, state, task, note)
@@ -1477,11 +1482,11 @@ def prototype_ask(task, state: Path) -> None:
                    extra={'step': task.step, 'about': askpage.about(task), 'visual_url': task.artifacts.get('preview-link')})
 
 
-def resume_lost(task, kind, config, state) -> int:
+def resume_lost(task, kind, config, state, old=None) -> int:
     """sf#702 (ADR 0030): the worker the task waits on is lost. One fresh worker of its role starts on its machine (where the grill
     session folder is), briefed from the issue and told to drain the page's unread answers first; it replaces the lost one in the block,
     so the next tick finds it and starts nothing. The issue gets one line, which counts toward the rework cap."""
-    old = resume.active(task, config)
+    old = old or resume.active(task, config)
     if not reach.probe(old.machine)[0]:
         say(task, 'wait', why=f'held: the {old.role} worker is lost and {old.machine} does not answer; resumed when it does')
         return 0
@@ -1632,7 +1637,10 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
                     task = ledger.promote(task, ref, act.ref)
                 say(task, 'start-worker', role=act.role, machine=act.ref.machine, dispatch=ref.dispatch, why='cold')
             else:
-                workers.resume(task, act.ref, act.step, act.role, st, state)
+                try:
+                    workers.resume(task, act.ref, act.step, act.role, st, state)
+                except workers.WorkspaceGone:
+                    return resume_lost(task, 'workspace', config, state, old=act.ref)     # sf#832: Orca removed its workspace
                 task = ledger.record_sent(task, act.ref, act.step)
                 say(task, 'resume-worker', role=act.role, dispatch=act.ref.dispatch)
             return 0
@@ -1651,9 +1659,9 @@ def event(config, state: Path, text: str) -> int:
         line, tick_after = event_one(config, state, piece)
         print(json.dumps(line), flush=True)
         ticks = ticks or tick_after
-    if not ticks:
-        return 0
-    return tick(config, state)
+    if ticks:
+        tick_now(config, state)     # sf#807: outside Orca (the router's hook) this wakes the loop instead
+    return 0
 
 
 def event_one(config, state: Path, text: str) -> tuple:
@@ -1710,7 +1718,9 @@ def answer_rework(config, state: Path, task, label: str) -> int:
     else:
         ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'Owner answered "{label}".')
     print(json.dumps({'task': task.id, 'action': 'rework-answer', 'label': label, 'handled': True}))
-    return tick(config, state) if label == 'Send back' else 0
+    if label == 'Send back':
+        tick_now(config, state)     # sf#807
+    return 0
 
 
 def find_task(config, task_id: str):

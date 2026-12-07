@@ -28,8 +28,23 @@ def wake(state: Path) -> None:
     (Path(state) / WAKE).write_text(f'{time.time()} {os.getpid()}\n')
 
 
+def in_orca() -> bool:
+    """Inside an Orca terminal or agent session: Orca lets this process coordinate a Run. Outside (the page server's hook, a shell,
+    launchd) Orca refuses run-use (stable_pane_required), so only the loop ticks (sf#807)."""
+    return bool(os.environ.get('ORCA_TERMINAL_HANDLE') or os.environ.get('ORCA_AGENT_SESSION_ID'))
+
+
 def nap(state: Path, every: int, sleep=time.sleep, clock=time.time) -> None:
-    sleep(every)
+    """Sleep up to `every` seconds in 1-second steps; return early when loop.wake is written after the nap started (sf#807)."""
+    start = clock()
+    path = Path(state) / WAKE
+    while clock() - start < every:
+        sleep(min(1, every - (clock() - start)))
+        try:
+            if path.stat().st_mtime >= start:
+                return
+        except OSError:
+            pass
 
 
 def beat_file(state: Path) -> Path:
@@ -114,7 +129,7 @@ def loop(config, state: Path, tick, every: int = EVERY, rounds: int = 0, mail=No
     own mail (`mail`: a worker's question becomes a page in Chrome, #597), then beats. `failing(text)` is called once when the tick raised
     RAISES times in a row (the loop itself failing is a page, #605)."""
 
-    if not (os.environ.get('ORCA_TERMINAL_HANDLE') or os.environ.get('ORCA_AGENT_SESSION_ID')):
+    if not in_orca():
         print('dispatch loop: not inside an Orca terminal; worker-start would be refused. Use `dispatch ensure-loop`.', file=sys.stderr)
         return 2
     code_root = Path(os.environ.get('DISPATCH_CODE_ROOT') or ROOT)
@@ -143,7 +158,7 @@ def loop(config, state: Path, tick, every: int = EVERY, rounds: int = 0, mail=No
         n += 1
         if rounds and n >= rounds:
             return 0
-        time.sleep(every)
+        nap(state, every)
         if update_code():         # new code or config on main: start again with it (same process id, same Orca terminal)
             print('dispatch loop: main moved; restarting with the new code', file=sys.stderr, flush=True)
             (restart or _reexec)()
