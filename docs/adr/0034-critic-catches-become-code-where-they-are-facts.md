@@ -17,3 +17,9 @@ On #717 (PR #732) the critic found four Must-Fix that the implementor's own chec
 - Q1 B (install and doctor, no fallback): an implementor outside Pi, or on a machine set up later, would improvise again. Q1 C (a brief line only): leaves the broken install.
 - Q2 C (teach it, keep the convention): the ask-page race shows the class has a second instance.
 - Q3 B (the critic judges the red run): whether a rule can fail is a fact TLC prints and needs no judgement. Q3 C (a lesson only).
+
+## Round 2 (owner, 7 Dec 2026)
+
+4. **A retired process or file format ships its old files (Q4 A).** The implementor's brief and the critic's rubric: a fixture of the old on-disk files and a tick test over them; missing is a Must-Fix. A script that detects retired formats (B) is the step if the critic misses one again.
+5. **Every message path has an end-to-end test (Q5 A).** A rubric line: a change that adds or moves a path a message takes between actors has one test from the sender to what the owner sees.
+6. **One PR** for all of it (Q6 B, the owner's pick over three parallel tickets).
