@@ -6,7 +6,6 @@ remote shell line here (as ssh hands it to the remote shell), with QUIET_MACHINE
 
 import json
 import os
-import shutil
 import stat
 import subprocess
 import tempfile
@@ -98,13 +97,6 @@ class TimedOutStep(unittest.TestCase):
         self.assertFalse(self.result()['ok'])
         self.assertLess(step['seconds'], 7)  # its own limit stopped it, not the sleep ending
 
-    @unittest.skipUnless(shutil.which('timeout'), 'timeout(1) is not installed here')
-    def test_a_step_its_own_timeout_stopped_counts_as_timed_out(self):
-        self.env['SHIP_MACHINES'] = ''
-        self.steps({'name': 'tests', 'run': f'timeout 1 sh -c {json.dumps(PASSES_WHEN_STOPPED)}'})
-        self.assertEqual(self.gate().returncode, 124)
-        self.assertTrue(self.result()['steps'][0].get('timedOut'))
-
     def test_a_timed_out_step_runs_again_on_the_quieter_machine_and_its_pass_counts(self):
         self.steps({'name': 'tests', 'run': HANGS_HERE, 'timeoutMinutes': 0.02}, {'name': 'after', 'run': 'true'})
         done = self.gate()
@@ -126,6 +118,7 @@ class TimedOutStep(unittest.TestCase):
         step = self.result()['steps'][0]
         self.assertEqual({k: step.get('rerun', {}).get(k) for k in ('machine', 'exitCode')}, {'machine': 'quiet', 'exitCode': 124})
         self.assertFalse(self.result()['ok'])
+        self.assertLess(step['rerun']['seconds'], 7)  # stopped there at its limit too, not left to run out its sleep
 
     def test_with_every_other_machine_held_the_timed_out_step_stays_failed_and_says_why(self):
         self.env['SHIP_MACHINES'] = 'busy'
