@@ -196,6 +196,13 @@ class NestedPackages(unittest.TestCase):
         self.assertIn('AssertionError', got.slices[0]['red'])
         self.assertEqual(got.slices[0]['green'], 'passes at head')
 
+    def test_an_assertion_whose_values_quote_a_missing_module_message_is_still_a_red(self):
+        self.add_vitest_package()
+        runs = Runs(red='AssertionError: Lists differ: ["fails for a missing import (Error [ERR_MODULE_NOT_FOUND]: Cannot find package \'orca\')"] != []')
+        got = self.check(body(test='pkg/a/test/x.test.ts::reads x'), runs)
+        self.assertEqual(got.problems, [])
+        self.assertEqual(got.slices[0]['green'], 'passes at head')
+
     def test_a_missing_module_of_the_code_under_test_is_still_a_problem(self):
         self.add_vitest_package()
         runs = Runs(red="Error: Cannot find module '../src/x.js' imported from test/x.test.ts")
