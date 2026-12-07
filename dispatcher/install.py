@@ -127,6 +127,26 @@ def subagent_items() -> List[Item]:
     return [('pi subagent models', f'{", ".join(wrong)} not pinned in {path}', fix)]
 
 
+def subagent_package_items() -> List[Item]:
+    """npm:pi-subagents is in Pi's packages on every machine (ADR 0034): without it a worker has no reviewer tool for its critic. Pi
+    installs a configured package on its next start; the other packages and settings are kept."""
+    from . import doctor
+    path = doctor.pi_settings()
+    if doctor.reviewer_tool_installed(path):
+        return []
+    try:
+        json.loads(path.read_text() or '{}') if path.exists() else {}
+    except ValueError as err:
+        return [('pi reviewer tool', f'{path} is not JSON ({err})', None)]
+
+    def fix():
+        d = json.loads(path.read_text() or '{}') if path.exists() else {}
+        d['packages'] = [*(d.get('packages') or []), doctor.REVIEWER_PACKAGE]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(d, indent=2) + '\n')
+    return [('pi reviewer tool', doctor.REVIEWER_MISSING, fix)]
+
+
 DREAM_NAME = 'GOD dream'
 
 
@@ -512,7 +532,8 @@ def has_setup(repo: Path) -> bool:
 
 def drift(slugs: List[str]) -> List[Item]:
     sf = sf_dir()
-    items = [*pi_items(sf), *claude_items(sf), *rules_items(), *subagent_items(), *automation_items(), *god_items(sf), *opener_items(sf), *sf_current_items(sf), *worker_tool_items(sf), *node_items(sf), *grill_css_items(sf)]
+    items = [*pi_items(sf), *claude_items(sf), *rules_items(), *subagent_items(), *subagent_package_items(), *automation_items(), *god_items(sf),
+             *opener_items(sf), *sf_current_items(sf), *worker_tool_items(sf), *node_items(sf), *grill_css_items(sf)]
     setups, error = orca_setups() if slugs else ([], '')
     for slug in slugs:
         items += repo_items(slug, setups, error)

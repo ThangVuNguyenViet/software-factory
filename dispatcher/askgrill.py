@@ -7,7 +7,6 @@ a link, never another issue's body."""
 from __future__ import annotations
 
 import html
-import json
 import re
 import time
 from pathlib import Path
@@ -67,7 +66,7 @@ def create(state, ask: dict) -> Path:
         (session / 'review').mkdir(exist_ok=True)
         (session / 'review' / 'index.html').write_text(picture)
         st['review'] = {'title': ask.get('title') or ask['question'], 'version': '1', 'at': now}
-    (session / 'state.json').write_text(json.dumps(st, indent=1) + '\n')
+    rs.write_new_state(session, st)
     (session / 'events.jsonl').touch()
     return session
 

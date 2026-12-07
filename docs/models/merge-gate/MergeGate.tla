@@ -9,6 +9,9 @@ EXTENDS Naturals
 \* overlap: this PR's change and main's new commits touch the same lines (a real overlap); only GitHub's merge can tell.
 \* conflict without overlap stands for what GitHub's update can fix: a branch refused as out of date, or a stale conflicting read.
 CONSTANTS PROPOSED, UPDATE
+\* Red: the name of the rule whose guard is taken out ("none" in the checked config). Each red/<Rule>.cfg sets it, and
+\* tests/test_model_red_twins.py checks that TLC then reports that rule broken (ADR 0034: a rule no twin breaks proves nothing).
+CONSTANT Red
 VARIABLES phase, conflict, overlap, ticked, approved, moves, bad, wasted
 vars == <<phase, conflict, overlap, ticked, approved, moves, bad, wasted>>
 
@@ -42,7 +45,7 @@ OwnerMerge == phase \in {"waiting", "updating"} /\ ~approved /\ approved' = TRUE
     /\ UNCHANGED <<phase, conflict, overlap, ticked, moves, bad, wasted>>
 
 \* handler: bin/dispatch#tick_task, bin/dispatch#merge_failed, bin/dispatch#hand_back_conflict
-TryMerge == phase = "waiting" /\ approved /\ (~conflict \/ ~UPDATE \/ overlap)
+TryMerge == phase = "waiting" /\ (approved \/ Red = "MergedOnlyOnMerge") /\ (~conflict \/ ~UPDATE \/ overlap)
     /\ (IF conflict THEN Handback ELSE (phase' = "merged" /\ UNCHANGED wasted))
     /\ bad' = (bad \/ (~PROPOSED /\ conflict))
     /\ UNCHANGED <<conflict, overlap, ticked, approved, moves>>

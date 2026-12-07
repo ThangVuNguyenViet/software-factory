@@ -147,6 +147,19 @@ class Install(unittest.TestCase):
         self.assertEqual(got['subagents']['agentOverrides']['reviewer']['model'], 'anthropic/claude-opus-5-5')
         self.assertNotIn('pi subagent', self.run_install('--check').stdout)
 
+    def test_the_critics_reviewer_tool_is_added_to_pis_packages_and_other_packages_kept(self):
+        # sf#755: npm:pi-subagents was missing from the Mac's packages, so a worker had no subagent tool for its critic
+        settings = self.home / '.pi' / 'agent' / 'settings.json'
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(json.dumps({'packages': ['npm:pi-memory', {'source': 'git:github.com/x/y'}], 'theme': 'dark'}))
+        self.assertIn("pi reviewer tool: the critic's reviewer tool (pi-subagents) is not installed in Pi", self.run_install('--check').stdout)
+        self.assertIn('fixed: pi reviewer tool', self.run_install().stdout)
+        got = json.loads(settings.read_text())
+        self.assertEqual((got['packages'], got['theme']), (['npm:pi-memory', {'source': 'git:github.com/x/y'}, 'npm:pi-subagents'], 'dark'))
+        self.assertNotIn('pi reviewer tool', self.run_install('--check').stdout)
+        settings.write_text(json.dumps({'packages': [{'source': 'npm:pi-subagents@0.9.1'}]}))
+        self.assertNotIn('pi reviewer tool', self.run_install('--check').stdout)
+
     def test_the_dream_automation_is_made_once_on_the_mac_with_its_precheck(self):
         god = self.home / '.orca' / 'bots' / 'god'
         god.mkdir(parents=True)        # brother-vm keeps GOD's state folder too, but not its chat: no automations there (6 Dec 2026)

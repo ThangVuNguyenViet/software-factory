@@ -1,0 +1,6 @@
+{
+ "Guard.cfg": {
+  "CleanupKeepsUnpushed": "today.cfg",
+  "WorkspaceKeptWhileOpen": "today.cfg"
+ }
+}

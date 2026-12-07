@@ -10,6 +10,9 @@
 \* comment) and a second run repeat that message once; the task moves once.
 \* (not checked here) grill-with-ui server.mjs, another repo, - saves the click to events.jsonl and runs on-send.json's argv; its own tests cover it
 EXTENDS Naturals
+\* Red: the name of the rule whose guard is taken out ("none" in the checked config). Each red/<Rule>.cfg sets it, and
+\* tests/test_model_red_twins.py checks that TLC then reports that rule broken (ADR 0034: a rule no twin breaks proves nothing).
+CONSTANT Red
 VARIABLES saved, server, runner, acted, carried, handled, atGate
 vars == <<saved, server, runner, acted, carried, handled, atGate>>
 
@@ -27,11 +30,11 @@ TickRuns == saved /\ ~handled /\ runner = "none" /\ runner' = "tick" /\ UNCHANGE
 \* handler: dispatcher/reviewsession.py#handle, bin/dispatch#answer_review
 \* every carry-out is counted; a task already off the gate is refused (answer_review: "no longer waiting for a merge answer")
 CarryOut == runner /= "none" /\ ~acted /\ acted' = TRUE
-            /\ carried' = (IF atGate THEN carried + 1 ELSE carried) /\ atGate' = FALSE
+            /\ carried' = (IF atGate \/ Red = "AnswerCarriedOutOnce" THEN carried + 1 ELSE carried) /\ atGate' = FALSE
             /\ UNCHANGED <<saved, server, runner, handled>>
 
 \* handler: dispatcher/reviewsession.py#_handle_pending
-MarkHandled == runner /= "none" /\ acted /\ handled' = TRUE /\ runner' = "none" /\ acted' = FALSE /\ UNCHANGED <<saved, server, carried, atGate>>
+MarkHandled == runner /= "none" /\ (acted \/ Red = "HandledMeansCarriedOut") /\ handled' = TRUE /\ runner' = "none" /\ acted' = FALSE /\ UNCHANGED <<saved, server, carried, atGate>>
 
 HookCrashes == runner = "hook" /\ runner' = "none" /\ acted' = FALSE /\ UNCHANGED <<saved, server, carried, handled, atGate>>
 

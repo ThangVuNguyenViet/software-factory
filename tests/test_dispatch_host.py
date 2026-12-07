@@ -7,7 +7,7 @@ from dispatcher import host, launchd
 from tests.test_dispatch_tracer import Dispatch
 
 
-class Host(Dispatch):
+class HostLoop(Dispatch):
     def setUp(self):
         super().setUp()
         self.seed()
@@ -19,6 +19,8 @@ class Host(Dispatch):
         for k in extra:
             self.addCleanup(os.environ.pop, k, None)
 
+
+class Host(HostLoop):
     def test_ensure_loop_opens_one_orca_terminal_running_the_loop(self):
         done = self.run_cli('ensure-loop')
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -61,7 +63,7 @@ class Host(Dispatch):
         self.assertEqual(launchd.build(dry_run=True)['ProgramArguments'][-2:], ['tick', '--dry-run'])
 
 
-class UpdateCode(Host):
+class UpdateCode(HostLoop):
     """4 Dec 2026: the loop is one long-lived process, so merged code and dispatcher.yaml edits never took effect."""
     def repo(self):
         import subprocess
