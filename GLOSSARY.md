@@ -145,7 +145,7 @@ A page that waits on the owner: a grill page, a review page or a question page, 
 _Avoid_: card, UI
 
 **Page keeper**:
-The dispatcher's check, every 30 seconds in its own process beside the ticks (ADR 0035), that every owner page on the waiting list answers from the Mac; it serves a dead page again from its session folder and reopens a dropped tunnel.
+The dispatcher's check, every 30 seconds in its own process beside the ticks (ADR 0036), that every owner page on the waiting list answers from the Mac; it serves a dead page again from its session folder and reopens a dropped tunnel.
 _Avoid_: watchdog, monitor
 
 **Workspace**:
@@ -167,7 +167,7 @@ Everything the dispatcher's loop does between two fast ticks: the tick, its mail
 _Avoid_: iteration
 
 **Housekeeping**:
-The slow upkeep every 10 minutes (worktree cleanup on each machine over ssh, the rules sync, install, outcomes, weekly metrics, wiki lint, doctor). It runs in its own process beside the ticks, never between them (ADR 0035).
+The slow upkeep every 10 minutes (worktree cleanup on each machine over ssh, the rules sync, install, outcomes, weekly metrics, wiki lint, doctor). It runs in its own process beside the ticks, never between them (ADR 0036).
 _Avoid_: maintenance job
 
 **Command module**:

@@ -1,9 +1,9 @@
 # Keep the dispatcher's fast tick near one minute (sf#774)
 
 On the Mac, the dispatcher's fast tick ran every 2 to 5.5 minutes instead of about once a minute, so a dead owner page waited that long before it came back. One loop round did everything in a row and then slept 60 s. Under this change:
-- housekeeping and the page keeper run in their own processes beside the ticks (ADR 0035);
+- housekeeping and the page keeper run in their own processes beside the ticks (ADR 0036);
 - each worker's state comes from the worker list the tick already reads;
-- a tick starts on the minute, with 15 s of rest after an overrun (ADR 0036);
+- a tick starts on the minute, with 15 s of rest after an overrun (ADR 0037);
 - every tick records how long each of its parts took, and a loop that stays slow files one fix issue.
 
 The research is in `docs/research/tick-speed-2026-12-07.md`, and the picture is `docs/tick-speed-visual.html` (today and the proposal as waterfalls).
@@ -24,7 +24,7 @@ The owner's words on the issue: "The dispatcher's fast tick takes 2 to 5.5 minut
 
 ## Locked decisions
 
-### Q1. Housekeeping runs beside the ticks, as its own process (ADR 0035)
+### Q1. Housekeeping runs beside the ticks, as its own process (ADR 0036)
 
 | Option | UX | Correct | Risk | Cost |
 | --- | --- | --- | --- | --- |
@@ -38,7 +38,7 @@ Rejected:
 
 The remaining risk in A: wt-cap could remove a workspace in the same moment a tick starts a worker in it. wt-cap already deletes only merged worktrees of closed tasks (ADR 0030), and a closed task never starts a worker.
 
-### Q2. The page keeper runs every 30 s, as its own process (ADR 0035)
+### Q2. The page keeper runs every 30 s, as its own process (ADR 0036)
 
 | Option | UX | Correct | Risk | Cost |
 | --- | --- | --- | --- | --- |
@@ -50,7 +50,7 @@ Rejected:
 - B would make the keeper die with the server it is meant to restart.
 - C would keep a dead page waiting for a whole tick and the rest that follows it.
 
-### Q4. A tick starts 60 s after the last one started; after an overrun, 15 s of rest (ADR 0036)
+### Q4. A tick starts 60 s after the last one started; after an overrun, 15 s of rest (ADR 0037)
 
 | Option | UX | Correct | Risk | Cost |
 | --- | --- | --- | --- | --- |
@@ -62,7 +62,7 @@ Rejected:
 - B would run back-to-back ticks in a slow hour, against the 5,000 GitHub calls an hour that the owner's account shares with every worker.
 - C is the cause of the 2 to 3 minute gaps.
 
-### Q5. Every tick is timed; a loop that stays slow files one fix issue (ADR 0036)
+### Q5. Every tick is timed; a loop that stays slow files one fix issue (ADR 0037)
 
 | Option | UX | Correct | Risk | Cost |
 | --- | --- | --- | --- | --- |

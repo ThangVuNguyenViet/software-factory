@@ -1,4 +1,4 @@
-# 0035. Housekeeping and the page keeper run beside the fast tick, never inside its round
+# 0036. Housekeeping and the page keeper run beside the fast tick, never inside its round
 
 Date: 2026-12-07. Decided by: the owner, on the sf#774 grill page (accepted Q1 A and Q2 A).
 

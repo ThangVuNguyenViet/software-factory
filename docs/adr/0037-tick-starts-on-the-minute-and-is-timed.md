@@ -1,4 +1,4 @@
-# 0036. A fast tick starts on the minute, and every tick is timed
+# 0037. A fast tick starts on the minute, and every tick is timed
 
 Date: 2026-12-07. Decided by: the owner, on the sf#774 grill page (accepted Q4 A and Q5 B).
 
