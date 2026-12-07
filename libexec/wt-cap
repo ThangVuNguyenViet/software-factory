@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """wt-cap: keeps a machine under its worktree cap by deleting finished worktrees (ADR 0011, item 172, sf#521; ADR 0030, sf#701).
 
-  wt-cap [--repo DIR] [--cap N] [--dry-run] [--orca] [--state DIR] [--hold TASK_OR_PATH ...]
+  wt-cap [--repo DIR] [--cap N] [--dry-run] [--orca] [--state DIR] [--hold TASK_OR_PATH ...] [--disk-hold]
   wt-cap --open-task SELECTOR [--environment E]
 
 A dispatcher task's workspace (the folder Orca names <repo>-<n>-<role>, or a branch <prefix>/<repo>-<n>-<role>) is judged by its task,
@@ -33,6 +33,11 @@ waiting page's orphan is kept like any workspace. When Orca's list fails, is cut
 worktree counts as an orphan that run.
 Not seen by the orphan rule: a file deletion (only its folder's time changes) and ignored files (.env, node_modules, build output),
 which the patch does not hold either. A patch or bundle that git cannot write (a stale index.lock) keeps the orphan.
+--disk-hold (ADR 0038, sf#827: the dispatcher passes it when the machine's capacity check still holds for disk after a normal pass):
+after the normal pass, `pnpm store prune` (WT_CAP_PNPM replaces pnpm), then the untracked build output (build/, .dart_tool/,
+test-results/, playwright-report/, at any depth outside node_modules, only a folder with no tracked file) of every worktree whose Orca agent is idle: none
+working and none active for an hour (`orca worktree ps`), a worktree Orca does not list having none. The main checkout and the
+current worktree keep theirs, and nothing is deleted when Orca's answer is missing, cut short, or does not name the main checkout.
 --dry-run prints `would delete` lines and changes nothing. --cap N (default WT_CAP, else 12) makes it report `over cap` when the
 worktrees left still exceed N; it never deletes an unmerged worktree to get under the cap.
 WT_CAP_GH replaces the gh binary (tests). Exit 0 always except 2 when DIR is not a git repository (and --open-task's 1 and 3).
@@ -370,6 +375,115 @@ def remove_orphan(repo, path, branch, days, folder):
     return 1
 
 
+BUILD_OUTPUT = ('build', '.dart_tool', 'test-results', 'playwright-report')
+IDLE_HOURS = 1.0
+QUIET_STATES = ('done', 'idle')     # an agent at its prompt; any other state (working, waiting, one Orca adds later) counts as working
+
+
+def agents_active(main, hours=IDLE_HOURS):
+    """({real path: True when an agent in it is working, or was active within `hours`}, None) from `orca worktree ps --json`, or
+    (None, why) when the answer cannot be trusted to name every worktree (Orca failed, the page was cut short, no main checkout).
+    A worktree Orca does not list (an orphan) has no agent."""
+    import time
+    try:
+        done = subprocess.run([os.environ.get('WT_CAP_ORCA', 'orca'), 'worktree', 'ps', '--json', '--limit', '100000'],
+                              capture_output=True, text=True, check=False, timeout=60)
+        result = json.loads(done.stdout).get('result') or {} if done.returncode == 0 else None
+        rows = result.get('worktrees') if isinstance(result, dict) else None
+    except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired):
+        rows = None
+    if not isinstance(rows, list):
+        return None, 'orca worktree ps gave no answer'
+    if result.get('truncated') or 'local' in ((result.get('hostScope') or {}).get('omittedHostIds') or []):
+        return None, 'orca worktree ps is cut short'
+    since = (time.time() - hours * 3600) * 1000      # Orca's times are in milliseconds
+    out = {}
+    for r in rows:
+        if isinstance(r, dict) and r.get('path'):
+            agents = [a for a in r.get('agents') or [] if isinstance(a, dict)]
+            out[os.path.realpath(r['path'])] = any(a.get('state') not in QUIET_STATES
+                                                   or max(a.get('updatedAt') or 0, a.get('stateStartedAt') or 0) > since for a in agents)
+    if os.path.realpath(main) not in out:
+        return None, 'Orca does not list the main checkout'
+    return out, None
+
+
+def build_output(path):
+    """The worktree's build output folders (BUILD_OUTPUT, at any depth, node_modules and .git skipped) that hold no tracked file,
+    relative to it."""
+    tracked = set()
+    for rel in git(path, 'ls-files', '-z').stdout.split('\0'):
+        parts = rel.split('/')[:-1]
+        tracked.update('/'.join(parts[:i]) for i in range(1, len(parts) + 1))
+    found = []
+    for root, dirs, _ in os.walk(path):
+        rel_root = os.path.relpath(root, path)
+        for d in list(dirs):
+            rel = d if rel_root == '.' else f'{rel_root}/{d}'
+            if d in BUILD_OUTPUT and rel not in tracked and not os.path.islink(os.path.join(root, d)):
+                found.append(rel + '/')
+            if d in BUILD_OUTPUT or d in ('node_modules', '.git'):
+                dirs.remove(d)
+    return sorted(found)
+
+
+def folder_mb(path):
+    total = 0
+    for root, _, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.lstat(os.path.join(root, f)).st_size
+            except OSError:
+                pass
+    return total / 1e6
+
+
+def pnpm_binary():
+    import shutil
+    for cand in (os.environ.get('WT_CAP_PNPM'), shutil.which('pnpm'), '~/.local/share/pnpm/pnpm', '~/Library/pnpm/pnpm'):
+        if cand and os.access(os.path.expanduser(cand), os.X_OK):
+            return os.path.expanduser(cand)
+    return None
+
+
+def disk_hold(repo, items, here, dry_run):
+    """ADR 0038, sf#827: the machine still holds for disk after the normal pass. Prune the pnpm store, then delete the untracked build
+    output of every worktree whose Orca agent is idle (the main checkout and this worktree never; nothing when Orca gives no answer)."""
+    import shutil
+    pnpm = pnpm_binary()
+    if not pnpm:
+        print('pnpm store prune skipped: no pnpm on this machine')
+    elif dry_run:
+        print('would run pnpm store prune')
+    else:
+        try:
+            done = subprocess.run([pnpm, 'store', 'prune'], cwd=repo, capture_output=True, text=True, check=False, timeout=600)
+            print('pnpm store prune: ' + ('done' if done.returncode == 0 else f'exit {done.returncode}: {(done.stderr or done.stdout).strip()[:200]}'))
+        except (OSError, subprocess.TimeoutExpired) as e:
+            print(f'pnpm store prune failed: {e}')
+    active, why = agents_active(items[0][0])
+    if active is None:
+        print(f'build output kept: {why}')
+        return
+    for path, _ in items[1:]:
+        real = os.path.realpath(path)
+        if real == here or not os.path.isdir(path):
+            continue
+        found = build_output(path)
+        if not found:
+            continue
+        if active.get(real):
+            print(f'keep build output in {path}: agent active')
+            continue
+        mb = sum(folder_mb(os.path.join(path, d)) for d in found)
+        if dry_run:
+            print(f'would delete build output in {path}: {", ".join(found)} ({mb:.0f} MB)')
+            continue
+        for d in found:
+            shutil.rmtree(os.path.join(path, d), ignore_errors=True)
+        print(f'deleted build output in {path}: {", ".join(found)} ({mb:.0f} MB)')
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--repo', default='.')
@@ -382,7 +496,8 @@ def main():
                     help='the dispatcher state whose waiting pages and questions hold their workspaces')
     ap.add_argument('--hold', action='append', default=[], metavar='TASK_OR_PATH', help='a waiting page\'s task (owner/repo#n) or folder')
     ap.add_argument('--open-task', metavar='SELECTOR', help='exit 0 and print the task when SELECTOR is an open task\'s workspace')
-    ap.add_argument('--disk-hold', action='store_true', help='STUB(sf#827)')
+    ap.add_argument('--disk-hold', action='store_true', help='the machine holds for disk: after the normal pass, pnpm store prune and '
+                    'delete untracked build output in worktrees whose agent is idle (sf#827)')
     ap.add_argument('--environment', help='with --open-task: the machine the folder is on')
     args = ap.parse_args()
     if args.open_task:
@@ -441,6 +556,8 @@ def main():
             deleted, line = remove(args.repo, path, branch, force, args.orca)
             print(line)
             left -= deleted
+    if args.disk_hold:
+        disk_hold(args.repo, items, here, args.dry_run)
     if left > args.cap:
         print(f'over cap: {left} worktrees, cap {args.cap}')
     return 0
