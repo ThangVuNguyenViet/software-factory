@@ -6,10 +6,12 @@
 \* task's step or approvals is in neither a handler nor an `outside` line below.
 \*
 \* Bounds: one task; at most MaxRework returns (checked with 2; dispatcher.yaml max_rework is 3, and the cap works the same at any value).
-\* A stacked PR is never docs-only in the model. Left out: earned autonomy (trusted_merge), a failed merge,
+\* A stacked PR is never docs-only in the model. Left out: a failed merge,
 \* the owner's answer on a stopped task's card, the PR head moving at merge-gate, a step label set by hand (the guards put it back;
 \* libexec/lifecycle-events marks those moves as a resync), and screens found late in the PR (back_to_gate).
-\* outside: bin/dispatch#adopt_hand_merge - a PR merged by hand closes the task as Merge does
+\* outside: bin/dispatch#self_gates - software-factory work: the agent's own grill answer and the prototype gate are recorded by code (owner, 8 Dec 2026)
+\* outside: bin/dispatch#self_merge - software-factory work records approved:merge at a verified head with green checks; the check still runs first
+\* outside: bin/dispatch#adopt_hand_merge - a PR merged by hand: the task follows it to done
 \* outside: bin/dispatch#merge_failed - a failed merge or a moved head sends the task back to build or verify
 \* outside: bin/dispatch#hand_back_conflict - a PR that conflicts with main (seen by the pre-merge check or the merge) goes back to build; docs/models/merge-gate models it
 \* outside: bin/dispatch#back_to_gate - a UI PR without an approved prototype goes back to the prototype (the ui marking changed late)

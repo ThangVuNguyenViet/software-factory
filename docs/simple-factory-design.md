@@ -17,6 +17,7 @@ Six states: `design`, `waiting-spec`, `build`, `checks`, `waiting-merge`, `done`
 1. **One store.** The GitHub issue is the task: one `state:<name>` label, approvals as comments. Today GOD keeps its own copies (`items.json`, `needs-you.json`, `filed.json`, `asks`, `bounced`, `leftovers`, `item-links.json`) and `queue.mjs` mirrors them. GOD becomes thin: chat in, issue out, answers from the issue and the wiki.
 2. **One function moves a task: `advance(task, event)`.** Events are: worker done, owner answered, CI finished, PR merged. A slow safety tick calls the same function for every open task. It never infers state from five places, so there is no "reconcile" code.
 3. **A lease owns everything a worker creates.** Worker, workspace, processes and any page it serves. When the task closes or the lease expires, one `release(task)` removes all of it. A lost worker is a new worker on the same branch (this replaces `resume`). No sweepers, no keepers.
+   A lease is lost when its worker shows no progress (no model turn, no commit) for 1 hour after work is handed to it: the worker gets one nudge, and after 3 hours the lease expires and a new worker on the same branch is briefed from the issue (sf#901, proposed; PR #795's hand-back sat about 24 hours because both resume messages hit an Anthropic account refusal and nothing woke the worker again: `docs/research/handback-idle-901.md`).
 4. **One page server per machine, serving files by task id.** An owner page is a file plus an answer written as a comment. There is no per-page server to die or re-serve.
 5. **One machine, Orca the only spawner.** Add the VM back when a measured need exists (the Mac's 4 GB free disk is a real one; fix that first, with disk, not code).
 
@@ -63,3 +64,23 @@ Model the six states in TLA+ with the `statechart` skill and let TLC find the co
 1. Start on one machine: yes.
 2. GOD becomes stateless (chat in, issue out, answers from the issue and the wiki): yes.
 3. Freeze retro, judge, bench, weekly metrics and the self-fix loop until Done-when holds: yes.
+
+## Constraints
+- A worker handed work that shows no progress (no model turn, no commit) gets one nudge after 1 hour (sf#901, proposed).
+- Its lease expires after 3 hours with no progress, and a new worker starts on the same branch, briefed from the issue (sf#901, proposed).
+
+## GOD stays on Haiku (owner, 8 Dec 2026: "GOD needs to be Haiku")
+GOD's job is made small enough for Haiku, instead of moving GOD to a bigger model:
+- One command per kind of request: `work "<owner words>"` starts an Opus worker at once (ad hoc, no grill, no owner gate) for anything that is not a product feature; `idea "<owner words>"` files a product task; `status` prints the truth for every task (live or dead page, worker alive, machine) in one table.
+- GOD never says "I can't": every request maps to one of those commands. GOD never turns a fix, a check or a "verify" into a design session.
+- The judgement (diagnosis, design, root cause) is always the Opus worker's, never GOD's.
+- Built 8 Dec 2026: `~/.orca/bots/god/bin/god` (work, idea, status) and a 366-word SOUL.md (was 1,544; backup SOUL.md.pre-haiku3-20261208). The core (step 3) keeps `god` as GOD's only seam: when `dispatch` commands change, `god` changes with them and SOUL.md does not.
+
+## Principles above every other rule (owner, 8 Dec 2026)
+"1. primary paths should be easy flowy 2. any adhoc paths should be possible. I don't want a NO from the orchestrator, anywhere at all. I also don't want a quick shortcut fix, rather than looking at the problem as a whole and actually FIND THE ROOT CAUSE AND FIX. THE SPIRAL 1000+ commits is UNACCEPTABLE"
+
+1. **The primary path flows.** idea -> design session -> Approve spec -> build -> Merge, with nothing else asked of the owner and nothing for him to restart, re-serve or chase.
+2. **Any ad hoc path is possible.** GOD, the dispatcher, a page, a script or a check never answers the owner with a refusal. Every request ends with a worker doing it (`god work`). Code may refuse a *bad state* (for example, a merge without his decision) only by turning it into a question to him or into work for a worker, never into a dead end.
+3. **The invariant tests limit the factory's own code, never a request.** One store, no cleaners and the line budget fail a PR that adds code; they never stop a worker from doing what the owner asked.
+4. **Root cause, not shortcuts.** Every fix names its root cause, and the earlier fixes of the same kind, in the PR body. A failure of a kind seen before is fixed by changing the design that allows it, not by one more guard. If the honest fix is bigger than the ticket, the worker says so and does the bigger fix (or asks once), instead of patching.
+5. **The spiral is measured.** The weekly line in the owner's report: commits, fix commits, and net lines in the factory. The target is fewer each week until Done-when holds.
