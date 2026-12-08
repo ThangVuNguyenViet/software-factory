@@ -2,8 +2,11 @@
 like any worker, a second silent stop goes to GOD's chat, never to a factory fix issue; and a Waiting note counts whether it came as
 mail or is read from the worker's progress note in Orca. Driven through bin/dispatch event with the fake gh and orca of
 test_dispatch_tracer, on the real 8 Dec 2026 stop report of ctx_f12c60bf0848."""
+import json
 import sys
+import time
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -49,6 +52,25 @@ class StopOfGodsWorker(Dispatch):
         self.assertEqual(self.fixes(), [])
         self.assertFalse(self.actions(done)[-1]['handled'], done.stdout)     # the router hands the mail to GOD's chat
         self.assertEqual(len(self.asks_to(GODS)), 1)                         # asked once only
+
+    def progress(self, ctx, note, minutes_ago):
+        """The worker's progress note as Orca keeps it on this Mac (worker-show: progress, progressUpdatedAt), never mailed."""
+        db = self.db()
+        at = datetime.fromtimestamp(time.time() - minutes_ago * 60, timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+        db['orca']['workers'].setdefault(ctx, {'dispatchId': ctx, 'liveness': 'live'}).update(progress=note, progressUpdatedAt=at)
+        self.state_file.write_text(json.dumps(db))
+
+    def test_a_waiting_progress_note_in_orca_makes_a_stop_no_news_for_6_hours(self):
+        self.started()
+        self.progress(fixtests.CTX, 'Waiting: the full suite', 10)
+        done = self.run_stdin(fixtests.mail('escalation', fixtests.CTX, fixtests.NO_DONE))
+        self.assertTrue(self.actions(done)[-1].get('dropped'), done.stdout)
+        self.assertEqual(self.asks_to(fixtests.CTX), [])
+        self.assertEqual(self.fixes(), [])
+        self.progress(GODS, 'Waiting: the full suite', 7 * 60)
+        done = self.run_stdin(REAL)
+        self.assertTrue(self.actions(done)[-1].get('asked'), done.stdout)
+        self.assertEqual(len(self.asks_to(GODS)), 1)
 
 
 if __name__ == '__main__':
