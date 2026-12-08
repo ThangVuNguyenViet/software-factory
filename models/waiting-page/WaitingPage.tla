@@ -10,6 +10,7 @@
 \* Left out: a Mac page (its machine is the Mac, which never drops off for itself), a review page (served by the tick's own review
 \* server, sf#765), the first minute a worker gets to start its own page, and ask pages (they live on the Mac's ask server).
 \* outside: dispatcher/askpage.py#add_page - a page a session registers; it is listed until its session finishes, whatever the network does
+\* outside: bin/dispatch#required_checks - a CI-down line (sf#878) with no page behind it, like the machine outage line: it is rebuilt each tick while the check cannot run
 \* MachineDrops, MachineBack and OwnerAnswers have no handler: the network, and grill-with-ui's server.mjs (Send to Agent).
 EXTENDS TLC
 CONSTANT Mode            \* "today" or "proposed"
