@@ -9,16 +9,13 @@ the fake gh and Orca of test_dispatch_tracer; in the fake, the Mac's Orca knows 
 
 import json
 import socket
-import sys
-import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 import yaml
 
+from dispatcher import ledger
 from tests.test_dispatch_tracer import REPO, Dispatch, issue
-from dispatcher import ledger, workers
 
 FIXTURES = Path(__file__).resolve().parent / 'fixtures' / 'sf897'
 DISPATCHER_RUN = 'run_9846c507a3d5'      # dispatcher.yaml machines.<m>.run, the same for every machine
