@@ -47,7 +47,9 @@
   dispatch session "<owner request>" [--repo R] [--machine M]   GOD's walkthroughs, deep dives and research: one worker in the caller's (GOD's chat) Run,
                                                                briefed in his words, opened for him in Orca; no issue, steps or gates (sessions.jsonl)
   dispatch session-open <id> --url URL                         the session's page opens in the owner's Chrome
-  dispatch file-change "<what>" --repo R --from <session|ctx> [--file F] [--parent N --blocked-by #N|none]   a change out of a session becomes a step:grill issue (prints its url);
+  dispatch file-change "<what>" --repo R --from <session|ctx> [--file F] [--parent N --blocked-by #N|none] [--separate]   a change out of a session becomes a step:grill issue (prints its url);
+                                                               when an open file-change issue has the same cause it is linked there instead
+                                                               (prints {"linked": true, "url": ...}; sf#920); --separate files it as its own task;
                                                                the product repos' pre-push hook (libexec/push-guard) refuses any other push
   dispatch dream [--pending|--brief|--done]                    the nightly "GOD dream" automation: --pending is its precheck (exit 0 only on new owner
                                                                feedback), --brief its prompt, --done stamps the run (dispatcher/feedback.py)
@@ -2343,6 +2345,7 @@ def main(argv=None) -> int:
     ap_fc.add_argument('--settled', action='store_true', help='the filing session already grilled it with the owner: it arrives approved (ADR 0026)')
     ap_fc.add_argument('--decided', default='', help="--settled: the owner's decisions, in his words, for the state comment")
     ap_fc.add_argument('--machine', default=None, help='--settled: the machine the filing session runs on (default: this machine, ADR 0045)')
+    ap_fc.add_argument('--separate', action='store_true', help='its own task: never linked to an open issue of the same cause, and fold leaves it alone (sf#920)')
     ap_dc = sub.add_parser('design-check')
     ap_dc.add_argument('task')
     ap_dc.add_argument('--evidence', required=True, help='the design-os-designer evidence folder (build.mjs) with look-sheet.png (look.mjs)')
@@ -2585,10 +2588,14 @@ def main(argv=None) -> int:
                       'pass --machine <its name in dispatcher.yaml>', file=sys.stderr)
                 return 2
             out = sessions.file_change(Path(args.state), args.repo, args.change, args.origin, args.file, parent=args.parent, blocked_by=args.blocked_by,
-                                       route=args.route or ('route_settled' if args.settled else None))
+                                       route=args.route or ('route_settled' if args.settled else None), separate=args.separate,
+                                       settled=args.settled)
             if not out.get('ok'):
                 print(json.dumps(out))
                 return 1
+            if out.get('linked'):       # sf#920: the same cause is already an open issue; the report is on it, nothing new is filed
+                print(json.dumps(out))
+                return 0
             print(out['url'])
             if args.settled or args.parent:
                 return settle(config, args, int(out['url'].rstrip('/').rsplit('/', 1)[-1]))

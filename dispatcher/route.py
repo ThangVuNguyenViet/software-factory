@@ -83,12 +83,12 @@ def record(state: Path, idea: str, repo: str, to, why: str, origin: str, redirec
 
 
 def load(state: Path, folds: bool = False) -> list:
-    """The routing decisions; with folds, the fold guesses kept beside them too (sf#686)."""
+    """The routing decisions; with folds, the fold guesses and same-cause checks kept beside them too (sf#686, sf#920)."""
     try:
         rows = [json.loads(x) for x in log_path(state).read_text().splitlines() if x.strip()]
     except (OSError, ValueError):
         return []
-    return rows if folds else [r for r in rows if r.get('kind') != 'fold']
+    return rows if folds else [r for r in rows if r.get('kind') not in ('fold', 'same-cause')]
 
 
 def stats(state: Path, since: float = 0) -> dict:
@@ -208,6 +208,12 @@ def fold_prompt_for(row: dict) -> str:
     return fold_prompt(SimpleNamespace(number=number, title=title, body=body), [SimpleNamespace(**f) for f in row['facts']])
 
 
+def same_cause_prompt_for(row: dict) -> str:
+    """The same-cause question a recorded file-change check (sf#920; origin 'file-change from <where>') is asked again with."""
+    from .classify import same_cause_prompt
+    return same_cause_prompt(row['idea'], row.get('from', '')[len('file-change from '):], row['facts'])
+
+
 def replay(state: Path, ask: Callable[[str], dict]) -> dict:
     """The replay judge for routing (owner, 6 Dec 2026): each recorded decision is asked again with the facts it saw and the current
     guidance. The right answer is the owner's redirect when he made one, else the recorded decision. Per decision type (to an open
@@ -223,6 +229,9 @@ def replay(state: Path, ask: Callable[[str], dict]) -> dict:
         if r.get('kind') == 'fold':      # the fold guess (sf#686), asked again with the open tasks it saw
             kind = 'fold'
             got = str((ask(fold_prompt_for(r)) or {}).get('task') or 'new').lstrip('#')
+        elif r.get('kind') == 'same-cause':     # file-change's check (sf#920), asked again with the open issues it saw
+            kind = 'same-cause'
+            got = str((ask(same_cause_prompt_for(r)) or {}).get('issue') or 'new').lstrip('#')
         else:
             kind = 'new' if right == 'new' else 'open session'
             got = str((ask(prompt(title, body, r['facts'])) or {}).get('to') or 'new').lstrip('#')
