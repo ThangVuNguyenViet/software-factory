@@ -21,10 +21,11 @@ MARK = '<!-- dispatch:fix-signature '
 TAIL_LINES = 40
 
 # sf#881 (ADR 0043): the AI provider refused the model call for the machine's account (8 Dec 2026, brother-vm: Anthropic's 403
-# oauth_not_allowed_for_organization), or the model plugin has every account resting. The worker and its work are intact: it is waited
+# oauth_not_allowed_for_organization; the Mac's Pi, 401 Invalid API key, which Orca reports as failureKind notSignedIn), or the model
+# plugin has every account resting. The worker and its work are intact: it is waited
 # out and resumed (dispatcher/refusal.py), never asked and never filed. Tested before NO_DONE, which the same stop report also matches.
-REFUSED = re.compile(r'\b40[13]\b[^\n]*(?:permission_error|authentication_error)|oauth_not_allowed|OAuth authentication is currently '
-                     r'not allowed|has no account available until|every account is cooling down', re.I)
+REFUSED = re.compile(r'\b40[13]\b[^\n]*(?:permission_error|authentication_error|invalid api key)|oauth_not_allowed|OAuth authentication is '
+                     r'currently not allowed|has no account available until|every account is cooling down|"failureKind":\s*"notSignedIn"', re.I)
 NETWORK = re.compile(r'\b(?:ENOTFOUND|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN)\b(?:[^\n]*?\b((?:[a-z0-9-]+\.)+[a-z]{2,}))?', re.I)
 PROVIDER = re.compile(r'\b(?:HTTP |status |error )?(5\d\d)\b[^\n]*(?:overloaded|unavailable|bad gateway|internal server|gateway)|'
                       r'(?:overloaded|service unavailable|bad gateway)[^\n]*', re.I)
