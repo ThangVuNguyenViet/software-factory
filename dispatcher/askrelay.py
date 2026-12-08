@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from . import askpage, fixes, frontdesk, ledger, workers
+from . import askpage, fixes, frontdesk, ledger, refusal, workers
 
 TYPES = 'ask,escalation,decision_gate,status'     # mail that needs a person, and a worker's "Waiting:" status; worker_done is the router's
 WAITING = re.compile(r'^\s*waiting\b', re.I)
@@ -137,6 +137,8 @@ def relay(config, state: Path, mail: Optional[list] = None, argv: Optional[list]
         text = _text(msg)
         ctx = frontdesk.DISPATCH.search(json.dumps(msg))
         task, ref = frontdesk.owning(tasks, ctx.group(0) if ctx else None)
+        if ctx and not (str(msg.get('type') or '') == 'escalation' and fixes.REFUSED.search(text)):
+            refusal.cleared(state, ctx.group(0))       # sf#881: any mail from a refused worker that is not a refusal ends its wait
         if str(msg.get('type') or '') == 'status':
             note_status(state, ctx.group(0) if ctx else None, str(msg.get('subject') or ''))
             continue

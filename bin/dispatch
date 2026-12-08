@@ -106,6 +106,7 @@ from dispatcher import stack  # noqa: E402
 from dispatcher import contain  # noqa: E402
 from dispatcher import hotfiles  # noqa: E402
 from dispatcher import resume  # noqa: E402
+from dispatcher import refusal  # noqa: E402
 
 
 TASK_ACTIONS = {}    # task id -> [(action, why)] said this tick, for the change gate
@@ -312,7 +313,8 @@ def tick(config, state: Path) -> int:
         close_answered_asks(state, tasks)
         if not dryrun.active():
             clean_outbox(state)
-        askpage.write_waiting(state, list(WAITING) + outage_lines(state, waited))
+        refusal_turn(state, tasks)
+        askpage.write_waiting(state, list(WAITING) + outage_lines(state, waited) + refusal_lines(state))
         needsyou.write_links(state, tasks)      # sf#786: GOD's router links each task's item to its live session and PR
         keep_pages(state, tasks)
         tidy_pages(state, tasks)
@@ -333,6 +335,51 @@ def outage_lines(state: Path, waited: dict) -> list:
                       'title': f"{o['machine']}'s Orca has not answered since {since}",
                       'what': f'{n} task{"" if n == 1 else "s"} wait{"s" if n == 1 else ""} there. Check that the machine is on and its '
                               f'Orca is running (ssh {o["machine"]}, then open Orca); the line goes when it answers'})
+    return lines
+
+
+RESUME_REFUSED = ('Your last model call was refused by the AI account of this machine (a 401 or 403 from the provider, or every '
+                  'account resting). The dispatcher resumes you every 15 minutes while it lasts. Continue where you left off.\n')
+
+
+def refusal_turn(state: Path, tasks) -> None:
+    """sf#881 (ADR 0043): each worker the AI account refused gets a resume every 15 minutes while the refusal lasts. A worker whose
+    turn is seen running again leaves the wait (the resume worked); one no open task has, or Orca no longer knows, leaves it too. A
+    machine that does not answer is the outage's wait (ADR 0034): its workers are looked at again next tick."""
+    for dispatch in refusal.due(state):
+        task, ref = frontdesk.owning(tasks, dispatch)
+        if task is None or ref is None:
+            refusal.cleared(state, dispatch)
+            continue
+        if reach.down(ref.machine):
+            continue
+        try:
+            st = workers.status_or_gone(ref)
+            if st.stage == 'gone' or st.working:
+                refusal.cleared(state, dispatch)
+                continue
+            body = Path(state) / 'bounced' / f'{dispatch}-refused-resume.md'
+            body.parent.mkdir(parents=True, exist_ok=True)
+            body.write_text(RESUME_REFUSED)
+            workers.send(ref, 'Resume: the AI account refused your last call', body, task_id=task.id)
+        except workers.OrcaError as err:
+            print(json.dumps({'task': task.id, 'action': 'refused-resume-failed', 'why': str(err)[:300]}), file=sys.stderr, flush=True)
+            continue
+        refusal.resumed(state, dispatch)
+        said(task, 'refused-resume', dispatch=dispatch, machine=ref.machine)
+
+
+def refusal_lines(state: Path) -> list:
+    """sf#881 (ADR 0043): a machine whose AI account has refused its workers for 30 minutes is one line on the owner's waiting list,
+    gone when no worker there waits."""
+    lines = []
+    for r in refusal.lines(state):
+        n = r['tasks']
+        since = time.strftime('%H:%M on %d %b', time.localtime(r['since']))
+        lines.append({'key': f'refused:{r["machine"]}', 'task': None, 'url': '',
+                      'title': f"The AI provider has refused {r['machine']}'s account since {since}",
+                      'what': f'{n} task{"" if n == 1 else "s"} wait{"s" if n == 1 else ""} there and are resumed every 15 minutes. Check '
+                              f'the account\'s plan and sign-in on {r["machine"]}; the line goes when a resume works'})
     return lines
 
 
@@ -836,6 +883,14 @@ def failed(task, failure, log: str, ref, config, state: Path, quiet=False) -> No
         else:
             globals()['say'](task, action, **info)
     try:
+        if failure.kind == 'account':
+            # sf#881 (ADR 0043): the AI account refused the worker; its work is intact. Waited out and resumed by the tick, in a fix run
+            # too: nothing is filed and nothing asked
+            if ref is not None:
+                refusal.note(state, ref.machine, ref.dispatch, task.id if task is not None else None)
+            info = {'dispatch': ref.dispatch if ref else None, 'machine': ref.machine if ref else None}
+            say(task, 'account-wait', **info) if task is not None else print(json.dumps({'action': 'account-wait', **info}), flush=True)
+            return
         if task is not None and task.fix:
             say(task, 'fix-ignored', signature=failure.signature, why='a failure inside a fix run files nothing')
             return
@@ -1702,6 +1757,8 @@ def event_one(config, state: Path, text: str) -> tuple:
     """One mail -> (its JSON line, tick after). worker_done is recorded (role done, PR, review page); a heartbeat or nudge only ticks.
     Anything else (ask, escalation, decision_gate, an unknown worker) is handled:false, so the router lets GOD's chat see it."""
     mail = frontdesk.parse_mail(text)
+    if not (mail['type'] == 'escalation' and fixes.REFUSED.search(text)):
+        refusal.cleared(state, mail['dispatch'])        # sf#881: any mail from a refused worker that is not a refusal ends its wait
     if mail['type'] == 'status':      # "Waiting: <what>" before a worker ends its turn on a long run; never a page or a fix task
         subject = re.search(r'(?im)^subject:\s*(.*)$', text)
         noted = askrelay.note_status(state, mail['dispatch'], subject.group(1) if subject else text.strip().splitlines()[-1] if text.strip() else '')
