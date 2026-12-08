@@ -499,15 +499,17 @@ def kill_server(session: Path) -> None:
 
 
 def reap(state: Path, keep: set, now: Optional[float] = None) -> list:
-    """Stop the page servers no one needs (the tick): a session answered over GRACE_SECONDS ago, or one under review-sessions/ or
-    ask-sessions/ that is not in `keep` (the sessions still waiting on the owner). Returns the sessions stopped."""
+    """Stop the page servers no one needs (the tick): a session under review-sessions/ or ask-sessions/ that is not in `keep` and was
+    not answered in the last GRACE_SECONDS. A session in `keep` is never stopped, answered or not: on 8 Dec 2026 carehub#1267's page
+    was stopped five minutes after the owner's Merge while the merge still waited its turn behind PR #1241, so the page he came back
+    to was dead. Returns the sessions stopped."""
     now = now or time.time()
     out = []
     for parent in ('review-sessions', 'ask-sessions'):
         for session in sorted((Path(state) / parent).glob('*')):
             if not (session / 'server.json').exists() or _answered_lately(session, now) or busy(session):
                 continue
-            if str(session) in keep and not _finished(session):
+            if str(session) in keep:
                 continue
             pid = serves(session)
             if pid:
@@ -517,13 +519,6 @@ def reap(state: Path, keep: set, now: Optional[float] = None) -> list:
                 except OSError:
                     pass
     return out
-
-
-def _finished(session: Path) -> bool:
-    try:
-        return bool(read_state(session).get('finished'))
-    except (OSError, ValueError):
-        return False
 
 
 # ---- while the PR is updated with main (ADR 0031, #709; owner 7 Dec 2026: Merge stays on, never pinned to a head) ----
@@ -539,6 +534,26 @@ def live(state: Path, task) -> Optional[dict]:
     if not isinstance(got, dict) or not got.get('session') or not proc.alive(got.get('server_pid')):
         return None
     return got if _state_file(Path(got['session'])).exists() else None
+
+
+MERGE_WAIT = 'Merge approved'
+
+
+def merge_waits(state: Path, task, why: str) -> bool:
+    """The owner's Merge stands and the merge waits (its turn, a stack base, a red check): the open page says why at the top, so it never
+    reads "Merging." with nothing happening. True when the banner changed."""
+    got = live(state, task)
+    if got is None:
+        return False
+    text = f'{MERGE_WAIT}; not merged yet: {why}'
+    changed = []
+
+    def fn(st):
+        if st.get('intent') != text:
+            st['intent'] = text
+            changed.append(True)
+    patch_state(Path(got['session']), fn)
+    return bool(changed)
 
 
 def hold(state: Path, task, text: str) -> bool:

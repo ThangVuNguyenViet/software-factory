@@ -715,6 +715,19 @@ def keep_page(task, state: Path):
     return task
 
 
+def merge_wait_on_page(task, state: Path, why: str) -> None:
+    """The owner's Merge stands and the merge waits: the review page stays served (brought back when its server died) and says why at the
+    top (8 Dec 2026: carehub#1267's page died five minutes after his Merge while it waited its turn behind PR #1241). Never fails the tick."""
+    page = task.artifacts.get('review-page')
+    if dryrun.active() or not page or selfrun.factory(task.repo):
+        return
+    try:
+        served_url(task, page, state)
+        reviewsession.merge_waits(state, task, why)
+    except Exception as err:        # noqa: BLE001 -- the page is the owner's view; the merge still runs when its turn comes
+        print(f'dispatch: review page {task.id}: {type(err).__name__}: {err}', file=sys.stderr, flush=True)
+
+
 def merge_failed(task, err, config, state: Path):
     """The approved merge failed (#622, #633; owner, 6 Dec 2026). Never raises a MergeError out of the tick. A conflict with main goes back
     to build: the PR's build worker (resumed, else a fresh one on the PR branch, briefed from the issue) merges main, resolves and pushes,
@@ -1622,10 +1635,12 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
                 why = selfrun.stale_or_red(task, ci_green(task))
                 if why:
                     say(task, 'wait', why=why)
+                    merge_wait_on_page(task, state, why)
                     return 0
             waits = stack.merge_waits(task, tasks, ledger.gh)
             if waits:                   # the owner merges bottom-up (ADR 0028); his Merge stands and runs once the base merges
                 say(task, 'wait', why=waits)
+                merge_wait_on_page(task, state, waits)
                 return 0
             if int(task.artifacts.get(merge_fails_key(task)) or 0) >= merge.FAILS_BEFORE_OWNER:
                 say(task, 'wait', why=f'the merge failed {merge.FAILS_BEFORE_OWNER} times; waiting for the owner on its page')
@@ -1633,6 +1648,7 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
             after = merge.turn(task, tasks, MERGED_NOW, lambda other: stack.merge_waits(other, tasks, ledger.gh), pr_head)     # ADR 0035: one approved merge at a time per repo, oldest first
             if after:
                 say(task, 'wait', why=after)
+                merge_wait_on_page(task, state, after)
                 return 0
             try:      # every repo: gh pr merge --merge, never pinned; a PR with screen pairs gets its baseline commit first (sf#782)
                 baseline = merge.run(task.repo, task.artifacts['pr'], screens=bool(task.artifacts.get('ui-files')) and not task.docs_only)

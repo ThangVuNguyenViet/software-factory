@@ -171,6 +171,77 @@ class DeadServer(Gate):
         self.assertIn('questions', json.loads(urllib.request.urlopen(got['url'] + 'state', timeout=5).read()))
 
 
+@unittest.skipUnless(SERVER.is_file() and 'on-send.json' in SERVER.read_text(), 'grill-with-ui with the on-send hook is needed')
+class AnsweredWhileTheMergeWaits(Gate):
+    """8 Dec 2026: the owner pressed Merge on carehub#1267's page (PR #1307) at 17:39; the merge waited its turn behind PR #1241, which
+    conflicted with main, and the tick's reap stopped the page five minutes after his answer. Both waiting list and Needs you still
+    linked it, so the page he came back to was dead. The page stays up, says why the merge waits, and comes back when its server dies."""
+    def run_cli(self, *args, **kw):
+        with mock.patch.dict(os.environ, {'GRILL_WITH_UI': str(reviewsession.grill_home()), 'ORCA_CLI_COMMAND': str(self.bin / 'orca')}):
+            return super().run_cli(*args, **kw)
+
+    def server_up(self, got) -> bool:
+        try:
+            return 'questions' in json.loads(urllib.request.urlopen(got['url'] + 'state', timeout=5).read())
+        except OSError:
+            return False
+
+    def test_an_answered_page_stays_up_and_says_why_while_the_merge_waits_its_turn(self):
+        page = self.root / 'page'
+        page.mkdir()
+        (page / 'index.html').write_text('<html><body>review of the PR</body></html>')
+        base = {**block([worker('build', 'build')], {'pr': '11'}), 'url': 'https://x/issues/8#issuecomment-56'}
+        older = issue(number=8, step='merge-gate', labels=['approved:grill', 'approved:merge'], comments=[base])
+        self.seed(issue(step='merge-gate', labels=['approved:grill'],
+                        comments=[block([worker('build', 'build')], {'pr': '12', 'review-page': str(page)})]), older,
+                  prs={'12': pr(), '11': pr(head='c' * 40)})
+        self.merge_fails('HTTP 502')            # PR #11 keeps its turn and does not merge, as PR #1241 did
+        done = self.run_cli('tick')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        first = json.loads(self.info().read_text())
+        self.addCleanup(lambda: subprocess.run(['kill', str(json.loads(self.info().read_text())['server_pid'])], capture_output=True))
+        self.assertTrue(self.server_up(first))
+        done = self.run_cli('approve', f'{REPO}#7', 'merge', '--answer', 'Merge (review page)')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        session = Path(first['session'])
+        reviewsession.patch_state(session, lambda st: st.update(finished={'at': 'then', 'ts': time.time() - 3600, 'note': 'Merging.'}))
+        done = self.run_cli('tick')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.calls('gh', 'pr', 'merge', '12'), [], done.stdout + done.stderr + str(self.calls('gh', 'pr', 'merge')))
+        got = json.loads(self.info().read_text())
+        self.assertEqual(got['server_pid'], first['server_pid'])
+        self.assertTrue(self.server_up(got), done.stderr)            # answered an hour ago, still served while the merge waits
+        st = json.loads(urllib.request.urlopen(got['url'] + 'state', timeout=5).read())
+        self.assertTrue(st['intent'].startswith(reviewsession.MERGE_WAIT), st['intent'])
+        self.assertIn('PR #11', st['intent'])
+        os.kill(int(got['server_pid']), signal.SIGTERM)           # the server dies (a reboot, a kill) while the merge still waits
+        end = time.time() + 10
+        while time.time() < end and subprocess.run(['kill', '-0', str(got['server_pid'])], capture_output=True).returncode == 0:
+            time.sleep(0.1)
+        done = self.run_cli('tick')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        back = json.loads(self.info().read_text())
+        self.assertNotEqual(back['server_pid'], got['server_pid'])
+        self.assertTrue(self.server_up(back), done.stderr)
+
+
+class Reap(unittest.TestCase):
+    def test_a_kept_session_is_never_stopped_even_long_after_its_answer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session = Path(tmp) / 'review-sessions' / 'acme__app-7-aaaaaaaa'
+            session.mkdir(parents=True)
+            (session / 'server.json').write_text('{}')
+            (session / 'state.json').write_text(json.dumps({'questions': [], 'finished': {'ts': time.time() - 3600}}))
+            other = Path(tmp) / 'review-sessions' / 'acme__app-8-bbbbbbbb'
+            other.mkdir(parents=True)
+            (other / 'server.json').write_text('{}')
+            (other / 'state.json').write_text(json.dumps({'questions': [], 'finished': {'ts': time.time() - 3600}}))
+            with mock.patch.object(reviewsession, 'serves', return_value=999999), mock.patch.object(os, 'kill') as kill:
+                stopped = reviewsession.reap(Path(tmp), {str(session)})
+            self.assertEqual(stopped, [str(other)])
+            kill.assert_called_once_with(999999, 15)
+
+
 class PendingSession(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
