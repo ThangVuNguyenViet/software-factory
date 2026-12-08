@@ -95,3 +95,5 @@ export async function syncNeedsYou(run, orca) {
   if (results.length) await run(['needs-you', '--applied'], JSON.stringify(results))
   return results
 }
+
+export async function postReplies(replies, orca) {}
