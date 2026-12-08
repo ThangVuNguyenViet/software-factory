@@ -109,6 +109,16 @@ class SameCause(Dispatch):
         routes = [json.loads(l) for l in (self.home / 'routes.jsonl').read_text().splitlines()]
         self.assertEqual([(r['kind'], r['to']) for r in routes], [('same-cause', 5)])     # the replay bench scores it
 
+    def test_the_replay_asks_a_same_cause_check_again_and_routes_stay_apart(self):
+        self.seed(filed(5, self.RETRO, hours=30))
+        self.answer('{"issue": 5, "why": "same signature bug"}')
+        self.file()
+        done = self.run_cli('replay-routes')
+        self.assertEqual(done.returncode, 0, done.stderr[-300:])        # a same-cause row is no routing decision to rebuild a prompt from
+        got = json.loads(done.stdout)
+        self.assertEqual(got.get('same-cause'), {'cases': 1, 'right': 1, 'misses': []})
+        self.assertEqual(set(got), {'same-cause'})      # not counted as a routing decision
+
     def test_same_from_line_but_another_cause_files_a_new_issue(self):
         self.seed(filed(5, 'retro:acme/app#660', hours=40, title='Parallel PRs conflict'))
         self.answer('{"issue": null, "why": "parallel PRs conflicting is not a false friction signal"}')
