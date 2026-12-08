@@ -11,6 +11,8 @@ import sys
 import time
 from pathlib import Path
 
+from . import proc
+
 EVERY = 60                   # seconds between fast ticks: read the open task issues and act (owner, 4 Dec 2026: tick every minute)
 HOUSEKEEPING_EVERY = 600     # seconds between housekeeping rounds: wt-cap on both machines, the rules sync, wiki lint, doctor
 STALE = 30 * 60              # a heartbeat older than this means the loop is gone or stuck
@@ -195,9 +197,14 @@ def restarts(state: Path, now: float = None, record: bool = False) -> int:
 
 
 def ensure(state: Path, argv_prefix: list, workspace: str = None) -> dict:
-    """Open an Orca terminal running the loop unless the loop's heartbeat is fresh."""
+    """Open an Orca terminal running the loop unless the loop's heartbeat is fresh, or the loop that wrote it is still alive (a round
+    slower than STALE is a slow loop, not a gone one: on 8 Dec 2026 a loaded Mac made rounds take over 30 minutes and every ensure-loop
+    opened one more loop, three at once, each adding load and fighting for the tick lock)."""
     if fresh(state):
         return {'action': 'ensure-loop', 'running': True}
+    pid = beat_pid(state)
+    if pid and proc.alive(pid):
+        return {'action': 'ensure-loop', 'running': True, 'slow': True, 'pid': pid}
     cmd = ' '.join(_quote(a) for a in [*argv_prefix, 'loop'])
     log = Path(state) / 'loop.log'
     full = ['orca', 'terminal', 'create', '--worktree', workspace or os.environ.get('DISPATCH_LOOP_WORKSPACE', WORKSPACE),
@@ -211,6 +218,15 @@ def ensure(state: Path, argv_prefix: list, workspace: str = None) -> dict:
     except (ValueError, KeyError, TypeError):
         handle = None
     return {'action': 'ensure-loop', 'started': True, 'terminal': handle, 'restarts': restarts(state, record=True)}
+
+
+def beat_pid(state: Path):
+    """The pid of the loop that wrote the heartbeat, or None (a 'starting' beat, no beat)."""
+    try:
+        got = beat_file(state).read_text().split()[1]
+        return int(got)
+    except (OSError, ValueError, IndexError):
+        return None
 
 
 def _quote(a: str) -> str:
