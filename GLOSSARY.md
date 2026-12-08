@@ -147,8 +147,12 @@ A tick error the dispatcher notes but does not file yet, because an open softwar
 _Avoid_: snoozed, suppressed
 
 **Gone worker**:
-A worker Orca no longer knows: its run is not found (`run_not_found`) or the workspace it ran in was removed. On a status read, a resume or a send alike, the task gets a fresh session briefed from the issue (ADR 0023), logged once, never a fix issue (owner, 7 Dec 2026, sf#837, #843, #844; ADR 0041).
+A worker Orca no longer knows: the Mac's Orca has no record of it, or the workspace it ran in was removed. A `run_not_found` on binding a Run is first a wrong record, not a gone worker: the dispatcher re-reads the session from the Mac's Orca, corrects the record and tries once more, and only a session the Mac does not know is gone (owner, 8 Dec 2026, sf#897; ADR 0045). On a status read, a resume or a send alike, the task gets a fresh session briefed from the issue (ADR 0023), logged once, never a fix issue (owner, 7 Dec 2026, sf#837, #843, #844; ADR 0041).
 _Avoid_: dead worker, crashed worker, tick error
+
+**Dispatcher Run**:
+The one Orca Run on the Mac the dispatcher coordinates every worker through, on every machine (`dispatcher.yaml` names it per machine). It is the only Run the dispatcher binds; the number another machine's Orca shows for the same worker is that machine's own copy and is never recorded or bound (owner, 8 Dec 2026, sf#897; ADR 0045).
+_Avoid_: the VM's run, mirror run
 
 **GOD's worker**:
 A worker GOD starts itself for ad hoc work (PR triage, merges, ops). No dispatcher task owns it and it reports to GOD; GOD's worker starts add the Waiting note and worker_done lines to its brief in code (owner, 8 Dec 2026, sf#877).
