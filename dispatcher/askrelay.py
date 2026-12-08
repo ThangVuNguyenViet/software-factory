@@ -83,10 +83,23 @@ ASK_STOPPED = ('Orca reports that your turn ended without worker_done. If you ar
 SHOW_TIMEOUT = 20
 
 
+_SHOWN: dict = {}      # dispatch -> (read at, record): one stop report reads Orca once (critic on #914)
+SHOWN_FOR = 60
+
+
 def worker_show(dispatch: Optional[str]) -> dict:
-    """Orca's record of one worker (`orca orchestration worker-show --dispatch <ctx> --json`); {} when it cannot be read."""
+    """Orca's record of one worker (`orca orchestration worker-show --dispatch <ctx> --json`, concise: no handedOnTo chain, no machine;
+    workers.status raises on a failed read, where a stop report must go on); {} when it cannot be read. Read once a minute at most."""
     if not dispatch:
         return {}
+    kept = _SHOWN.get(dispatch)
+    if kept and time.time() - kept[0] < SHOWN_FOR:
+        return kept[1]
+    _SHOWN[dispatch] = (time.time(), _read_show(dispatch))
+    return _SHOWN[dispatch][1]
+
+
+def _read_show(dispatch: str) -> dict:
     try:
         done = subprocess.run(['orca', 'orchestration', 'worker-show', '--dispatch', dispatch, '--json'], capture_output=True, text=True,
                               check=False, timeout=SHOW_TIMEOUT)
@@ -106,9 +119,9 @@ def progress_waiting(dispatch: Optional[str], now: Optional[float] = None) -> bo
 
 
 def unowned_ref(dispatch: str) -> 'ledger.WorkerRef':
-    """A worker no task owns (GOD's own worker, sf#877): its Run and machine from Orca, so workers.send binds the Run first (ADR 0004)."""
-    found = worker_show(dispatch)
-    return ledger.WorkerRef(dispatch=dispatch, run=found.get('runId'), machine=found.get('server') or 'local', role='', step='')
+    """A worker no task owns (GOD's own worker, sf#877): its Run from Orca, so workers.send binds the Run first (ADR 0004). GOD starts its
+    workers on this Mac; worker-show names no machine, so a GOD worker elsewhere is not reached and its stop goes to GOD's chat."""
+    return ledger.WorkerRef(dispatch=dispatch, run=worker_show(dispatch).get('runId'), machine='local', role='', step='')
 
 
 def ask_stopped(state: Path, task, ref=None, dispatch: Optional[str] = None) -> bool:
