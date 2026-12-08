@@ -211,6 +211,42 @@ class Fixes(FrontDesk):
         self.assertIn('fix-not-loaded', done.stderr)
 
 
+MAIL = ROOT / 'tests' / 'fixtures' / 'mail'
+
+
+class AccountRefusal(unittest.TestCase):
+    """sf#881 (ADR 0043): a worker whose model call the AI account refused is not a worker that ended without worker_done. The
+    fixtures are the log tails of #880 and #881 verbatim (brother-vm, 8 Dec 2026, 06:18 and 06:24 UTC)."""
+
+    def test_the_880_and_881_stop_reports_are_an_account_refusal_not_a_factory_failure(self):
+        from dispatcher import fixes
+        for name in ('880-refused-stop.txt', '881-refused-stop.txt'):
+            with self.subTest(fixture=name):
+                got = fixes.classify((MAIL / name).read_text(), 'grill')
+                self.assertEqual((got.kind, got.factory, got.transient), ('account', False, False))
+
+    def test_each_known_refusal_wording_is_an_account_refusal(self):
+        from dispatcher import fixes
+        for text in (
+                'Error: 401 {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}',
+                'Error: 403 {"type":"error","error":{"type":"permission_error","message":"Your organization has been disabled."}}',
+                'multiprovider: provider anthropic has no account available until 06:42:10 (rate limit: every account is cooling down; retry)'):
+            with self.subTest(text=text):
+                self.assertEqual(fixes.classify('Worker ended without worker_done. Last output:\n' + text, 'build').kind, 'account')
+
+    def test_a_refused_worker_is_not_asked_whether_it_is_waiting(self):
+        import tempfile
+        from dispatcher import askrelay
+        with tempfile.TemporaryDirectory() as state:
+            self.assertEqual(askrelay.stop_verdict(Path(state), 'ctx_b6f60caff046', (MAIL / '881-refused-stop.txt').read_text()), 'other')
+
+    def test_a_stop_without_a_refusal_and_a_github_403_are_not_refusals(self):
+        from dispatcher import fixes
+        self.assertEqual(fixes.classify(NO_DONE, 'grill').kind, 'no-worker-done')
+        self.assertEqual(fixes.classify(NO_DONE + '\ngh: HTTP 403: Resource not accessible by integration', 'grill').kind, 'no-worker-done')
+        self.assertEqual(fixes.classify('Error: 529 overloaded_error: Overloaded').kind, 'provider')
+
+
 class StuckFix(StuckPrompt):
     def fixes(self):
         return [i for i in self.db()['issues'] if 'fix' in [l['name'] for l in i['labels']]]

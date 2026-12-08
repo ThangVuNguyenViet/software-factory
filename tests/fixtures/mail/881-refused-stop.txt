@@ -1,0 +1,25 @@
+──── From: TERM_17753E6A-E9DE-4989-859B-D57B2864B4A8 (term_17753e6a-e9de-4989-859b-d57b2864b4a8) [HIGH] (escalation) ────
+Subject: Worker stopped without reporting
+Worker term_17753e6a-e9de-4989-859b-d57b2864b4a8 ended its turn without sending worker_done for task "Get started's Go live screen (screens-home.tsx GoLiveScreen) reads the bot as on" (task_f46263381392).
+The Dispatch is still open. Answer it with your Orca CLI's `orchestration send --to dispatch:ctx_b6f60caff046 --subject "<topic>" --body "<guidance>"`, retry it, or stop the worker.
+If it is idle on purpose, leave it: its later idle turns are not reported until you write to it.
+Last output:
+Package Updates Available
+ Package updates are available. Run pi update --extensions
+ Packages:
+ - pi-multiprovider
+ - pi-background
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Error: 403 {"type":"error","error":{"type":"permission_error","message":"OAuth authentication is currently not allowed
+ for this
+ organization.","details":{"error_code":"oauth_not_allowed_for_organization"}},"request_id":"req_011ChmrLsnAFh3KUiyPtxg
+ yb"}
+ If this looks like a pi bug, /bug sends a report to the developers.
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+~/Workspace/carehub/worktrees/carehub/carehub-1255-grill (ThangVuNguyenViet/carehub-1255-grill)
+$0.000 (sub) 2.8%/1.0M (auto)                                                       (anthropic) claude-opus-5-5 • medium
+Full output: orchestration worker-read --dispatch ctx_b6f60caff046
+[Payload: {"taskId":"task_f46263381392","dispatchId":"ctx_b6f60caff046","handle":"term_17753e6a-e9de-4989-859b-d57b2864b4a8","stopReason":"finished"}]
+[Reply: orca orchestration reply --id msg_rest_0f8c336a90139a93b75532b3 --body "..."]
+────────────────────────────────────────────────────────────

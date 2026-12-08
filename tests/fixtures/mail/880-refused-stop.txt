@@ -1,0 +1,25 @@
+──── From: TERM_DDB1FBEA-6AF3-4842-A4B8-804F9E8FC7EE (term_ddb1fbea-6af3-4842-a4b8-804f9e8fc7ee) [HIGH] (escalation) ────
+Subject: Worker stopped without reporting
+Worker term_ddb1fbea-6af3-4842-a4b8-804f9e8fc7ee ended its turn without sending worker_done for task "The sweep ends a process of no task (outside every worktree) after X idle hours" (task_2a0163bf863c).
+The Dispatch is still open. Answer it with your Orca CLI's `orchestration send --to dispatch:ctx_c8fc4a004441 --subject "<topic>" --body "<guidance>"`, retry it, or stop the worker.
+If it is idle on purpose, leave it: its later idle turns are not reported until you write to it.
+Last output:
+│ 23-# workers (roles.research); the implementor's critic is the pi-subagents reviewer, pinned to Opus in            │
+ │ ~/.pi/agent/settings.json (bin/sf-install).                                                                        │
+ │ 24-worker:                                                                                                         │
+ │ ssh: Could not resolve hostname mac: Temporary failure in name resolution                                          │
+ │ grep: /home/azuraith/.ssh/config: No such file or directory                                                        │
+ ╰─── Wall: 0.05s · Timeout: 30s · Exit: 2 ───────────────────────────────────────────────────────────────────────────╯
+ Error: 403 {"type":"error","error":{"type":"permission_error","message":"OAuth authentication is currently not allowed
+ for this
+ organization.","details":{"error_code":"oauth_not_allowed_for_organization"}},"request_id":"req_011Chmr3NgDp8qacUt5ZV2
+ UJ"}
+ If this looks like a pi bug, /bug sends a report to the developers.
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+~/Workspace/software-factory/worktrees/software-factory/software-factory-800-build (ThangVuNguyenViet/software-factor...
+↑18 ↓4.0k R390k W64k $0.478 (sub) 7.2%/1.0M (auto)                                  (anthropic) claude-opus-5-5 • medium
+Full output: orchestration worker-read --dispatch ctx_c8fc4a004441
+[Payload: {"taskId":"task_2a0163bf863c","dispatchId":"ctx_c8fc4a004441","handle":"term_ddb1fbea-6af3-4842-a4b8-804f9e8fc7ee","stopReason":"finished"}]
+[Reply: orca orchestration reply --id msg_rest_bfd8baf606d70f2d8625b8ee --body "..."]
+────────────────────────────────────────────────────────────
