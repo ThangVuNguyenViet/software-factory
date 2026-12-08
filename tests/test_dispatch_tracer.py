@@ -56,6 +56,8 @@ elif args[:2] == ['issue', 'comment']:
     out = i['comments'][-1]['url'] + '\n'
 elif args[:2] == ['issue', 'view']:
     out = json.dumps({**issue(args[2]), 'body': issue(args[2]).get('body', ''), 'state': 'CLOSED' if issue(args[2]).get('closed') else 'OPEN'})
+    if flag('-q') == '.state':       # gh applies the jq filter itself
+        out = json.loads(out)['state'] + '\n'
 elif args[:1] == ['label']:
     pass
 elif args[:2] == ['issue', 'close']:

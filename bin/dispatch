@@ -1886,14 +1886,17 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
                 WAITING.append(gate_line(task, act.gate, url, reachable))
             return 0
         elif isinstance(act, steps.StartWorker):
-            if act.role == 'build' and not task.artifacts.get('pr') and not task.artifacts.get('stack-on') and not dryrun.active():
+            if act.role == 'build' and not task.artifacts.get('pr') and not dryrun.active():
                 task = link_prose(task, tasks, config, state, starting=True)   # ADR 0030: moved to build this tick, linked before it starts
                 plan = stack.plan(task, tasks, ledger.gh)      # ADR 0028: a blocked ticket starts when its blocker is ready, stacked on it
+                # sf#895: re-planned on every start without a PR, so a stack base from an earlier tick (its start failed, its blocker merged
+                # or closed since) is rewritten or dropped (None removes it), never retried
+                if any(task.artifacts.get(k) != v for k, v in stack.artifacts(plan).items()):
+                    task = ledger.record_artifacts(task, stack.artifacts(plan))
                 if plan.kind == 'wait':
                     say(task, 'wait', why=plan.why)
                     return 0
                 if plan.kind == 'stack':
-                    task = ledger.record_artifacts(task, stack.artifacts(plan))
                     say(task, 'stack', on=plan.on, branch=plan.branch)
             where = place.place(task, place.read(config, tasks, state))
             if where == place.HOLD:
