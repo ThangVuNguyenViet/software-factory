@@ -1,55 +1,22 @@
 // The front desk's tools (#594, ADR 0006): orca, gh, dispatch, relay_report, wiki and router_log. Plain JS with an injected
-// command runner so tests run under `node --test`. Workers start only through the dispatcher, so no tool starts one: the orca
-// deny-list refuses worker-start, terminals, agents and worktree create. relay_report, the option parsing and markRecommended
+// command runner so tests run under `node --test`. Nothing is refused (owner, 7 Dec 2026); GOD delegates by judgement. relay_report, the option parsing and markRecommended
 // are carried over unchanged from the old router (~/.orca/bots/god/.pi/router/core.mjs, 3 Dec), without its leases.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 
 export const FRONT_DESK_TOOLS = ['orca', 'gh', 'dispatch', 'shell', 'relay_report', 'wiki', 'router_log']
 
-// Deny-lists (owner, 7 Dec 2026, replacing 3 Dec): GOD checks things itself and starts quick workers in its own Run; only GUI control,
-// bare worktrees (Orca makes them with a worker) and agent-starting automations stay out. Merges and his gates are refused in every tool.
-export function deniedOrca(args) {
-  // words without flags; a flag's value may sit among them, so verbs are matched as neighbours anywhere, not by position
-  const w = args.filter((a) => !String(a).startsWith('-')).map(String)
-  const pair = (a, bs) => w.some((x, i) => x === a && bs.includes(w[i + 1]))
-  if (w.slice(0, 2).includes('computer')) return 'orca computer is not available to the front desk.'
-  if (pair('worktree', ['create'])) return 'orca worktree create is not available: start a worker with --worktree new-child and Orca makes it.'
-  if (pair('automations', ['create', 'run', 'edit', 'update'])) return 'orca automations create, run and edit are not available to the front desk (they start agents on a schedule).'
-  return null
-}
-// The shell is for checks and quick ops (curl a page, ps, logs, git status, restarting a page). Merges, pushes to main, the owner's
-// gates and deleting work are his or the dispatcher's, never a chat command.
-const SHELL_DENY = [
-  [/\bgh\s+(?:[^|;&]*\s)?pr\s+merge\b/, 'merges belong to the Merge button on the review page'],
-  [/\bgh\s+(?:[^|;&]*\s)?api\b/, 'gh api is not available'],
-  [/\bship\s+merge\b/, 'merges belong to the Merge button on the review page'],
-  [/\bgit\s+push\b/, 'pushes go through a worker and its PR'],
-  [/\bdispatch\b[^|;&]*\s(?:approve|review-answer|tick|loop)\b/, 'gates, ticks and the loop belong to the dispatcher and the owner'],
-  [/\brm\s+-[a-z]*r/, 'deleting folders is not a chat command'],
-  [/\b(?:git\s+worktree\s+(?:add|remove)|gh\s+repo\s+delete)\b/, 'worktrees and repos are Orca\'s and the owner\'s'],
-]
-export function deniedShell(command) {
-  for (const [re, why] of SHELL_DENY) if (re.test(String(command))) return `not from the shell: ${why}.`
-  return null
-}
-export function deniedGh(args) {
-  const w = args.filter((a) => !String(a).startsWith('-')).map(String)
-  const pair = (a, bs) => w.some((x, i) => x === a && bs.includes(w[i + 1]))
-  if (w.includes('api')) return 'gh api is not available to the front desk: use a gh verb (issue, pr, run, ...).'
-  if (pair('pr', ['merge'])) return 'gh pr merge is not available to the front desk: merges belong to the dispatcher and the Merge button on the review page.'
-  if (pair('repo', ['delete', 'edit', 'rename', 'archive'])) return 'gh repo delete, edit, rename and archive are not available to the front desk.'
-  return null
-}
-
-// bin/dispatch verbs the front desk may run. Gates, merges and ticks belong to the dispatcher and the owner's buttons; the state
-// directory and config are fixed to GOD's home so a call can never point the dispatcher somewhere else.
-// owner, 7 Dec 2026: every verb SOUL.md names works (it named sessions, route, file-change and session, and the tool refused them)
-export const DISPATCH_DENIED = ['approve', 'review-answer', 'tick', 'loop', 'ensure-loop', 'launchd', 'review-serve', 'ask-serve', 'adopt-merge']
+// No deny-lists (owner, 7 Dec 2026, evening): "whenever I ask GOD to do anything, there shouldn't be any limitation at all". GOD is the
+// manager: it answers, looks and delegates to workers (SOUL.md), by judgement, not by fences. A merge without the owner's decision on
+// record is caught after the fact by the dispatcher (adopt_hand_merge flags it on the issue). The only pin left keeps dispatch calls on
+// GOD's own state and config, so a call can never point the dispatcher at another home.
+export function deniedOrca(_args) { return null }
+export function deniedShell(_command) { return null }
+export function deniedGh(_args) { return null }
+export const DISPATCH_DENIED = []
 export function deniedDispatch(args) {
   const verb = String(args[0] ?? '')
   if (!verb || verb.startsWith('-')) return 'dispatch needs a verb first.'
-  if (DISPATCH_DENIED.includes(verb)) return `dispatch ${verb} is not available to the front desk: gates, merges, ticks and the loop are the owner's and the dispatcher's.`
   if (args.some((a) => /^--(state|config)(=|$)/.test(String(a)))) return 'dispatch --state and --config are fixed to GOD\'s home.'
   return null
 }

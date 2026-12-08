@@ -26,30 +26,12 @@ test('seven front desk tools, with a shell for checks (owner, 7 Dec 2026)', () =
   assert.deepEqual(FRONT_DESK_TOOLS, ['orca', 'gh', 'dispatch', 'shell', 'relay_report', 'wiki', 'router_log'])
 })
 
-test('GOD checks and starts quick workers itself; merges and his gates stay his (owner, 7 Dec 2026)', () => {
-  // the Home chat, 7 Dec: "PLEASE VERIFY", "spawn a worker to fix this" were answered "I can't from here"
-  for (const ok of [['orchestration', 'worker-start', '--spec', 'x'], ['terminal', 'read', '--terminal', 't'], ['agent', 'read', 'x'], ['worktree', 'ps']]) assert.equal(deniedOrca(ok), null, ok.join(' '))
-  for (const ok of [['sessions', '--open'], ['route', 'x', '--repo', 'o/r', '--to', 'new', '--why', 'y'], ['file-change', 'x', '--repo', 'o/r'], ['session', 'x'], ['doctor'], ['needs-you']]) assert.equal(deniedDispatch(ok), null, ok.join(' '))
-  for (const bad of [['approve', 'o/r#1', 'merge'], ['review-answer'], ['tick'], ['loop']]) assert.ok(deniedDispatch(bad), bad.join(' '))
-  for (const ok of ['curl -s http://127.0.0.1:65287/ | head', 'ps aux | grep dispatch', 'tail -50 ~/.orca/bots/god/loop.log']) assert.equal(deniedShell(ok), null, ok)
-  for (const bad of ['gh pr merge 12', 'git push origin main', 'bin/ship merge 12 --repo o/r', 'dispatch approve o/r#1 merge', 'rm -rf ~/Workspace']) assert.ok(deniedShell(bad), bad)
-})
-
-test('deny-lists: worker starts, shells and gh api are refused; reads and mail pass', () => {
-  for (const bad of [['computer', 'click'], ['worktree', 'create']]) assert.ok(deniedOrca(bad))
-  for (const ok of [['bot', 'item', 'list'], ['worktree', 'ps'], ['orchestration', 'send'], ['orchestration', 'check']]) assert.equal(deniedOrca(ok), null)
-  assert.ok(deniedGh(['api', 'repos/x']))
-  assert.equal(deniedGh(['issue', 'create', '--label', 'step:grill']), null)
-  // critic, sf#595: agent starts through automations or dispatch, a flag value before the verb, and merges
-  for (const bad of [['automations', 'create', '--provider', 'pi'], ['automations', 'run', 'a1']]) assert.ok(deniedOrca(bad), bad.join(' '))
-  assert.equal(deniedOrca(['automations', 'list']), null)
-  for (const bad of [['pr', 'merge', '595'], ['-R', 'o/r', 'pr', 'merge', '1'], ['repo', 'delete', 'o/r']]) assert.ok(deniedGh(bad), bad.join(' '))
-  assert.equal(deniedGh(['pr', 'view', '1']), null)
-})
-
-test('deniedDispatch refuses gates, merges and ticks, and --state or --config', () => {
-  for (const ok of [['status'], ['adopt', '45'], ['state', 'o/r#1', '--at', 'build', '--decided', 'x', '--done', 'y', '--next', 'z'], ['event']]) assert.equal(deniedDispatch(ok), null, ok.join(' '))
-  for (const bad of [[], ['tick'], ['approve', 'o/r#1', 'merge'], ['review-answer'], ['launchd', 'install'], ['status', '--state', '/x'], ['status', '--config=x'], ['--state', '/x', 'status']]) assert.ok(deniedDispatch(bad), bad.join(' '))
+test('nothing GOD is asked to do is refused (owner, 7 Dec 2026): only dispatch stays on GOD\'s own state and config', () => {
+  for (const any of [['computer', 'click'], ['worktree', 'create'], ['orchestration', 'worker-start', '--spec', 'x'], ['automations', 'run', 'a1']]) assert.equal(deniedOrca(any), null, any.join(' '))
+  for (const any of [['pr', 'merge', '595'], ['api', 'repos/x'], ['repo', 'delete', 'o/r']]) assert.equal(deniedGh(any), null, any.join(' '))
+  for (const any of ['gh pr merge 12', 'git push origin main', 'rm -rf ~/tmp/x', 'curl -s http://127.0.0.1:65287/']) assert.equal(deniedShell(any), null, any)
+  for (const any of [['approve', 'o/r#1', 'merge', '--answer', 'merge all'], ['tick'], ['status'], ['route', 'x', '--to', 'adhoc']]) assert.equal(deniedDispatch(any), null, any.join(' '))
+  for (const bad of [[], ['status', '--state', '/x'], ['status', '--config=x'], ['--state', '/x', 'status']]) assert.ok(deniedDispatch(bad), bad.join(' '))
 })
 
 test('dispatch runs bin/dispatch with the venv python and the bot home as state', async () => {
