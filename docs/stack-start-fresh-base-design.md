@@ -6,6 +6,8 @@ was already on main when its build started. The issue's second fix (a local merg
 GitHub's branch update (ADR 0035). The worker that sat a day on #795's hand-back gets its own ticket. Decision record: ADR 0045. Checked
 model: `docs/models/stack-start/`. Facts: `docs/research/stack-without-file-overlap-896.md`.
 
+Approved: owner, 8 Dec 2026, "Approve spec" on the grill page (Q4 A), constraint kept (Q5 A).
+
 Size: small. One ticket (this issue, sf#896), built by one implementor. It is **blocked by sf#873** (PR #892, open): both change
 `dispatcher/stack.py`'s upkeep, and this ticket reuses the base-takes-main function #892 adds. One more ticket is filed for Q3.
 
@@ -100,7 +102,7 @@ The implementor keeps `StackStart.tla` beside the code, names handlers, runs the
 
 ## Constraints
 
-- The blocker's branch is updated with main at most once per main head per blocker (the limit sf#873 keeps: "Keep the limit"): proposed.
+- The blocker's branch is updated with main at most once per main head per blocker (the limit sf#873 keeps): owner, 8 Dec 2026, "Keep the line" (sf#896 Q5 A).
 - A stacked build waits while its blocker's branch clashes with main; the blocker's implementor resolves it: owner, 8 Dec 2026, Q1 A.
 
 ## Risks
