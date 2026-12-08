@@ -108,9 +108,11 @@ from dispatcher import doctor  # noqa: E402
 from dispatcher import stack  # noqa: E402
 from dispatcher import contain  # noqa: E402
 from dispatcher import hotfiles  # noqa: E402
+from dispatcher import joins  # noqa: E402
 from dispatcher import resume  # noqa: E402
 from dispatcher import selfrun  # noqa: E402
 from dispatcher import itemthread  # noqa: E402
+from dispatcher import signals  # noqa: E402
 
 
 TASK_ACTIONS = {}    # task id -> [(action, why)] said this tick, for the change gate
@@ -244,7 +246,8 @@ def tick(config, state: Path) -> int:
         handle_clicks(config, state)        # #717: a click the page server's hook did not handle is handled here, before the tasks are read
     data = {} if dryrun.active() else gate.load(state)
     full = dryrun.active() or gate.full_due(data, now)
-    tasks = ledger.load(config.repos, config, cache=None if dryrun.active() else Path(state) / 'state' / 'issue-cache')
+    unlabelled = []
+    tasks = ledger.load(config.repos, config, cache=None if dryrun.active() else Path(state) / 'state' / 'issue-cache', unlabelled=unlabelled)
     reach.forget()                         # a machine is probed afresh each tick: one that answers again takes work again
     WAITING.clear()
     STOPPED_NOW.clear()
@@ -253,6 +256,7 @@ def tick(config, state: Path) -> int:
     rows = gate.orca_rows(config)
     heads = gate.pr_heads(sorted({t.repo for t in tasks if t.artifacts.get('pr')})) if rows is not None else {}
     redirects(tasks, state)
+    signal_pass(tasks, unlabelled, state, config)
     folded = fold_new(tasks, state, config)
     folded |= intake(tasks, state, config, folded)
     if full and not dryrun.active():
@@ -477,6 +481,76 @@ def intake(tasks, state: Path, config, skip=frozenset()) -> set:
     return out
 
 
+def signal_pass(tasks, unlabelled, state: Path, config) -> None:
+    """sf#830 (carehub ADR-0020): the night watch's signal tickets. A new one is settled as a bug (never grilled), a merged one the loop
+    says is still firing (or the night watch reopened) gets one more fix, and a second miss stops for the owner. At most signals.CAP
+    builds start per 24 hours per repository, Serious first, then the oldest; the rest wait as they are and are looked at next tick."""
+    if dryrun.active():
+        return
+    by_repo = {}
+    for repo, issue in unlabelled:
+        if signals.queued(issue):
+            by_repo.setdefault(repo, []).append((signals.tier(issue.get('body')), issue['number'], 'new', issue))
+    for task in tasks:
+        if not task.signal or task.stopped:
+            continue
+        try:
+            if task.step == 'grill' and 'grill' not in task.approvals:
+                if task.misses.builds:      # its start was counted, then the tick stopped before the approval: finish it, no second count
+                    put(tasks, replace(signals.settle_signal(task), seen=task.seen + '|signal'))
+                    say(task, 'signal-settle', why='settled at intake (ADR-0020)')
+                else:
+                    by_repo.setdefault(task.repo, []).append((task.tier, task.number, 'new', task))
+            elif task.step == 'done' and not task.held and signals.second_miss(task.misses):
+                put(tasks, signals.stop(task, signals.MISSED_TWICE))
+                say(task, 'stop', why='signal: second miss')
+            elif task.step == 'done' and not task.held and signals.wants_fix(task.misses):
+                by_repo.setdefault(task.repo, []).append((task.tier, task.number, 'retry', task))
+        except ledger.GhError as err:
+            say(task, 'error', why=f'signal: {err}')
+    for repo, items in by_repo.items():
+        try:
+            room = signals.CAP - signals.signal_builds_today(repo)
+        except (ledger.GhError, ValueError) as err:
+            say(SimpleNamespace(id=f'{repo}#signals'), 'error', why=f'signal cap: {err}')
+            continue
+        for k, (tier, number, kind, item) in enumerate(signals.order(items)):
+            ref = SimpleNamespace(id=f'{repo}#{number}')
+            if k >= room:
+                say(ref, 'wait', why=f'signal cap: {signals.CAP} signal builds started in {repo} in the last 24 hours ({tier})')
+                continue
+            used = signals.CAP - room + k + 1
+            try:
+                if kind == 'new':
+                    ledger.ensure_label(repo, 'step:grill')     # the label first: a failed edit leaves it queued with no start counted
+                    ledger.gh('issue', 'edit', str(number), '-R', repo, '--add-label', 'step:grill')
+                    signals.mark_start(repo, number, used, 'settled bug')
+                    got = json.loads(ledger.gh('issue', 'view', str(number), '-R', repo, '--json', 'number,title,body,labels,comments') or '{}')
+                    task = ledger.parse_task(repo, {'number': number, **got}, config)
+                    if task is None:
+                        continue
+                    task = signals.settle_signal(task)
+                    put(tasks, replace(task, seen=task.seen + '|signal'))
+                    say(task, 'signal-settle', tier=tier, why=f'settled at intake (ADR-0020); signal build {used} of {signals.CAP} today')
+                else:
+                    signals.mark_start(repo, number, used, 'one more fix: the error is still firing')
+                    task = signals.retry(item, 'the night watch says the error is still firing after the fix merged: one more fix '
+                                               '(ADR-0020)', config)
+                    put(tasks, replace(task, seen=task.seen + '|signal'))       # read again this tick, not skipped as unchanged
+                    say(task, 'signal-retry', tier=tier, why=f'still firing; signal build {used} of {signals.CAP} today')
+            except ledger.GhError as err:
+                say(ref, 'error', why=f'signal: {err}')
+
+
+def put(tasks, task) -> None:
+    """Replace the task with the same id in `tasks`, or add it."""
+    for i, t in enumerate(tasks):
+        if t.id == task.id:
+            tasks[i] = task
+            return
+    tasks.append(task)
+
+
 def settle(config, args, number: int) -> int:
     """A change the filing session already grilled with the owner (owner, 6 Dec 2026; ADR 0026) arrives grilled: the filing session is
     recorded as its design session, the grill approval carries his decisions in his words, and the state comment says so. The next
@@ -623,12 +697,58 @@ def hand_back_conflict(task, why: str, config, state: Path, seen: str = 'merge')
     once per head: it merges main, resolves and pushes, and the new head is verified again. The owner's Merge, if given, stands, and his
     open review page says "Updating with main" with Merge off until then (ADR 0031). Never a rework round."""
     # owner, 7 Dec 2026: a conflict fix is no change: no critic, no evidence, no new page; the new head merges on his Merge
-    task = ledger.record_artifacts(task, {conflict_key(task): 'yes', 'conflict-fix': 'yes'})
+    # sf#874 (ADR 0045): the joins go to the worker, which writes a joint test; worker-done refuses a code join without one
+    task = ledger.record_artifacts(task, {conflict_key(task): 'yes', 'conflict-fix': 'yes', 'conflict-head': task.head,
+                                          'conflict-joins': '\n'.join(j.line() for j in conflict_joins(task) if joins.is_code(j.path)) or None})
     task = ledger.move(task, 'build', f'{ledger.CONFLICT_NOTE}: {why}', config)
     if not dryrun.active():
         reviewsession.hold(state, task, f'PR #{task.artifacts.get("pr")} conflicts with main, so it went back to its build worker.')
     say(task, 'merge-conflict', to='build', why=why[:300], seen=seen)
     return task
+
+
+def conflict_joins(task) -> list:
+    """The joins merging main into the PR's head makes, read in this machine's checkout of the repo; [] when there is none here."""
+    checkout = ui.checkout(task.repo)
+    if not task.head or not (checkout / '.git').exists() or dryrun.active():
+        return []
+    try:
+        pr = task.artifacts.get('pr')
+        base = (prs.info(task.repo, pr).get('baseRefName') if pr else '') or 'main'
+        return joins.before_merge(str(checkout), task.head, joins.main_in(str(checkout), base, pr))
+    except (joins.GitError, ledger.GhError, ValueError) as err:
+        print(f'dispatch: note: {task.id}: the joins of PR #{task.artifacts.get("pr")} could not be read in {checkout}: {str(err)[:200]}',
+              file=sys.stderr)
+        return []
+
+
+def conflict_head(task) -> str:
+    """The head the merge gate handed back for a conflict: 'conflict-head', else the newest conflict-<head12> key (a hand-back before sf#874)."""
+    if task.artifacts.get('conflict-head'):
+        return task.artifacts['conflict-head']
+    keys = [k for k in task.artifacts if re.fullmatch(r'conflict-[0-9a-f]{12}', k)]
+    return keys[-1][len('conflict-'):] if keys else ''
+
+
+def conflict_fix_problem(task, repo_dir: str, new_head: str) -> str:
+    """sf#874 (ADR 0045): why worker-done refuses this conflict fix ('' when it does not): its merge joined code with main's and its new
+    commits add or change no test. Git that cannot read the fix here is a note and never a refusal (owner, 8 Dec 2026, kept)."""
+    old = conflict_head(task)
+    try:
+        if not old or not new_head:
+            raise joins.GitError('the handed-back head or the new head is not known')
+        base = (prs.info(task.repo, task.artifacts['pr']).get('baseRefName') if task.artifacts.get('pr') else '') or 'main'
+        untested = joins.untested(repo_dir, old, new_head, f'origin/{base}')
+    except (joins.GitError, ledger.GhError, ValueError) as err:
+        print(f'dispatch: note: the joint-test check of this conflict fix was skipped: git could not read it in {repo_dir} ({err})',
+              file=sys.stderr)
+        return ''
+    if not untested:
+        return ''
+    # owner, 8 Dec 2026 (Q2 A): no critic, the merge is never blocked; the warm worker writes the joint test
+    return ('this conflict fix joins your change with main\'s at ' + '; '.join(j.line() for j in untested) + ', and its new commits add or '
+            'change no test. Write a joint test that runs your change and that PR\'s together (red first when you can), push it, then run '
+            'worker-done again')
 
 
 def pr_head(task) -> str:
@@ -1505,7 +1625,18 @@ def issue_links(task) -> list:
 def owner_asks(task, state: Path) -> None:
     """#605: what waits on the owner and has no page of its own becomes a one-question page: a task stopped with needs:owner (the rework cap,
     or an adopted item held for him), and a question a worker put on the issue with `dispatch ask`."""
-    if task.stopped:
+    if task.stopped and task.signal and task.step == 'done':      # sf#830: the fix missed twice (carehub#1238 Q4)
+        fixes = [p for p in str(task.artifacts.get('signal-prs') or '').split(',') if p] + \
+            ([str(task.artifacts['pr'])] if task.artifacts.get('pr') else [])
+        askpage.create(state, f'stopped:{task.id}', 'stopped', f'The fix for "{fmt.clip(task.title, 90)}" missed twice. One more fix?',
+                       askpage.options_of(['Send back | one more fix on this ticket; if it misses too, it comes back to you',
+                                           'Hold | leave it open; the night watch keeps watching the error',
+                                           'Close | close the ticket; if the error comes back, the night watch reopens it and this page returns']),
+                       f'The night watch still sees this {task.tier or "production"} error on production after '
+                       f'{len(fixes) or 2} fixes went live{(" (PRs " + ", ".join("#" + p for p in fixes) + ")") if fixes else ""}. '
+                       'The issue has the counts the night watch wrote after each watch window.',
+                       task.id, task.title, issue_links(task), extra={'about': askpage.about(task)})
+    elif task.stopped:
         cap = float(_raw_config(CONFIG_PATH).get('max_spend_usd') or 0)
         if cap and task.spend_usd >= cap:      # #652: the spend cap (Warp's circuit breaker)
             askpage.create(state, f'stopped:{task.id}', 'stopped', f'Send back or close "{fmt.clip(task.title, 90)}"?',
@@ -1584,6 +1715,12 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
     if len(task.step_labels) > 1:
         say(task, 'wait', why=f'{len(task.step_labels)} step labels: {", ".join(task.step_labels)}')
         return 0
+    if task.signal and (task.step == 'done' or (task.step == 'grill' and 'grill' not in task.approvals)):
+        if task.stopped and not dryrun.active():
+            owner_asks(task, state)         # a second miss: his page stays up until he answers
+        say(task, 'wait', why='signal ticket: the loop watches the error on production' if task.step == 'done'
+            else 'signal ticket: waits for a place under the 3 signal builds a day')
+        return 0
     task = inherit_design(task, tasks, config)
     task = guess_ui(task, config, state)
     task = self_gates(task, config)
@@ -1649,15 +1786,14 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
                     say(task, 'wait', why=why)
                     return 0
             waits = stack.merge_waits(task, tasks, ledger.gh)
+            if int(task.artifacts.get(merge_fails_key(task)) or 0) >= merge.FAILS_BEFORE_OWNER:
+                waits = waits or f'the merge failed {merge.FAILS_BEFORE_OWNER} times; waiting for the owner on its page'
+            # ADR 0035: one approved merge at a time per repo, oldest first
+            waits = waits or merge.turn(task, tasks, MERGED_NOW, lambda other: stack.merge_waits(other, tasks, ledger.gh), pr_head)
             if waits:                   # the owner merges bottom-up (ADR 0028); his Merge stands and runs once the base merges
                 say(task, 'wait', why=waits)
-                return 0
-            if int(task.artifacts.get(merge_fails_key(task)) or 0) >= merge.FAILS_BEFORE_OWNER:
-                say(task, 'wait', why=f'the merge failed {merge.FAILS_BEFORE_OWNER} times; waiting for the owner on its page')
-                return 0
-            after = merge.turn(task, tasks, MERGED_NOW, lambda other: stack.merge_waits(other, tasks, ledger.gh), pr_head)     # ADR 0035: one approved merge at a time per repo, oldest first
-            if after:
-                say(task, 'wait', why=after)
+                if not dryrun.active():     # carehub#1267: his page stays up and says why the merge waits
+                    reviewsession.merge_waits(state, task, waits)
                 return 0
             try:      # every repo: gh pr merge --merge, never pinned; a PR with screen pairs gets its baseline commit first (sf#782)
                 baseline = merge.run(task.repo, task.artifacts['pr'], screens=bool(task.artifacts.get('ui-files')) and not task.docs_only)
@@ -1806,7 +1942,8 @@ def answer_rework(config, state: Path, task, label: str) -> int:
         task = ledger.reset_rework(task, config)
         step = config.step(task.step)
         ref = primary_ref(task)
-        if ref and not (step and step.role):        # no worker role on this step to resume: tell the primary thread
+        if ref and not (step and step.role) and not task.signal:   # no worker role on this step to resume: tell the primary thread
+            # (a signal ticket's Send back is one more fix: the next tick moves it to build and tells its implementor, sf#830)
             body = state / 'bounced' / f'{task.repo.replace("/", "__")}-{task.number}-reset.md'
             body.parent.mkdir(parents=True, exist_ok=True)
             body.write_text('The owner sent this back after repeated failures. The count starts again. What failed:\n\n'
@@ -2083,6 +2220,7 @@ def main(argv=None) -> int:
     ap_done.add_argument('--review-page')
     ap_done.add_argument('--machine', default=None)
     ap_done.add_argument('--preview', help='prototype step: the url of the page that shows the prototype')
+    ap_done.add_argument('--repo-dir', default='.', help='a conflict fix: the PR branch checkout, for its joins and tests (default: here)')
     ap_sf = sub.add_parser('should-fix', help="the critic's Should-Fix list, filed as issues by the dispatcher after the merge (#664)")
     ap_sf.add_argument('task')
     ap_sf.add_argument('--pr', help='the PR number (default: the one recorded for the task)')
@@ -2459,6 +2597,11 @@ def main(argv=None) -> int:
                       'design-os-designer (build.mjs, validate.mjs, look.mjs at three widths), then run `bin/dispatch design-check '
                       f'{task.id} --evidence <evidence folder>`', file=sys.stderr)
                 return 2
+            if args.role == 'build' and pr and task.artifacts.get('conflict-fix'):
+                problem = conflict_fix_problem(task, args.repo_dir, prs.facts(task.repo, pr).get('headRefOid') or '')
+                if problem:
+                    print(f'dispatch: worker-done refused: {problem}', file=sys.stderr)
+                    return 2
             if args.role == 'build' and pr and not prs.docs_only(pr_files) and not task.artifacts.get('conflict-fix'):
                 if task.artifacts.get('test-evidence') != prs.facts(task.repo, pr).get('headRefOid'):
                     print(f'dispatch: worker-done refused: no test evidence is recorded for this PR head. Declare the evidence in the PR body (Red, '

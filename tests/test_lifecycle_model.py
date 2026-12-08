@@ -20,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from dispatcher import ledger, stack, steps  # noqa: E402
+from dispatcher import ledger, signals, stack, steps  # noqa: E402
 
 MODEL = ROOT / 'models' / 'lifecycle'
 STATECHART = Path(os.environ.get('STATECHART') or Path.home() / '.agents' / 'skills' / 'statechart' / 'scripts' / 'statechart')
@@ -76,7 +76,7 @@ def task_of(v):
     return ledger.Task(id='o/r#7', repo='o/r', number=7, title='t', body='the spec', step=step, ui=v['ui'],
                        approvals=frozenset(v['approvals']), workers=workers, artifacts=artifacts, step_labels=(step,),
                        critic=None if v['critic'] == 'none' else v['critic'], patch='p1' if v['pr'] else None, docs_only=v['docs'],
-                       returns=tuple(f'return {n}' for n in range(v['returns'])), stopped=v['stopped'])
+                       returns=tuple(f'return {n}' for n in range(v['returns'])), stopped=v['stopped'], signal=v['signal'])
 
 
 class LifecycleModel(unittest.TestCase):
@@ -150,6 +150,17 @@ class LifecycleModel(unittest.TestCase):
         elif action in ('ApproveGrill', 'ApprovePrototype', 'ApproveMerge'):
             got = ledger.record_approval(task, GATE[v['step']], 'yes', 'owner', cfg)
             self.assertEqual(sorted(got.approvals), sorted(w['approvals']))
+        elif action == 'SettleSignal':
+            self.assertEqual(sorted(signals.settle_signal(task).approvals), sorted(w['approvals']))
+        elif action == 'StillFiring':
+            moved = signals.retry(task, 'still firing', cfg)
+            self.assertEqual((moved.step, sorted(moved.approvals)), (w['step'], sorted(w['approvals'])))
+            self.assertNotIn('pr', moved.artifacts)
+            self.assertFalse(any('build' in r.finished or 'build' in r.sent for r in moved.workers), 'the fix is a new round')
+        elif action == 'SecondMiss':
+            self.assertTrue(signals.stop(task, signals.MISSED_TWICE).stopped)
+        elif action == 'OwnerSendsBackMiss':
+            self.assertFalse(ledger.reset_rework(task, cfg).stopped)
         elif action == 'InheritPrototype':
             self.assertEqual(sorted(ledger.approve_from_parent(task, 'o/r#5').approvals), sorted(w['approvals']))
         elif action in ('SendBack', 'VerifyFails'):
