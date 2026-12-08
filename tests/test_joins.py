@@ -41,6 +41,7 @@ class Repo:
         self.commit('base')
         self.git('checkout', '-q', '-b', 'ThangVuNguyenViet/software-factory-702-build')
         self.write(path, main)
+        self.write('tests/test_held.py', 'def test_held():\n    pass\n')     # main's own test: never the fix's
         self.commit('ledger: held')
         self.git('checkout', '-q', 'main')
         self.git('merge', '-q', '--no-ff', '-m', 'Merge pull request #719 from ThangVuNguyenViet/ThangVuNguyenViet/software-factory-702-build\n\nheld',
@@ -89,6 +90,20 @@ class OfMerge(Fixture):
     def test_the_workers_merge_names_the_same_join(self):
         merged = self.repo.resolve()
         self.assertEqual(joins.of_merge(str(self.repo.dir), merged), [joins.Join('dispatcher/ledger.py', 'Task', 'PR #719 (#702)')])
+
+
+class TestsChanged(Fixture):
+    def test_a_fix_that_only_resolves_changes_no_test(self):
+        merged = self.repo.resolve()
+        self.assertEqual(joins.tests_changed(str(self.repo.dir), self.repo.head, merged), [])
+
+    def test_a_test_added_in_the_merge_or_after_it_is_named(self):
+        merged = self.repo.resolve(test=('tests/test_ledger_join.py', 'def test_held_and_spend():\n    pass\n'))
+        self.assertEqual(joins.tests_changed(str(self.repo.dir), self.repo.head, merged), ['tests/test_ledger_join.py'])
+        self.repo.write('tests/test_ledger.py', 'def test_task():\n    assert True\n')
+        later = self.repo.commit('test: the join')
+        self.assertEqual(sorted(joins.tests_changed(str(self.repo.dir), self.repo.head, later)),
+                         ['tests/test_ledger.py', 'tests/test_ledger_join.py'])
 
 
 if __name__ == '__main__':
