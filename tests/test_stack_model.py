@@ -29,6 +29,7 @@ from dispatcher import prs, stack  # noqa: E402
 
 MODEL = ROOT / 'models' / 'stack'
 WRITES = r"'stack-retargeted': '1'|/update-branch'|'merged-elsewhere': |'stack-base-main': |record_artifacts\(task, up\.artifacts"
+REPLAYED = ('BaseTakesMain', 'TopTakesBase', 'BaseMerges', 'BaseClosed', 'WorkerDone', 'TopMergesIntoBase', 'TopMerges')
 KIND = {'rebase': 'TopTakesBase', 'base-behind': 'BaseTakesMain', 'retarget': 'BaseMerges'}
 
 
@@ -197,13 +198,16 @@ class StackModel(unittest.TestCase):
 
     def test_b_every_step_of_the_model_replays_through_the_code(self):
         states = self.model['states']
+        seen = set()
         for s in self.model['steps']:
             v, w = states[s['from']], states[s['to']]
+            seen.add(s['action'])
             with self.subTest(action=s['action'], state=v):
                 self.replay(v, s['action'], w)
+        self.assertTrue(set(REPLAYED) <= seen, f'the model has no step of {set(REPLAYED) - seen}: the replay would test nothing there')
 
     def test_b_every_path_replays_through_the_code(self):
-        self.assertTrue(self.paths)
+        self.assertTrue(set(REPLAYED) <= {p['covers'] for p in self.paths}, 'paths.json has a path to every replayed action')
         for p in self.paths:
             for before, step in zip(p['steps'], p['steps'][1:]):
                 with self.subTest(covers=p['covers'], action=step['action']):
