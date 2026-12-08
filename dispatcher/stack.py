@@ -175,17 +175,20 @@ def pr_of(task) -> str:
 
 def plan(task, tasks, gh) -> Plan:
     """Where a build starts: main, on a ready blocker's branch, or not yet (and on what it waits)."""
-    by_id = {t.id: t for t in tasks}
+    by_id = {t.id.lower(): t for t in tasks}        # GitHub repo names are case-insensitive
     open_blockers = []
     for ref in blockers(task, gh):
-        b = by_id.get(ref)
-        if b is None:           # not an open task: closed (done) or another repo's issue
+        b = by_id.get(ref.lower())
+        other_repo = ref.split('#')[0].lower() != task.repo.lower()
+        if b is None or other_repo:     # not an open task (closed, or not a factory task yet), or another repo's: never a stack base
             try:
                 state = gh('issue', 'view', ref.split('#')[1], '-R', ref.split('#')[0], '--json', 'state', '-q', '.state').strip()
             except Exception:
                 state = 'OPEN'
             if state.upper() != 'CLOSED':
-                return Plan('wait', f'blocked by {ref}, which is not a factory task yet')
+                # sf#895: a PR's base must be a branch of its own repo, so another repo's blocker holds the ticket until it closes
+                return Plan('wait', f'blocked by {ref} in another repo: starts when it closes' if other_repo
+                            else f'blocked by {ref}, which is not a factory task yet')
             continue
         open_blockers.append(b)
     if not open_blockers:
