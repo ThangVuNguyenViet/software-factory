@@ -70,6 +70,8 @@ elif args[:2] == ['pr', 'list']:
 elif args[:2] == ['pr', 'close']:
     db['prs'].setdefault(args[2], {})['state'] = 'CLOSED'
     db['all_prs'] = [p for p in db.get('all_prs', []) if str(p.get('number')) != args[2]]
+elif args[:2] == ['pr', 'reopen']:
+    db['prs'].setdefault(args[2], {})['state'] = 'OPEN'
 elif args[:2] == ['pr', 'create']:
     db['prs']['99'] = {'head': 'abc99', 'files': ['AGENTS.md'], 'diff': ''}
     db.setdefault('created', []).append(flag('--head'))

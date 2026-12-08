@@ -2,8 +2,10 @@
 note. Driven through bin/dispatch tick with the fake gh and orca of test_dispatch_tracer: GitHub's open PR list (draft flag, branch, the
 head commit's date) is the fixture; the tests read the handoffs sent and the PRs closed."""
 
+import json
 import sys
 import time
+import urllib.request
 import unittest
 from pathlib import Path
 
@@ -90,6 +92,22 @@ class StalePr(Dispatch):
         self.assertIn('needs:owner', self.labels())          # the open ticket waits for the owner, never restarts on its own
         self.assertEqual([a['kind'] for a in askpage.open_asks(self.home)], ['stopped'])
         self.assertEqual(self.handoffs(), [])
+
+    def test_send_back_on_the_owners_page_reopens_the_pr_and_tells_the_implementor(self):
+        # ADR 0034: the owner's click on the stopped task's page, through the ask server, to the PR and the implementor's message
+        asked = str(int(time.time() - 25 * 3600))
+        self.seed_task(arts={f'stale-asked-{HEAD1[:12]}': asked}, row=open_pr(age_days=3.1))
+        self.tick()
+        ask = next(a for a in askpage.all_asks(self.home) if a['kind'] == 'stopped')
+        url = json.loads(askpage.info_file(self.home).read_text())['url']
+        req = urllib.request.Request(f'{url}ask/{ask["id"]}/answer', json.dumps({'label': 'Send back', 'text': ''}).encode(),
+                                     {'content-type': 'application/json'})
+        self.assertTrue(json.loads(urllib.request.urlopen(req, timeout=60).read())['ok'])
+        self.assertEqual([c[3] for c in self.calls('gh', 'pr', 'reopen')], ['12'])
+        self.assertNotIn('needs:owner', self.labels())
+        told = [c for c in self.calls('orca', 'orchestration', 'send') if IMPLEMENTOR in c and 'PR #12' in c[c.index('--subject') + 1]]
+        self.assertEqual(len(told), 1, self.calls('orca', 'orchestration', 'send'))
+        self.assertIn('origin/main', Path(told[0][told[0].index('--body-file') + 1]).read_text())
 
     def test_a_handoff_less_than_a_day_old_does_not_close_the_pr(self):
         asked = str(int(time.time() - 20 * 3600))
