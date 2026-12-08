@@ -66,16 +66,19 @@ def _epoch(at: str) -> float:
 
 def summary(state: Path, since_seconds: float = 7 * 86400, now: Optional[float] = None, repos: Iterable[str] = ()) -> dict:
     """Per repo: how many tasks were judged in the window ending `now`, the count of each label, and the outliers (the newest labels
-    of each task count)."""
+    of each task count, by their own time). Every repo in `repos` is present, with zeros when nothing of it was judged (sf#628)."""
     now = time.time() if now is None else now
     latest = {}
     for row in rows(state):
-        if now - since_seconds <= _epoch(row.get('at')) <= now:
-            latest[row.get('task')] = row
-    out = {}
-    for row in latest.values():
-        repo = out.setdefault(row.get('repo', ''), {'judged': 0, **{name: dict.fromkeys(allowed, 0) for name, allowed in LABELS.items()},
-                                                    'outliers': []})
+        at = _epoch(row.get('at'))
+        if now - since_seconds <= at <= now and at >= latest.get(row.get('task'), (0.0, None))[0]:
+            latest[row.get('task')] = (at, row)
+
+    def empty():
+        return {'judged': 0, **{name: dict.fromkeys(allowed, 0) for name, allowed in LABELS.items()}, 'outliers': []}
+    out = {repo: empty() for repo in repos}
+    for _, row in latest.values():
+        repo = out.setdefault(row.get('repo', ''), empty())
         repo['judged'] += 1
         for name in LABELS:
             value = (row.get('labels') or {}).get(name)

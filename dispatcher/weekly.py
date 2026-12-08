@@ -258,7 +258,7 @@ def gather(config, state, now: float, gh=None, small_max: int = 150, window: flo
             print(f'dispatch: spend: {str(err)[:200]}', file=sys.stderr, flush=True)
     return {'since': since, 'until': now, 'table': table, 'problems': metrics.biggest(week_facts), 'machines': machines,
             'routing': routing, 'replay': replay, 'failed': failed_runs(config.home_repo, since, gh), 'spend': spent, 'facts': week_facts,
-            'judge': judgemod.summary(Path(state), window, now), 'judge_sample': getattr(config, 'judge_sample', 0)}     # #679: the sampled judge's labels per repo and its outliers
+            'judge': judgemod.summary(Path(state), window, now, config.repos), 'judge_sample': getattr(config, 'judge_sample', 0)}     # #679: the sampled judge's labels per repo and its outliers
 
 
 def _trim(span: dict, since: float, until: float) -> dict:
