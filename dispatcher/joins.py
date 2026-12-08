@@ -1,28 +1,107 @@
 """Joins of a conflict fix (sf#874, ADR 0045): where a PR's own change and a change main took since meet in a conflict, named with the main
-PR on the other side, and whether the fix's new commits add or change a test. Read from git only, no model call."""
+PR on the other side, and whether the fix's new commits add or change a test. Read from git only, no model call.
+
+Both readers recompute the merge with `git merge-tree --write-tree` (what `git show --remerge-diff` does inside): before_merge on the PR
+head and main before the worker merges, of_merge on a merge commit's two parents after."""
 from __future__ import annotations
 
+import os
+import re
+import subprocess
 from dataclasses import dataclass
 from typing import List
 
 
+class GitError(RuntimeError):
+    """git could not read what was asked (no checkout, a commit missing): the caller notes it and never refuses on it."""
+
+
 @dataclass(frozen=True)
 class Join:
-    path: str
-    where: str
-    main_side: str
+    path: str                 # the conflicted file
+    where: str                # the enclosing class or function of the conflicted hunk ('Task', 'Task.brief'); '' at the top level
+    main_side: str            # the main commit on the other side: 'PR #719 (#702)' for a PR's merge, else the short sha and subject
+
+    def line(self) -> str:
+        return f'{self.path}{f" ({self.where})" if self.where else ""} with {self.main_side}'
 
 
-def is_code(path: str) -> bool:
-    return True
+DEF = re.compile(r'^(\s*)(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:def|class|function|func|fn|interface|struct|impl|module)\s+([\w$.]+)')
+
+
+def _git(repo_dir: str, *args: str, ok=(0,)) -> str:
+    env = {k: v for k, v in os.environ.items() if k not in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE')}
+    try:
+        done = subprocess.run(['git', '-C', repo_dir, *args], capture_output=True, text=True, timeout=120, env=env)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        raise GitError(str(err)) from err
+    if done.returncode not in ok:
+        raise GitError(f'git {" ".join(args[:2])}: {(done.stderr or done.stdout).strip()[:200]}')
+    return done.stdout
+
+
+def _where(text: str) -> List[str]:
+    """The enclosing class or function of each conflict block in a file with conflict markers, outermost first ('Task.brief')."""
+    lines = text.splitlines()
+    out = []
+    for i, line in enumerate(lines):
+        if not line.startswith('<<<<<<<'):
+            continue
+        body = next((l for l in lines[i + 1:] if l.strip() and not l.startswith(('=======', '>>>>>>>', '|||||||'))), '')
+        indent = len(body) - len(body.lstrip())
+        names = []
+        for above in reversed(lines[:i]):
+            m = DEF.match(above)
+            if m and len(m.group(1)) < indent:
+                names.insert(0, m.group(2))
+                indent = len(m.group(1))
+                if indent == 0:
+                    break
+        name = '.'.join(names)
+        if name not in out:
+            out.append(name)
+    return out
+
+
+def _main_side(repo_dir: str, base: str, main_ref: str, path: str) -> str:
+    """The latest commit on main's first-parent line since `base` that touched `path`, named by its PR when it is a PR's merge."""
+    row = _git(repo_dir, 'log', '--first-parent', '-1', '--format=%h%x00%s', f'{base}..{main_ref}', '--', path).strip()
+    if not row:
+        return f'main ({main_ref})'
+    sha, _, subject = row.partition('\0')
+    m = re.match(r'Merge pull request #(\d+) from (\S+)', subject)
+    if m:
+        issue = re.search(r'-(\d+)-[a-z]+$', m.group(2))
+        return f'PR #{m.group(1)}' + (f' (#{issue.group(1)})' if issue else '')
+    m = re.search(r'\(#(\d+)\)$', subject)
+    return f'PR #{m.group(1)}' if m else f'{sha} {subject[:60]}'
 
 
 def before_merge(repo_dir: str, head: str, main_ref: str) -> List[Join]:
-    return []
+    """The joins merging `main_ref` into `head` would make; [] when it merges clean. Raises GitError when git cannot read them."""
+    out = _git(repo_dir, 'merge-tree', '--write-tree', '--name-only', '--no-messages', head, main_ref, ok=(0, 1))
+    tree, *paths = out.split('\n')
+    paths = [p for p in dict.fromkeys(paths) if p]
+    if not paths:
+        return []
+    base = _git(repo_dir, 'merge-base', head, main_ref).strip()
+    found = []
+    for path in paths:
+        side = _main_side(repo_dir, base, main_ref, path)
+        try:
+            places = _where(_git(repo_dir, 'show', f'{tree.strip()}:{path}'))
+        except GitError:            # deleted on one side, or a binary file: the file is the join
+            places = []
+        found += [Join(path, where, side) for where in places or ['']]
+    return found
 
 
 def of_merge(repo_dir: str, merge_sha: str) -> List[Join]:
     return []
+
+
+def is_code(path: str) -> bool:
+    return True
 
 
 def tests_changed(repo_dir: str, old_head: str, new_head: str) -> List[str]:
