@@ -118,6 +118,8 @@ class FakeGod(Base):
         (self.god / 'bin').mkdir(parents=True)
         (self.god / 'bin' / 'review-gate.mjs').write_text(FAKE_REVIEW_GATE)
         (self.god / 'bin' / 'queue.mjs').write_text(FAKE_QUEUE)
+        (self.god / 'templates').mkdir()
+        (self.god / 'templates' / 'reviewer-spec.md').write_text('# reviewer spec\n')
         self.env['GOD_HOME'] = str(self.god)
 
     def enqueue_args(self):
@@ -269,12 +271,36 @@ class CriticDecide(FakeGod):
         self.assertIn('EXISTS', out)
         self.assertEqual(len(self.enqueue_args()), 1)
 
-    def test_a_small_head_can_still_be_judged_big(self):
-        self.decide('--pr', 'o/app#11', '--decision', 'small', '--why', 'looked small')
-        code, out, _ = self.decide('--pr', 'o/app#11', '--decision', 'big', '--why', 'it touches auth after all')
-        self.assertEqual(code, 0)
-        self.assertIn('BIG o/app#11', out)
-        self.assertEqual(self.ledger()[f'o/app#11@{SMALL_HEAD}']['decision'], 'big')
+    def test_a_second_run_on_one_head_shows_the_first_decision_and_changes_nothing(self):
+        # sf#698, owner 6 Dec 2026 (carehub#1216 q2 A): "a second run on the same PR version shows the first decision and changes nothing"
+        # (#1165 had two decisions for one head, the second with a throwaway reason).
+        self.decide('--pr', 'o/app#11', '--decision', 'small', '--why', 'two-line copy fix')
+        before = (self.state / 'critic-decisions.json').read_bytes()
+        for again in (('small', 'redo'), ('big', 'it touches auth after all')):
+            with self.subTest(again=again[0]):
+                code, out, err = self.decide('--pr', 'o/app#11', '--decision', again[0], '--why', again[1])
+                self.assertEqual(code, 0, err)
+                self.assertIn('EXISTS o/app#11 at 11111111: decided small', out)
+                self.assertIn('two-line copy fix', out)
+                self.assertEqual((self.state / 'critic-decisions.json').read_bytes(), before)
+                self.assertEqual(self.calls('queue '), [])
+
+    def test_a_missing_tool_refuses_before_anything_is_recorded(self):
+        # sf#698, owner 6 Dec 2026: "refuse before writing anything when a tool is missing, naming the fix (run sf-install)"
+        for rel in ('bin/review-gate.mjs', 'bin/queue.mjs', 'templates/reviewer-spec.md'):
+            for args in (('--decision', 'big', '--why', 'risky'), ('--decision', 'small', '--why', 'tiny'), ('--fix-of', '9' * 40)):
+                with self.subTest(missing=rel, run=args[0]):
+                    tool = self.god / rel
+                    kept = tool.read_bytes()
+                    tool.unlink()
+                    try:
+                        code, out, err = self.decide('--pr', 'o/app#12', *args, FIX_FILES='web/src/Panel.tsx')
+                    finally:
+                        tool.write_bytes(kept)
+                    self.assertEqual(code, 3, out + err)
+                    self.assertIn(f'MISSING {tool}: run sf-install', err)
+                    self.assertFalse((self.state / 'critic-decisions.json').exists())
+                    self.assertEqual(self.calls('queue ') + self.calls('review-gate ') + self.calls('gh '), [])
 
     def test_the_queue_saying_exists_or_hold_is_recorded_as_is(self):
         code, _out, _ = self.decide(
