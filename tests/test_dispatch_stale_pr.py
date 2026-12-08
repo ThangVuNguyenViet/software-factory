@@ -127,7 +127,7 @@ class StalePr(Dispatch):
         self.tick()
         self.tick()
         got = self.closes()
-        self.assertEqual([c[2] for c in got], ['31'], got)
+        self.assertEqual([c[3] for c in got], ['31'], got)
         self.assertIn('#8', got[0][got[0].index('--comment') + 1])
 
     def test_a_stale_pr_that_is_no_task_is_left_alone(self):
