@@ -124,7 +124,7 @@ Formal model: the checked statechart above (`StopReport.tla`, its four rules and
 
 ## Constraints
 
-- A Waiting note keeps a stop report quiet for 6 hours after it was written, by mail or by Orca's progress note (proposed; the 6 hours is sf#656's window).
+- A Waiting note keeps a stop report quiet for 6 hours after it was written, by mail or by Orca's progress note (owner, 8 Dec 2026: "Keep: 6 hours, the same for both kinds of note"; the window is sf#656's).
 - A worker no task owns is asked once per 6 hours, the same as a task worker (owner, Q1: "Ask it once like any worker").
 - A stop report of a worker no task owns never files a factory fix issue (owner, Q1).
 
