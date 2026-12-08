@@ -1717,6 +1717,10 @@ def event_one(config, state: Path, text: str) -> tuple:
             # sf#656: a first silent stop asks the worker once; a second one, or an ask that could not be sent, files below.
             # sf#877: a worker no task owns (GOD's own) is asked the same way, by its dispatch id
             return {'action': 'event', 'type': 'escalation', 'handled': True, 'asked': True}, False
+        if task is None and verdict in ('ask', 'file'):
+            # sf#877 (owner, Q1): a worker no task owns, silent again after the ask (or not reachable to ask), is GOD's to judge; it is
+            # never a factory fix issue
+            return {'action': 'event', 'type': 'escalation', 'handled': False, 'why': 'a worker no task owns stopped again after the ask'}, False
         failure = fixes.classify(text, ref.role if ref else '')
         if failure is not None:                     # a known failure is handled here; anything else stays GOD's judgement
             failed(task, failure, text, ref, config, state)
