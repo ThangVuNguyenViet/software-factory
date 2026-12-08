@@ -106,5 +106,22 @@ def is_code(path: str) -> bool:
     return True
 
 
+TEST_FILE = re.compile(r'(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]*$|_test\.[^/]+$|\.test\.[^/]+$|[._]spec\.[^/]+$')
+
+
+def is_test(path: str) -> bool:
+    return bool(TEST_FILE.search(path))
+
+
 def tests_changed(repo_dir: str, old_head: str, new_head: str) -> List[str]:
-    return []
+    """Test files the fix itself added or changed: its own commits in old_head..new_head (the first-parent line, so main's commits a merge
+    brings in never count) and each merge's own resolution (its remerge-diff)."""
+    found = []
+    for row in _git(repo_dir, 'rev-list', '--first-parent', '--parents', f'{old_head}..{new_head}').splitlines():
+        sha, *parents = row.split()
+        if len(parents) > 1:
+            names = _git(repo_dir, 'show', '--remerge-diff', '--format=', '--name-only', '--diff-filter=d', sha)
+        else:
+            names = _git(repo_dir, 'diff-tree', '-r', '--root', '--no-commit-id', '--name-only', '--diff-filter=d', sha)
+        found += [n for n in names.splitlines() if n and is_test(n)]
+    return list(dict.fromkeys(found))
