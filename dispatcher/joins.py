@@ -152,7 +152,7 @@ def tests_changed(repo_dir: str, old_head: str, new_head: str) -> List[str]:
     return list(dict.fromkeys(found))
 
 
-def untested(repo_dir: str, old_head: str, new_head: str) -> List[Join]:
+def untested(repo_dir: str, old_head: str, new_head: str, main_ref: str = 'origin/main') -> List[Join]:
     """The code joins of the merges a fix made on its own line (old_head..new_head) when its new commits add or change no test; else []."""
     merges = _git(repo_dir, 'rev-list', '--first-parent', '--merges', f'{old_head}..{new_head}').split()
     found = [j for m in merges for j in of_merge(repo_dir, m) if is_code(j.path)]

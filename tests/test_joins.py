@@ -65,6 +65,14 @@ class Repo:
         self.git('commit', '-q', '-m', msg)
         return self.git('rev-parse', 'HEAD')
 
+    def rebase(self, text=RESOLVED, test=None):
+        """The worker's conflict fix by rebase and force-push: the branch's change replayed on main, resolved; the new head."""
+        self.git('checkout', '-q', '-B', 'pr', 'main')
+        self.write(self.path, text)
+        if test:
+            self.write(*test)
+        return self.commit('ledger: spend_usd')
+
     def resolve(self, text=RESOLVED, test=None):
         """The worker's conflict fix: merge main, resolve the file, optionally add a test in the merge, commit; the new head."""
         subprocess.run(['git', '-C', str(self.dir), 'merge', '-q', '--no-ff', '--no-commit', 'main'], capture_output=True, text=True)
@@ -105,6 +113,34 @@ class TestsChanged(Fixture):
         later = self.repo.commit('test: the join')
         self.assertEqual(sorted(joins.tests_changed(str(self.repo.dir), self.repo.head, later)),
                          ['tests/test_ledger.py', 'tests/test_ledger_join.py'])
+
+
+class Untested(Fixture):
+    JOIN = [joins.Join('dispatcher/ledger.py', 'Task', 'PR #719 (#702)')]
+
+    def test_a_fix_by_rebase_with_no_test_is_untested(self):
+        # critic, PR #891: a rebase leaves no merge on the fix's line, and the join went unchecked
+        new = self.repo.rebase()
+        self.assertEqual(joins.untested(str(self.repo.dir), self.repo.head, new, 'main'), self.JOIN)
+        self.repo.git('checkout', '-q', '-B', 'pr2', self.repo.head)
+        with_test = self.repo.rebase(test=('tests/test_ledger_join.py', 'def test_held_and_spend():\n    pass\n'))
+        self.assertEqual(joins.untested(str(self.repo.dir), self.repo.head, with_test, 'main'), [])
+
+    def test_resolving_a_conflicted_test_file_is_no_joint_test(self):
+        # critic, PR #891: taking main's side of a conflicted test file counted as the joint test
+        with tempfile.TemporaryDirectory(prefix='joins-') as tmp:
+            repo = Repo(Path(tmp))
+            for side, text in (('ThangVuNguyenViet/software-factory-702-build', 'def test_task():\n    assert "held"\n'),
+                               ('pr', 'def test_task():\n    assert "spend"\n')):
+                repo.git('checkout', '-q', side)
+                repo.write('tests/test_ledger.py', text)
+                repo.commit('test side')
+            repo.git('checkout', '-q', 'main')
+            repo.git('merge', '-q', '--no-ff', '-m', 'Merge pull request #720 from o/x-703-build', 'ThangVuNguyenViet/software-factory-702-build')
+            repo.git('checkout', '-q', 'pr')
+            old = repo.git('rev-parse', 'HEAD')
+            new = repo.resolve(test=('tests/test_ledger.py', 'def test_task():\n    assert "held"\n'))
+            self.assertEqual([j.path for j in joins.untested(str(repo.dir), old, new, 'main')], ['dispatcher/ledger.py'])
 
 
 class NotCode(unittest.TestCase):
