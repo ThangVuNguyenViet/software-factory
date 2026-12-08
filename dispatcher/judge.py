@@ -9,7 +9,7 @@ import time
 import zlib
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, Iterable, List, Optional
 
 LABELS = {'efficiency': ('efficient', 'some-waste', 'wasteful'), 'spec-fit': ('fit', 'partial', 'off-spec')}
 FILE = 'judge.jsonl'
@@ -64,7 +64,7 @@ def _epoch(at: str) -> float:
         return 0.0
 
 
-def summary(state: Path, since_seconds: float = 7 * 86400, now: Optional[float] = None) -> dict:
+def summary(state: Path, since_seconds: float = 7 * 86400, now: Optional[float] = None, repos: Iterable[str] = ()) -> dict:
     """Per repo: how many tasks were judged in the window ending `now`, the count of each label, and the outliers (the newest labels
     of each task count)."""
     now = time.time() if now is None else now

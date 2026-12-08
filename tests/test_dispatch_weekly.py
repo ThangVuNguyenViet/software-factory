@@ -171,6 +171,55 @@ class JudgeOnThePage(unittest.TestCase):
         self.assertIn('a/b#9</a> judged wasteful', weekly.render(data, []))
 
 
+ZERO = {'judged': 0, 'efficiency': {'efficient': 0, 'some-waste': 0, 'wasteful': 0}, 'spec-fit': {'fit': 0, 'partial': 0, 'off-spec': 0},
+        'outliers': []}
+
+
+class JudgeInvariants(unittest.TestCase):
+    """sf#628's metric invariants for the judge's summary (#879; owner, 8 Dec 2026)."""
+    NOW = 1765000000.0
+
+    def test_a_task_judged_twice_counts_once_with_its_newest_labels(self):
+        with tempfile.TemporaryDirectory() as state:
+            judged(state, 'a/b#7', 'efficient', 'fit', days_ago=1, now=self.NOW)          # the newer row, written first (another machine's file)
+            judged(state, 'a/b#7', 'wasteful', 'off-spec', days_ago=3, now=self.NOW)
+            s = judge.summary(Path(state), 7 * DAY, self.NOW)
+        self.assertEqual(s['a/b']['judged'], 1)
+        self.assertEqual(s['a/b']['efficiency'], {'efficient': 1, 'some-waste': 0, 'wasteful': 0})
+        self.assertEqual(s['a/b']['outliers'], [])
+
+    def test_the_same_issue_number_in_two_repos_counts_in_each(self):
+        with tempfile.TemporaryDirectory() as state:
+            judged(state, 'a/b#7', 'wasteful', 'fit', now=self.NOW)
+            judged(state, 'c/d#7', 'efficient', 'fit', now=self.NOW)
+            s = judge.summary(Path(state), 7 * DAY, self.NOW)
+        self.assertEqual((s['a/b']['judged'], s['a/b']['efficiency']['wasteful']), (1, 1))
+        self.assertEqual((s['c/d']['judged'], s['c/d']['efficiency']['efficient']), (1, 1))
+
+    def test_a_configured_repo_with_no_judged_task_is_zero_in_the_json_and_off_the_page(self):
+        config = SimpleNamespace(steps=[], repos=['a/b', 'c/d'], home_repo='o/sf')
+        with tempfile.TemporaryDirectory() as state:
+            judged(state, 'a/b#9', 'efficient', 'fit')
+            data = weekly.gather(config, state, time.time(), gh=lambda *a: '[]')
+        self.assertEqual(data['judge'].get('c/d'), ZERO)
+        self.assertEqual(data['judge']['a/b']['judged'], 1)
+        page = weekly.render(data, []).partition('<h2>What the judge said</h2>')[2]
+        self.assertIn('<tr><th>a/b</th>', page)
+        self.assertNotIn('c/d', page)
+
+    def test_a_row_with_an_unreadable_time_or_after_now_is_left_out(self):
+        with tempfile.TemporaryDirectory() as state:
+            judged(state, 'a/b#1', 'wasteful', 'fit', days_ago=-1, now=self.NOW)          # after now
+            judged(state, 'a/b#2', 'efficient', 'fit', now=self.NOW)
+            with (Path(state) / judge.FILE).open('a') as handle:
+                handle.write(json.dumps({'task': 'a/b#3', 'repo': 'a/b', 'labels': {'efficiency': 'wasteful', 'spec-fit': 'off-spec'},
+                                         'outlier': ['efficiency', 'spec-fit'], 'at': 'yesterday'}) + '\n')
+            s = judge.summary(Path(state), 7 * DAY, self.NOW)
+        self.assertEqual(s['a/b']['judged'], 1)
+        self.assertEqual(s['a/b']['efficiency']['efficient'], 1)
+        self.assertEqual(s['a/b']['outliers'], [])
+
+
 class MetricsCommand(Dispatch):
     def test_the_metrics_json_has_the_judges_summary_for_the_window(self):
         self.home.mkdir(parents=True, exist_ok=True)
