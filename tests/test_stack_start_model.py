@@ -114,8 +114,9 @@ class StackStartModel(unittest.TestCase):
         self.assertEqual(bool(gh.updates), 'AskUpdate' in can, f'{v}: update asked {gh.updates}, the model allows {can}')
         if p.kind == 'stack':
             self.assertEqual((p.on, p.branch, p.head), (f'{t.repo}#10', 'me/b', f'b{v["base"]}'))
-        if p.base_state == 'conflict':
-            self.assertIn('BaseFixes', can, f'{v}: the code waits on the base\'s implementor, the model does not')
+        if p.base_state == 'conflict':      # a clash GitHub answers in this very step is the base implementor's from the next state on
+            after = self.enabled(w) if action == 'AskUpdate' else can
+            self.assertIn('BaseFixes', after, f'{v}: the code waits on the base\'s implementor, the model does not')
         if action == 'AskUpdate':
             self.assertEqual(p.marks, {'stack-base-main': f'20@m{w["asked"]}',
                                        'stack-base-update': 'conflict' if w['update'] == 'conflict' else 'updated'}, v)

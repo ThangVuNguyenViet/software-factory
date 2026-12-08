@@ -25,6 +25,8 @@ class FakeGh:
     def __call__(self, *args):
         self.calls.append(args)
         if args[0] == 'api':
+            if '/compare/' in args[-1]:       # GitHub's compare API: a blocker's branch even with main unless a test says otherwise
+                return json.dumps({'behind_by': 0, 'base_commit': {'sha': 'm' * 40}})
             if self.native is None:
                 raise RuntimeError('404')
             if 'POST' in args or args[1].endswith('/dependencies/blocked_by'):
@@ -389,7 +391,7 @@ class FreshBaseThroughTheTick(Dispatch):
         done = self.run_cli('tick')
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.stacked_starts(), [], done.stdout)
-        self.assertEqual([c for c in self.calls('gh', 'api', '-X', 'PUT')], [['gh', 'api', '-X', 'PUT', f'repos/{REPO}/pulls/20/update-branch']])
+        self.assertEqual([c for c in self.calls('gh', 'api', '-X', 'PUT')], [['gh', 'api', '-X', 'PUT', 'repos/acme/app/pulls/20/update-branch']])
         self.run_cli('tick')
         start = self.stacked_starts()
         self.assertEqual(len(start), 1, self.starts())

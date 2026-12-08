@@ -61,13 +61,13 @@ elif args[:1] == ['label']:
 elif args[:2] == ['issue', 'close']:
     issue(args[2])['closed'] = True
 elif args[:2] == ['pr', 'view']:
-    pr = db['prs'][args[2]]
+    pr = db['prs'][args[2].rsplit('/', 1)[-1]]      # gh takes a PR's number or its URL
     out = json.dumps({'headRefOid': pr['head'], 'files': [{'path': p} for p in pr['files']], 'headRefName': pr.get('branch', 'feature'),
                       'state': pr.get('state', 'OPEN'), 'body': pr.get('body', ''), 'baseRefName': pr.get('base', 'main'),
                       'mergeCommit': pr.get('mergeCommit'), 'mergeable': pr.get('mergeable', 'MERGEABLE'),
                       'statusCheckRollup': pr.get('checks', [])})
 elif args[:2] == ['pr', 'diff']:
-    out = db['prs'][args[2]]['diff']
+    out = db['prs'][args[2].rsplit('/', 1)[-1]]['diff']
 elif args[:2] == ['pr', 'list']:
     out = json.dumps(db.get('open_prs', {}).get(flag('--head'), []) if flag('--head') else db.get('all_prs', []))
 elif args[:2] == ['pr', 'create']:
@@ -78,7 +78,7 @@ elif args[:2] == ['pr', 'merge']:
     if db.get('merge_error'):             # a test's scripted refusal (a conflict with main, a GitHub error)
         json.dump(db, open(state, 'w'))
         sys.stderr.write(db['merge_error']); sys.exit(1)
-    db.setdefault('merged_heads', []).append(db['prs'][args[2]]['head'])
+    db.setdefault('merged_heads', []).append(db['prs'][args[2].rsplit('/', 1)[-1]]['head'])
 elif args[:3] == ['api', '-X', 'PUT'] and args[3].endswith('/update-branch'):
     # GitHub's branch update (ADR 0035): a PR's 'update' says what GitHub answers; by default the merge conflicts (a real overlap)
     pr = db['prs'][args[3].split('/')[-2]]

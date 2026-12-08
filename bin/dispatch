@@ -656,6 +656,29 @@ def link_prose(task, tasks, config, state: Path, starting: bool = False):
             except workers.OrcaError as err:
                 say(task, 'error', why=f'could not tell {ref.dispatch} to stack on {plan.on}: {str(err)[:200]}')
             say(task, 'stack', on=plan.on, branch=plan.branch, dispatch=ref.dispatch)
+        elif plan.kind == 'wait' and plan.base_state:
+            task = stack_wait(task, tasks, plan, config, state)
+    return task
+
+
+def stack_wait(task, tasks, plan, config, state: Path):
+    """sf#896 (ADR 0045; owner, 8 Dec 2026, Q1 A): a stacked build waits for a fresh base. Records the once-per-main-head mark of the
+    update GitHub was asked for (Q5 A), and a base that clashes with main goes back to its implementor: the existing hand-back
+    (hand_back_conflict), once per head of the base PR, and only from the merge gate (a base at build is its implementor's already)."""
+    if plan.marks:
+        task = ledger.record_artifacts(task, plan.marks)
+    if plan.base_state != 'conflict':
+        return task
+    at = next((n for n, t in enumerate(tasks) if t.id == plan.on), None)
+    if at is None or tasks[at].step != 'merge-gate' or not plan.head:
+        return task
+    base = replace(tasks[at], head=plan.head)
+    if base.artifacts.get(conflict_key(base)):
+        return task
+    base = hand_back_conflict(base, f'GitHub could not update PR #{plan.pr} with main: the merge conflicts (seen before {task.id}, '
+                                    'stacked on it, started its build)', config, state, 'stack-start')
+    if isinstance(tasks, list):
+        tasks[at] = base
     return task
 
 
@@ -1865,7 +1888,9 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
                 task = link_prose(task, tasks, config, state, starting=True)   # ADR 0030: moved to build this tick, linked before it starts
                 plan = stack.plan(task, tasks, ledger.gh)      # ADR 0028: a blocked ticket starts when its blocker is ready, stacked on it
                 if plan.kind == 'wait':
-                    say(task, 'wait', why=plan.why)
+                    task = stack_wait(task, tasks, plan, config, state)
+                    # sf#896: a wait on GitHub (its update landing, a read that failed) is looked at every tick, never quiet
+                    say(task, 'wait', why=f'{UNKNOWN_WAIT}: {plan.why}' if plan.base_state in ('updating', 'unknown') else plan.why)
                     return 0
                 if plan.kind == 'stack':
                     task = ledger.record_artifacts(task, stack.artifacts(plan))
