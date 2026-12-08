@@ -12,6 +12,7 @@
 \* outside: bin/dispatch#trusted_merge - earned autonomy records approved:merge for a trusted kind of PR
 \* outside: bin/dispatch#merge_failed - a failed merge or a moved head sends the task back to build or verify
 \* outside: bin/dispatch#hand_back_conflict - a PR that conflicts with main (seen by the pre-merge check or the merge) goes back to build; docs/models/merge-gate models it
+\* outside: bin/dispatch#required_checks - a PR whose required check failed (a job ran and failed) goes back to build, the owner's Merge kept; docs/models/required-check models it (sf#878)
 \* outside: bin/dispatch#back_to_gate - a UI PR without an approved prototype goes back to the prototype (the ui marking changed late)
 \* outside: dispatcher/ledger.py#revert - a step label someone set by hand is put back
 \* outside: dispatcher/adopt.py#adopt - an issue adopted with its answers already on it
