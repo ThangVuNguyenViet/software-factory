@@ -499,15 +499,17 @@ def kill_server(session: Path) -> None:
 
 
 def reap(state: Path, keep: set, now: Optional[float] = None) -> list:
-    """Stop the page servers no one needs (the tick): a session answered over GRACE_SECONDS ago, or one under review-sessions/ or
-    ask-sessions/ that is not in `keep` (the sessions still waiting on the owner). Returns the sessions stopped."""
+    """Stop the page servers no one needs (the tick): a session under review-sessions/ or ask-sessions/ that is not in `keep`, once its
+    answer is over GRACE_SECONDS old. A session in `keep` stays up even when answered: a review page whose task is still at the merge gate
+    (an approved merge waiting its turn) stays the owner's page until the task leaves the gate (carehub#1267, 8 Dec 2026: the page died
+    5 minutes after Merge while the merge waited behind another PR, and Needs you still linked it). Returns the sessions stopped."""
     now = now or time.time()
     out = []
     for parent in ('review-sessions', 'ask-sessions'):
         for session in sorted((Path(state) / parent).glob('*')):
             if not (session / 'server.json').exists() or _answered_lately(session, now) or busy(session):
                 continue
-            if str(session) in keep and not _finished(session):
+            if str(session) in keep:
                 continue
             pid = serves(session)
             if pid:
@@ -517,6 +519,33 @@ def reap(state: Path, keep: set, now: Optional[float] = None) -> list:
                 except OSError:
                     pass
     return out
+
+
+def merge_waits(state: Path, task, why: str) -> Optional[str]:
+    """An approved merge waits (its turn, a stack base, failed merges): the task's review page answers again (served on its old port when
+    its server died) and says why it waits, in place of a bare "Merging.". Returns the url, or None without a page. Never raises."""
+    try:
+        got = json.loads(_info(state, task).read_text())
+        session = Path(got['session'])
+        if not _state_file(session).exists():
+            return None
+        if not proc.alive(got.get('server_pid')):
+            served = start_server(session)
+            announce(state, task, served['url'], got.get('head') or '', Path(got.get('page') or ''), session)
+            got['url'] = served['url']
+        text = f'Merge approved; not merged yet: {why}'
+
+        def fn(st):
+            if (st.get('finished') or {}).get('note') == text:
+                return
+            st['finished'] = {**(st.get('finished') or {}), 'note': text}
+            q = next((q for q in st['questions'] if q['id'] == QUESTION), None)
+            if q is not None:
+                q.setdefault('thread', []).append({'who': 'agent', 'text': text, 'at': time.strftime('%Y-%m-%dT%H:%M:%S')})
+        patch_state(session, fn)
+        return got['url']
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+        return None
 
 
 def _finished(session: Path) -> bool:

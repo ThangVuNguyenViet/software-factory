@@ -49,7 +49,8 @@
                                                                the product repos' pre-push hook (libexec/push-guard) refuses any other push
   dispatch dream [--pending|--brief|--done]                    the nightly "GOD dream" automation: --pending is its precheck (exit 0 only on new owner
                                                                feedback), --brief its prompt, --done stamps the run (dispatcher/feedback.py)
-  dispatch metrics [--since 7d] [--tasks]                       #652: per-repo metrics (Warp's four numbers, flow efficiency, first-time-right) and the biggest problems, JSON
+  dispatch metrics [--since 7d] [--tasks]                       #652: per-repo metrics (Warp's four numbers, flow efficiency, first-time-right), the biggest problems
+                                                               and (#679) the judge's labels per repo and its outliers (key judge), JSON
   dispatch weekly                                              #652: write the weekly metrics page now, file its three problems as step:grill issues, open it
   dispatch judge-record <owner/repo#n> --efficiency L --spec-fit L --efficiency-why T --spec-fit-why T [--worker CTX]
                                                                the sampled judge's labels for a merged task (dispatcher/judge.py, #660): kept in
@@ -1671,15 +1672,14 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
                     say(task, 'wait', why=why)
                     return 0
             waits = stack.merge_waits(task, tasks, ledger.gh)
+            if int(task.artifacts.get(merge_fails_key(task)) or 0) >= merge.FAILS_BEFORE_OWNER:
+                waits = waits or f'the merge failed {merge.FAILS_BEFORE_OWNER} times; waiting for the owner on its page'
+            # ADR 0035: one approved merge at a time per repo, oldest first
+            waits = waits or merge.turn(task, tasks, MERGED_NOW, lambda other: stack.merge_waits(other, tasks, ledger.gh), pr_head)
             if waits:                   # the owner merges bottom-up (ADR 0028); his Merge stands and runs once the base merges
                 say(task, 'wait', why=waits)
-                return 0
-            if int(task.artifacts.get(merge_fails_key(task)) or 0) >= merge.FAILS_BEFORE_OWNER:
-                say(task, 'wait', why=f'the merge failed {merge.FAILS_BEFORE_OWNER} times; waiting for the owner on its page')
-                return 0
-            after = merge.turn(task, tasks, MERGED_NOW, lambda other: stack.merge_waits(other, tasks, ledger.gh), pr_head)     # ADR 0035: one approved merge at a time per repo, oldest first
-            if after:
-                say(task, 'wait', why=after)
+                if not dryrun.active():     # carehub#1267: his page stays up and says why the merge waits
+                    reviewsession.merge_waits(state, task, waits)
                 return 0
             try:      # every repo: gh pr merge --merge, never pinned; a PR with screen pairs gets its baseline commit first (sf#782)
                 baseline = merge.run(task.repo, task.artifacts['pr'], screens=bool(task.artifacts.get('ui-files')) and not task.docs_only)
