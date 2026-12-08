@@ -680,28 +680,36 @@ def mac_record(dispatch: str) -> Optional[MacRecord]:
 
 
 def _send(machine: str, run, args: list, ref: Optional[WorkerRef] = None) -> Optional[WorkerRef]:
-    """Bind the Run on the Mac, then send (ADR 0004), on every machine (sf#625). A VM worker is reached with `send --on <machine>`:
-    send --environment is refused as agent_server_route_refused (acceptance test, 4 Dec 2026), so the Run goes with --run.
-    A run_not_found on the bind is a wrong record first (ADR 0045, sf#897): the worker is read again from the Mac's own Orca and, when
-    the Mac knows it, its Run (else the dispatcher Run of its machine) is bound and the message goes there; the corrected ref is
-    returned for the caller to record. Once per bind (owner, 8 Dec 2026: "Keep the line"): a second refusal raises. A worker the Mac
-    does not know raises the first error, which the gone-worker rule reads (ADR 0041)."""
+    """Send with --run first; bind the Run only when Orca refuses the send (ADR 0004, sf#625). A bind first is refused outside an Orca
+    terminal (stable_pane_required: the review page's server, 8 Dec 2026), while the send itself is taken, so every owner comment went
+    "Not sent". On consumer_fenced or run_not_found the Run is bound and the send made once more; a run_not_found on that bind is a wrong
+    record (ADR 0045, sf#897): the worker is read again from the Mac's own Orca and, when the Mac knows it, its Run (else the dispatcher
+    Run of its machine) is bound and the message goes there; the corrected ref is returned for the caller to record. Once per bind
+    (owner, 8 Dec 2026: "Keep the line"): a second refusal raises. A worker the Mac does not know raises the first error, which the
+    gone-worker rule reads (ADR 0041). A VM worker is reached with `send --on <machine>`: send --environment is refused as
+    agent_server_route_refused (acceptance test, 4 Dec 2026), so the Run goes with --run."""
+    def cmd(machine, run):
+        return ['orchestration', 'send', *([] if machine == 'local' else ['--on', machine]), *args, *(['--run', run] if run else [])]
+    try:
+        _orca(cmd(machine, run))
+        return None
+    except OrcaError as err:
+        if not run or isinstance(err, MachineDown) or not (FENCED.search(str(err)) or RUN_NOT_FOUND.search(str(err))):
+            raise
     healed = None
-    if run:
-        try:
-            _bind(run)
-        except OrcaError as err:
-            if ref is None or isinstance(err, MachineDown) or not RUN_NOT_FOUND.search(str(err)):
-                raise
-            mac = mac_record(ref.dispatch)
-            fixed = mac and (mac.run or dispatcher_run(None, mac.machine))
-            if not fixed:
-                raise
-            _bind(fixed)
-            healed = replace(ref, run=fixed, machine=mac.machine)
-            machine, run = healed.machine, fixed
-    on = [] if machine == 'local' else ['--on', machine]
-    _fenced_retry(['orchestration', 'send', *on, *args, *(['--run', run] if run else [])], run)
+    try:
+        _bind(run)
+    except OrcaError as err:
+        if ref is None or isinstance(err, MachineDown) or not RUN_NOT_FOUND.search(str(err)):
+            raise
+        mac = mac_record(ref.dispatch)
+        fixed = mac and (mac.run or dispatcher_run(None, mac.machine))
+        if not fixed:
+            raise
+        _bind(fixed)
+        healed = replace(ref, run=fixed, machine=mac.machine)
+        machine, run = healed.machine, fixed
+    _orca(cmd(machine, run))
     return healed
 
 
@@ -882,6 +890,14 @@ def send(ref: WorkerRef, subject: str, body_file: Path, task_id=None) -> Optiona
     healed = _send(ref.machine, ref.run, ['--to', f'dispatch:{ref.dispatch}', '--subject', subject, '--body-file', str(body_file), '--type', 'handoff'], ref)
     _wake('send', task_id, why=subject[:200])
     return healed
+
+
+def to_god(task_id: str, body_file: Path) -> None:
+    """A Send the worker could not take goes to GOD's chat, whose SOUL routes it with `god work` (owner, 8 Dec 2026: every Send on an
+    owner page reaches the worker or GOD, never "Not sent")."""
+    body = f'The worker of {task_id} was not reachable, so this comes to you. Route it with `god work`, with these words.\n\n'
+    _orca(['orchestration', 'send', '--to', 'bot:GOD', '--type', 'handoff', '--subject', f'Owner on {task_id}: worker not reachable'[:140],
+           '--body', body + Path(body_file).read_text()])
 
 
 def stop(ref: WorkerRef) -> None:

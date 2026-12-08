@@ -1432,7 +1432,8 @@ def page_event(config, state: Path, session: Path, wait: bool = True, who=None) 
     if who.get('kind') == 'ask':
         ask = askpage.load(state, who.get('ask') or '')
         if ask is not None:
-            askgrill.pump(state, ask, lambda i, l, t: answer_ask(config, state, i, l, t), wait=wait)
+            askgrill.pump(state, ask, lambda i, l, t: answer_ask(config, state, i, l, t), wait=wait,
+                          on_comment=lambda a, t: comment_on_ask(config, state, a, t))
         return 0
     print(f'dispatch: page-event: {session} is not a dispatcher page', file=sys.stderr)
     return 2
@@ -1453,7 +1454,7 @@ def handle_clicks(config, state: Path) -> None:
         except Exception as err:      # noqa: BLE001 -- one page never stops the others or the tick
             print(f'dispatch: review page {got.get("task")}: {type(err).__name__}: {err}', file=sys.stderr, flush=True)
     try:
-        askgrill.pump_all(state, lambda i, l, t: answer_ask(config, state, i, l, t))
+        askgrill.pump_all(state, lambda i, l, t: answer_ask(config, state, i, l, t), lambda a, t: comment_on_ask(config, state, a, t))
     except Exception as err:          # noqa: BLE001
         print(f'dispatch: ask pages: {type(err).__name__}: {err}', file=sys.stderr, flush=True)
 
@@ -1503,8 +1504,7 @@ def answer_review(config, state: Path, task_id: str, head: str, choice: str, not
             tick_now(config, state)     # sf#807: the page server is outside Orca; it wakes the loop, which merges within seconds
             return {'ok': True, 'message': 'Merging.'}
         if choice == 'send-back':
-            out = send_back(config, state, task, note)
-            return {'ok': True, 'message': 'Sent back.'} if out is None else {'ok': False, 'error': out}
+            return send_back(config, state, task, note)
         ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', 'Owner answered "Hold".')
         return {'ok': True, 'message': 'On hold.'}
     except (ledger.GhError, ledger.GateRefused, workers.OrcaError, merge.MergeError) as err:
@@ -1537,20 +1537,18 @@ def send_back(config, state: Path, task, note: str):
     """The owner's Send back at the merge gate, from the review page: the note (and the page's comments) go to the primary thread,
     the answer goes on the issue, and the task returns along the gate's rework edge, so the next PR head needs worker-done, verify
     and a new page (acceptance test, 4 Dec 2026: a Send back left the task at merge-gate, and the reworked head was never picked up).
-    Returns an error string, or None."""
-    ref = primary_ref(task)
+    Returns the page's answer."""
     owner = [m for m in reviewsession.thread_load(thread_file(state, task)) if m['who'] == 'owner']
     if owner:
         note = (note.strip() + '\n\n' if note.strip() else '') + 'Comments on the page:\n' + '\n'.join(
             f'- {"[" + m["anchor"] + "] " if m["anchor"] else ""}{m["text"]}' for m in owner)
-    if ref is None or not note.strip():
-        return 'Write the note first.' if ref else 'No worker to send this to.'
+    note = note.strip() or 'The owner sent it back with no note: ask him what to change with `bin/dispatch ask`.'   # never a refusal (owner, 8 Dec 2026)
     step = config.step('merge-gate' if updating_with_main(task) else task.step)     # from the held page: the merge gate's rework edge
     body = state / 'bounced' / f'{task.repo.replace("/", "__")}-{task.number}-sendback.md'
     body.parent.mkdir(parents=True, exist_ok=True)
     body.write_text(note.strip() + '\n\n' + workers.with_task_id(task, 'Fix it on the same PR, rebuild the review page for the new head, '
                                                                     'then run worker-done again.\n'))
-    task = send_to(task, ref, f'Sent back: {task.title}'[:140], body)
+    task, god = deliver(primary_ref(task), task, f'Sent back: {task.title}', body)
     ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'Owner answered "Send back":\n\n> {note.strip()}')
     sent = thread_file(state, task)     # the comments went with this note; the next head's page starts a fresh thread
     if sent.exists():
@@ -1561,9 +1559,21 @@ def send_back(config, state: Path, task, note: str):
         if task.step != step.rework:
             task = ledger.move(task, step.rework, SENT_BACK_NOTE, config)
         told = primary_ref(task)
-        if told is not None:
+        if told is not None and not god:
             ledger.record_sent(task, told, step.rework)     # the note above is this round's message
-    return None
+    return {'ok': True, 'message': f'Sent back. {god}'.strip()}
+
+
+def deliver(ref, task, subject: str, body: Path):
+    """The owner's Send goes to the worker; with none, or a send Orca refuses, to GOD (owner, 8 Dec 2026). Returns (task, '' or GOD's line
+    for the page); the task carries a healed bind (send_to, ADR 0045). Raises OrcaError only when GOD's send fails too."""
+    if ref is not None:
+        try:
+            return send_to(task, ref, subject[:140], body), ''
+        except workers.OrcaError:
+            pass
+    workers.to_god(task.id, body)
+    return task, askpage.SENT_TO_GOD
 
 
 def thread_file(state: Path, task) -> Path:
@@ -1577,11 +1587,9 @@ def primary_ref(task):
 def comment_on_review(config, state: Path, task_id: str, anchor: str, text: str) -> dict:
     """A comment on the review page goes to the primary thread (orchestration send); its reply comes back by `review-reply`."""
     feedback.record(state, 'review:comment', f'{anchor}: {text}' if anchor else text, task=task_id)
-    repo, _, _ = task_id.partition('#')
-    task = next((t for t in ledger.load([repo], config) if t.id == task_id), None)
-    ref = primary_ref(task) if task else None
-    if ref is None:
-        return {'ok': False, 'error': 'No worker to send this to.'}
+    repo, _, number = task_id.partition('#')
+    task = next((t for t in ledger.load([repo], config) if t.id == task_id), None) or SimpleNamespace(id=task_id, repo=repo, number=number,
+                                                                                                     title=task_id, primary=None)
     thread = thread_file(state, task)
     msg_id = len(reviewsession.thread_load(thread)) + 1
     body = state / 'bounced' / f'{task.repo.replace("/", "__")}-{task.number}-comment-{msg_id}.md'
@@ -1590,10 +1598,12 @@ def comment_on_review(config, state: Path, task_id: str, anchor: str, text: str)
                     f'{" at " + anchor if anchor else ""}:\n\n{text}\n\n'
                     f'Answer it with: bin/dispatch review-reply {task.id} --to {msg_id} --text "<your reply>"\n')
     try:
-        task = send_to(task, ref, f'Review comment on {task.title}'[:140], body)
+        task, god = deliver(primary_ref(task), task, f'Review comment on {task.title}', body)
     except workers.OrcaError as err:
         return {'ok': False, 'error': str(err)[:300]}
     reviewsession.thread_add(thread, 'owner', text, anchor)       # kept only once the send worked (#597): a failed send is not in the thread
+    if god:
+        reviewsession.thread_add(thread, 'dispatcher', god)
     return {'ok': True}
 
 
@@ -2060,7 +2070,7 @@ def answer_rework(config, state: Path, task, label: str) -> int:
             body.parent.mkdir(parents=True, exist_ok=True)
             body.write_text('The owner sent this back after repeated failures. The count starts again. What failed:\n\n'
                             + ''.join(f'- {r.splitlines()[0]}\n' for r in reasons[-3:]))
-            task = send_to(task, ref, f'Sent back: {task.title}'[:140], body)
+            task, _ = deliver(ref, task, f'Sent back: {task.title}', body)
     elif label == 'Close':
         ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', 'Owner answered "Close".')
         ledger.gh('issue', 'close', str(task.number), '-R', task.repo)
@@ -2094,19 +2104,20 @@ def carry_out_ask(config, state: Path, ask_id: str, ask: dict, label: str, text:
     if ask['kind'] == 'gate' and label == 'Text':       # free text on the prototype page is a change request
         label = 'Change'
     kind, answer = ask['kind'], (text.strip() if label == 'Text' else label + (f': {text.strip()}' if text.strip() else ''))
+    god = ''
     try:
         task = find_task(config, ask['task']) if ask.get('task') else None
         if kind == 'worker':
-            workers.reply(ask['reply_to'], answer)
-        elif kind == 'ask':
-            ref = None if task is None else next((w for w in task.workers if w.dispatch == ask.get('worker')), None) or primary_ref(task)
-            if task is not None:
-                ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'{ledger.ASK_ANSWER_MARK}{ask["ask_id"]} -->\nOwner answered: {answer}')
-            if ref is not None:
-                body = state / 'bounced' / f'{task.repo.replace("/", "__")}-{task.number}-ask-{ask["ask_id"]}.md'
-                body.parent.mkdir(parents=True, exist_ok=True)
-                body.write_text(f'The owner answered your question ({ask["question"]}):\n\n{answer}\n')
-                task = send_to(task, ref, f'Answer: {ask["question"]}'[:140], body)
+            try:
+                workers.reply(ask['reply_to'], answer)
+            except workers.OrcaError:
+                god = ask_to_god(state, ask, f'The owner answered the question ({ask["question"]}):\n\n{answer}\n')
+        elif kind == 'ask' and task is not None:
+            ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'{ledger.ASK_ANSWER_MARK}{ask["ask_id"]} -->\nOwner answered: {answer}')
+            body = state / 'bounced' / f'{task.repo.replace("/", "__")}-{task.number}-ask-{ask["ask_id"]}.md'
+            body.parent.mkdir(parents=True, exist_ok=True)
+            body.write_text(f'The owner answered your question ({ask["question"]}):\n\n{answer}\n')
+            task, god = deliver(ask_worker(task, ask), task, f'Answer: {ask["question"]}', body)
         elif kind == 'stopped' and task is not None:
             answer_rework(config, state, task, 'Send back' if label == 'Start' else label)
         elif kind == 'gate' and task is not None and ask.get('step') == task.step:
@@ -2133,7 +2144,34 @@ def carry_out_ask(config, state: Path, ask_id: str, ask: dict, label: str, text:
     except (ledger.GhError, ledger.GateRefused, workers.OrcaError, merge.MergeError) as err:
         return {'ok': False, 'error': str(err)[:300]}
     askpage.mark_answered(state, ask_id, label, text)
-    return {'ok': True, 'message': 'Sent.'}
+    return {'ok': True, 'message': god or 'Sent.'}
+
+
+def ask_worker(task, ask: dict):
+    return next((w for w in task.workers if w.dispatch == ask.get('worker')), None) or primary_ref(task)
+
+
+def ask_to_god(state: Path, ask: dict, text: str) -> str:
+    body = state / 'bounced' / f'ask-{ask["id"]}-{int(time.time() * 1000)}.md'
+    body.parent.mkdir(parents=True, exist_ok=True)
+    body.write_text(text)
+    workers.to_god(ask.get('task') or f'the ask page {ask["id"]}', body)
+    return askpage.SENT_TO_GOD
+
+
+def comment_on_ask(config, state: Path, ask: dict, text: str) -> dict:
+    """A comment on an ask page goes to the worker that asked, else to GOD (owner, 8 Dec 2026: everything on a page is sendable)."""
+    words = f'The owner commented on the question "{ask["question"]}" (ask page {ask["id"]}):\n\n{text}\n'
+    task = find_task(config, ask['task']) if ask.get('task') else None
+    try:
+        if task is None:
+            return {'ok': True, 'message': ask_to_god(state, ask, words)}
+        body = state / 'bounced' / f'{task.repo.replace("/", "__")}-{task.number}-ask-{ask["id"]}-comment-{int(time.time() * 1000)}.md'
+        body.parent.mkdir(parents=True, exist_ok=True)
+        body.write_text(words)
+        return {'ok': True, 'message': deliver(ask_worker(task, ask), task, f'Comment: {ask["question"]}', body)[1]}
+    except (workers.OrcaError, ledger.GhError) as err:
+        return {'ok': False, 'error': str(err)[:300]}
 
 
 ASK_CONTEXT_MIN = 120
