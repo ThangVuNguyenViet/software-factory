@@ -48,3 +48,13 @@ Rule 5 "one machine" is withdrawn. Other machines stay, used only the way Orca s
 - Owner pages are served on the Mac only, built from what is pushed (the PR, the issue), never from a folder on another machine.
 - Only the dispatcher loop in its own Orca terminal calls Orca (decision 2 of the 8 Dec round, proposed), so no cross-machine Run binding from page servers or scripts.
 - Skills and rules reach other machines the way code does (git pull by sf-install), not by a per-tick rsync.
+
+## Round 1 decisions (owner, 8 Dec 2026: "agree"), and the rule of thumb "Embrace Orca, not fighting it"
+1. The old flow stops building factory work now: the queued software-factory tasks are held and the open software-factory PRs are closed, except #908 (every Send reaches someone) and the freeze PR.
+2. Only the dispatcher loop, in its own Orca terminal, calls Orca; page servers and scripts write an event that the loop acts on.
+3. Orca's own Needs-you items are the waiting list; our mirror of it is deleted.
+4. Our Chrome pages stay for the owner's decisions (grill, review, one question).
+5. A worktree is removed by release(task): after its PR merges or its task closes, never while work is unpushed.
+6. Accepted losses: stacked PRs, the red-test proof, post-merge outcome checks, earned autonomy (other machines stay, see the amendment above).
+7. Unfrozen: the GOD replay test only.
+Rule of thumb above all design choices: embrace Orca, not fight it. Where Orca has a feature, we use it as shipped; where it refuses something, we change our design, not wrap Orca. A "two towers" review decides the final setup before the core is built (docs/research/orca-two-towers-261208/).
