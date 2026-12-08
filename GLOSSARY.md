@@ -158,6 +158,14 @@ _Avoid_: cleanup (that is wt-cap)
 
 ## Dispatcher code
 
+**List price**:
+What a session's tokens would cost on the model maker's pay-per-token API, from Pi's table. An agy research session's Spend line shows it, marked subscription, and the spend cap leaves it out (ADR 0038).
+_Avoid_: real cost, bill
+
+**Conflict fixer**:
+The fresh Sonnet worker that merges main into an approved PR when GitHub's branch update could not; never the warm implementor (ADR 0038).
+_Avoid_: rebase bot, resolver
+
 **Fast tick**:
 One pass of the dispatcher over every open task: read the issues, act, write the waiting list. It should start every minute (sf#774).
 _Avoid_: poll, cycle
