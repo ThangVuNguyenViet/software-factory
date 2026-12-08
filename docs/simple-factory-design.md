@@ -1,0 +1,70 @@
+# A simple factory (design proposal, 8 Dec 2026)
+
+Status: approved by the owner on 8 Dec 2026 ("YES PLEASE", then "please do" to the three decisions below). ADR 0046. Written from the module docstrings, `dispatcher.yaml`, `WORKFLOW.md` and the commit history of 25 Nov to 8 Dec. I have not read every module's callers, so each deletion below needs a caller check first.
+
+## The idea in one line
+A task is one row. GitHub holds it. A worker holds a lease on it. The owner is asked twice. Nothing polls to guess what is true.
+
+## The whole flow (this is all the owner should ever see)
+
+    idea -> design session -> [ Gate 1: Approve spec ] -> build -> checks -> [ Gate 2: Merge ] -> done
+                                   (grill, prototype and design doc are one sitting)
+
+Six states: `design`, `waiting-spec`, `build`, `checks`, `waiting-merge`, `done`. Plus one side state, `stopped`, with a reason. Today's `dispatcher.yaml` has six steps with a separate grill gate, prototype step and prototype gate. WORKFLOW.md already says approving the spec records all three at once, so the split is leftover.
+
+## Five rules
+
+1. **One store.** The GitHub issue is the task: one `state:<name>` label, approvals as comments. Today GOD keeps its own copies (`items.json`, `needs-you.json`, `filed.json`, `asks`, `bounced`, `leftovers`, `item-links.json`) and `queue.mjs` mirrors them. GOD becomes thin: chat in, issue out, answers from the issue and the wiki.
+2. **One function moves a task: `advance(task, event)`.** Events are: worker done, owner answered, CI finished, PR merged. A slow safety tick calls the same function for every open task. It never infers state from five places, so there is no "reconcile" code.
+3. **A lease owns everything a worker creates.** Worker, workspace, processes and any page it serves. When the task closes or the lease expires, one `release(task)` removes all of it. A lost worker is a new worker on the same branch (this replaces `resume`). No sweepers, no keepers.
+   A lease is lost when its worker shows no progress (no model turn, no commit) for 1 hour after work is handed to it: the worker gets one nudge, and after 3 hours the lease expires and a new worker on the same branch is briefed from the issue (sf#901, proposed; PR #795's hand-back sat about 24 hours because both resume messages hit an Anthropic account refusal and nothing woke the worker again: `docs/research/handback-idle-901.md`).
+4. **One page server per machine, serving files by task id.** An owner page is a file plus an answer written as a comment. There is no per-page server to die or re-serve.
+5. **One machine, Orca the only spawner.** Add the VM back when a measured need exists (the Mac's 4 GB free disk is a real one; fix that first, with disk, not code).
+
+## What goes
+
+| Group | Modules (lines) | Lines |
+|---|---|---|
+| Keep (the core) | steps, ledger, workers, merge, prs, askpage, reviewsession, status, route, ui, checks, fmt, gate, classify, launchd, spend, sessions, doctor, dryrun | 4512 |
+| Delete: mirrors between two stores | adopt, frontdesk, needsyou, askrelay, queue.mjs, review-gate.mjs | 1929 |
+| Delete: sweepers, keepers, restarters | pagekeeper, resume, contain, proc, wtcap, libexec/wt-cap, libexec/contain, focus | 1272 |
+| Delete: merge-order machinery | stack, hotfiles | 383 |
+| Delete: checks of the checks | redcheck, testrules, plugintest, testevidence, mutation, shouldfix | 687 |
+| Delete for now: second and third machine | place, host, reach, machines, sync, sdlcsync, pages | 697 |
+| Freeze: learning and reporting | bench, judge, retro, weekly, metrics, outcome, trust, feedback, wiki, libexec/god_wiki | 1979 |
+| Freeze: the factory fixing itself | fixes, fold | 355 |
+| **Total to remove or freeze** | | **7302** |
+
+The kept core is about 4512 lines. It still includes `workers.py` (824, the only module that calls `orca`) and `ledger.py` (599), both of which should shrink. Tests shrink with the code: today's 23,800 test lines mostly test the groups above.
+
+Merge order: one merge at a time, oldest PR first, the PR updated from main before merging. Use GitHub's merge queue where the plan allows it (to verify). That replaces `stack.py` and `hotfiles.py`.
+
+Verification: the repo's own tests and CI, plus one critic on risky or large PRs (the rule already in `dispatcher.yaml`). The merge page shows the facts. No tests that grade tests.
+
+## The factory fixing itself
+A dispatcher bug does not run grill, build, critic and review page. It goes to an ad hoc worker with a plain PR (the 7 Dec rule already allows this). The factory repo takes no new features until the done-when below holds.
+
+## Check it with a model, not with the owner
+Model the six states in TLA+ with the `statechart` skill and let TLC find the corner cases: lost worker, answer arriving twice, machine down, merge during rework. Each action names the function it stands for.
+
+## How to get there (strangler, not rewrite in place)
+1. Freeze: no new features or ADRs in software-factory. Stop the learning and reporting jobs.
+2. Build `advance` and `release` beside the current tick, behind a flag, on a throwaway repo.
+3. Run 10 tasks end to end on a throwaway repo, including a failure, a Send back and a cold resume.
+4. Move one real repo (not software-factory) over. Compare token spend with `loop pi-cost`.
+5. Delete a group from the table only when nothing calls it. One PR per group.
+
+## Done when
+- 10 tasks in a row reach merge with no manual fix and no fix ticket.
+- No module exists whose job is to clean up after another module.
+- The core is under 3,500 lines of Python (today's kept list is about 4,500; 3,500 is a target I picked, to be revised once the callers are checked), and the flow fits on this page.
+- Token spend per merged task is measured and shown to the owner.
+
+## Decisions (owner, 8 Dec 2026: "please do")
+1. Start on one machine: yes.
+2. GOD becomes stateless (chat in, issue out, answers from the issue and the wiki): yes.
+3. Freeze retro, judge, bench, weekly metrics and the self-fix loop until Done-when holds: yes.
+
+## Constraints
+- A worker handed work that shows no progress (no model turn, no commit) gets one nudge after 1 hour (sf#901, proposed).
+- Its lease expires after 3 hours with no progress, and a new worker starts on the same branch, briefed from the issue (sf#901, proposed).
