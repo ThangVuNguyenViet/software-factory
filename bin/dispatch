@@ -77,7 +77,9 @@ signature; a transient failure resumes its thread once first; a failure inside a
 step:grill so the normal flow and the owner's merge run on it.
 
 A task is a GitHub issue labelled step:<name>. A task cannot pass an owner gate without approved:<gate> (dispatcher/ledger.py move);
-a step label set by hand past an unapproved gate is put back at the gate on the next tick. The tracker is the truth: delete the state
+a step label set by hand past an unapproved gate is put back at the gate on the next tick.
+A repo under `auto_gates` (software-factory; ADR 0042, owner 8 Dec 2026) gets no grill or merge page: its design session approves on its
+recommendations (`approve --by auto`) and its PR's approved:merge is recorded once it merges cleanly and its checks are green. The tracker is the truth: delete the state
 directory (briefs) and a tick gives the same actions. State defaults to ~/.orca/bots/god, or $DISPATCH_STATE.
 """
 import argparse
@@ -280,7 +282,7 @@ def tick(config, state: Path) -> int:
             code |= tick_task(task, config, state, tasks, rows)
             said = TASK_ACTIONS.get(task.id, [])
             # a wait on something outside the task (a machine to free up, a critic decision in a file) is never quiet
-            quiet = bool(said) and all(a in gate.QUIET and not w.startswith(('held', 'verify waits', UNKNOWN_WAIT, merge.TURN_WAIT)) for a, w in said)
+            quiet = bool(said) and all(a in gate.QUIET and not w.startswith(('held', 'verify waits', UNKNOWN_WAIT, merge.TURN_WAIT, steps.AUTO_MERGE_WAIT)) for a, w in said)
             kept[task.id] = {'fp': fp, 'quiet': quiet, 'waiting': WAITING[waiting_before:]}
         except (ledger.GhError, workers.OrcaError, ledger.GateRefused, merge.MergeError, pages.PageError, focus.FocusError) as err:
             if workers.cannot_coordinate(err):
@@ -873,7 +875,8 @@ def start_pending(task, role, step, machine, config, state, patch_id=None, cold=
     second start."""
     task = ledger.record_worker(task, ledger.WorkerRef(ledger.PENDING, None, machine, role, step))
     try:
-        ref = workers.start(task, role, step, config.worker_for(role), machine, config.runs.get(machine), state, cold, why)
+        ref = workers.start(task, role, step, config.worker_for(role), machine, config.runs.get(machine), state, cold, why,
+                            auto=config.answers_gates(task.repo))
     except workers.OrcaError:
         ledger.drop_pending(task, role, step)
         raise
@@ -974,6 +977,21 @@ def ci_green(task) -> bool:
         return False
     states = [(c.get('conclusion') or c.get('state') or c.get('status') or '').upper() for c in got.get('statusCheckRollup') or []]
     return all(s in ('SUCCESS', 'NEUTRAL', 'SKIPPED', 'COMPLETED') for s in states)
+
+
+AUTO_MERGE_ANSWER = ('Merged on its own: software-factory work merges with no merge page once it merges cleanly and its checks are green '
+                     '(owner, 8 Dec 2026: "for any software factory work: auto merge & auto approve grill based on recommendations")')
+
+
+def auto_merge(task, config, state: Path):
+    """sf#868: a repo under `auto_gates` merges without the owner's page. Runs after the pre-merge check (a conflict went back to build
+    already); records approved:merge when the PR's checks are green, else the merge gate waits (steps._auto_gate). Returns the task."""
+    if (task.step != 'merge-gate' or 'merge' in task.approvals or not task.artifacts.get('pr') or dryrun.active()
+            or not config.answers_gates(task.repo) or not ci_green(task)):
+        return task
+    task = ledger.record_approval(task, 'merge', AUTO_MERGE_ANSWER, 'auto', config)
+    say(task, 'auto-merge', pr=str(task.artifacts['pr']))
+    return task
 
 
 def trusted_merge(task, config, state: Path):
@@ -1548,6 +1566,7 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
             continue
         if verdict == 'wait':
             return 0
+        task = auto_merge(task, config, state)          # sf#868: factory work merges with no page once its checks are green
         task = trusted_merge(task, config, state)       # earned autonomy: a trusted kind needs no review page
         act = steps.next_action(task, config, time.time())
         if isinstance(act, steps.Move):

@@ -10,6 +10,10 @@ repos:
   - Braise-Lab/paino
   - Braise-Lab/nestle-vn
   - Braise-Lab/braise-ai
+# sf#868 (owner, 8 Dec 2026: "for any software factory work: auto merge & auto approve grill based on recommendations"): these repos get
+# no grill page and no merge page; the design session approves on its recommendations, the PR merges after the conflict check and its checks
+auto_gates:
+  - ThangVuNguyenViet/software-factory
 machines:
   # run: the dispatcher Run for this machine (run_...), passed to worker-start --run when set; no max_workers: only the spawn gate (RAM, CPU, disk) limits a machine (owner, 6 Dec 2026);
   # gate: its spawn gate script (default $GOD_SPAWN_GATE, else ~/.orca/bots/god/bin/spawn-gate.sh), run as `sh <gate> <machine>`.

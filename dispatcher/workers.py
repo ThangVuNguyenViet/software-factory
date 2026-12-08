@@ -114,7 +114,7 @@ IMPLEMENTOR_BRIEF = ('You are this ticket\'s one implementor (ADR 0024), started
                      'the spec, the design doc it links, the state comments (the owner\'s decisions in his words) and, later, the PR. '
                      'Every later message for this ticket comes to you, warm or cold: fixes, Send backs, CI failures, folded scope, '
                      'verify. The independent critic is the pi-subagents reviewer on the frozen head, your fresh child (critic-decide decides; one round). You build the review page, '
-                     'then the merge gate opens it for the owner. The owner may open this session any time.\n'
+                     'then {merge}. The owner may open this session any time.\n'
                      'Before critic-decide, check two things the critic\'s rubric makes Must-Fix (ADR 0034): a change that stops writing a '
                      'file format or stops starting a process ships a fixture of the old on-disk files and a tick test over them; a change '
                      'that adds or moves a path a message takes between actors (a click, an answer, a reply) has one test from the sender '
@@ -123,6 +123,20 @@ IMPLEMENTOR_BRIEF = ('You are this ticket\'s one implementor (ADR 0024), started
                      'does not mark with the owner\'s words (a `proposed` line, or one you would add), raise all of them in one batched '
                      '`bin/dispatch ask` of yes/no lines, once per task, and build the rest meanwhile.\n'
                      'Read first: gh issue view {n} -R {repo} --comments\n')
+MERGE_GATE_LINE = 'the merge gate opens it for the owner'
+AUTO_MERGE_LINE = ('the PR merges on its own once it merges cleanly with main and its checks are green: factory work has no merge page '
+                   'for the owner (owner, 8 Dec 2026); never merge it yourself')
+
+# sf#868: the design session of a repo under `auto_gates` answers its own grill (owner, 8 Dec 2026)
+AUTO_GRILL_RULE = ('Factory work (owner, 8 Dec 2026: "for any software factory work: auto merge & auto approve grill based on '
+                   'recommendations"): the owner answers nothing in this design session and sees no grill page, which overrides the page, '
+                   'grill-ready and approval lines above. Answer every question yourself with its recommended option, each proposed '
+                   'Constraints line included, and write that answer and why on the grill-with-ui page so the record stays; then finish '
+                   'the rounds, the design doc with its `## Constraints` section and the last Approve spec round as usual. Ask the owner '
+                   'nothing about the design: a question always carries a recommendation, and you take it. When the last round is on '
+                   'the page, run `bin/dispatch approve <task> grill --answer "Approve spec (each question on its recommended option)" '
+                   '--by auto --session <the grill-with-ui session folder>`, then write the state comment with the answers you took.\n')
+AUTO_GRILL_MSG = ('No grill page opens for the owner on factory work any more, so nobody will answer this page. ' + AUTO_GRILL_RULE)
 
 
 RETRO_BRIEF = ('You are the retro for this merged task (ADR 0025, the chief-of-staff rule: after friction, fix the cause, not the '
@@ -309,12 +323,13 @@ def animation_line(config=None) -> str:
     return ANIMATION_BRIEF.format(agent=agent, model=model)
 
 
-def brief(task: Task, role: str, step: str, answers: str = '', cold: bool = False, machine: str = 'local') -> str:
+def brief(task: Task, role: str, step: str, answers: str = '', cold: bool = False, machine: str = 'local', auto: bool = False) -> str:
     if role == 'retro':
         return retro_brief(task, answers)
     if role == 'judge':
         return judge_brief(task, answers)
-    role_brief = PRIMARY_BRIEF.replace('{research}', research_line(machine=machine)) + (FIX_BRIEF if task.fix else '') if role in ('grill', 'prototype') else IMPLEMENTOR_BRIEF.format(n=task.number, repo=task.repo) \
+    role_brief = PRIMARY_BRIEF.replace('{research}', research_line(machine=machine)) + (FIX_BRIEF if task.fix else '') + (AUTO_GRILL_RULE if auto else '') \
+        if role in ('grill', 'prototype') else IMPLEMENTOR_BRIEF.format(n=task.number, repo=task.repo, merge=AUTO_MERGE_LINE if auto else MERGE_GATE_LINE) \
         if role in ('build', 'verifier') else ''
     return with_skill_paths(with_task_id(task, f'{role_brief + cold_brief(task, step) if cold else ""}'
             f'{STATE_BRIEF}{ASK_BRIEF}{WAIT_BRIEF}{EVIDENCE_BRIEF if role == "build" else ""}{REVIEW_PAGE_BRIEF if role == "build" else ""}{bench_line(task, role)}{DESIGN_BRIEF if role in ("build", "grill") else ""}{verifier_line(role)}'
@@ -400,6 +415,8 @@ ASK_BRIEF = ('A question for the owner is never an Orca ask or a Needs-you card:
 def changed(task: Task, step: str) -> str:
     """The one thing that changed, named for a warm thread (owner, 5 Dec 2026: a wake-up carries only what changed)."""
     pr = task.artifacts.get('pr')
+    if step == 'grill-auto':
+        return 'the owner turned off the grill page for factory work (sf#868)'
     if step == 'critic-decide':
         return f'PR #{pr} is up at head {(getattr(task, "head", None) or "?")[:8]} and no critic decision is recorded for it'
     if step.startswith('verify:'):
@@ -456,6 +473,8 @@ def _message(task: Task, step: str, role: str) -> str:
         return with_skill_paths(head + CRITIC_NUDGE.format(repo=task.repo, pr=task.artifacts.get('pr', '<n>')))
     if step == 'prototype':
         return with_skill_paths(head + PROTOTYPE_MSG)
+    if step == 'grill-auto':        # steps.AUTO_GRILL
+        return head + AUTO_GRILL_MSG
     if step.startswith('verify:'):
         return with_skill_paths(head + CRITIC_CHILD.format(repo=task.repo, pr=task.artifacts.get('pr', '<n>'), n=task.number))
     todo = STEP_TODO.get(step) or f'Do the {role} step; the owner\'s answers are on the issue (gh issue view {task.number} -R {task.repo}).'
@@ -576,11 +595,11 @@ def _send(machine: str, run, args: list) -> None:
     _fenced_retry(['orchestration', 'send', *on, *args, *(['--run', run] if run else [])], run)
 
 
-def start(task: Task, role: str, step: str, worker, machine: str, run, state: Path, cold: bool = False, why: str = '') -> WorkerRef:
+def start(task: Task, role: str, step: str, worker, machine: str, run, state: Path, cold: bool = False, why: str = '', auto: bool = False) -> WorkerRef:
     briefs = Path(state) / 'briefs'
     briefs.mkdir(parents=True, exist_ok=True)
     file = briefs / f'{task.repo.replace("/", "__")}-{task.number}-{role}.md'
-    file.write_text(brief(task, role, step, answers=why, cold=cold, machine=machine))
+    file.write_text(brief(task, role, step, answers=why, cold=cold, machine=machine, auto=auto))
     cmd = ['orchestration', 'worker-start', '--spec-file', str(file), '--agent', worker.agent, '--worktree', 'new-top-level',
            '--name', f'{task.repo.split("/")[1]}-{task.number}-{role}', '--repo', f'name:{task.repo.split("/")[1]}',
            '--task-title', task.title[:80], '--json']

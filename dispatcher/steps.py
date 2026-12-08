@@ -14,6 +14,11 @@ from . import fmt
 DESIGN_ROLES = ('grill', 'prototype')     # the design session's roles (ADR 0024)
 
 GATES = ('grill', 'prototype', 'merge')          # the three owner gates (ADR 0001)
+# sf#868 (owner, 8 Dec 2026: "for any software factory work: auto merge & auto approve grill based on recommendations"): for a repo
+# listed under `auto_gates`, these two gates get no owner page; the design session approves on its recommendations, the PR merges itself
+AUTO_GATES = ('grill', 'merge')
+AUTO_GRILL = 'grill-auto'       # the one message telling a design session whose page is up to finish the grill on its recommendations
+AUTO_MERGE_WAIT = 'factory work merges on its own'     # a wait on the PR's checks, outside the task: never a quiet wait (bin/dispatch)
 REQUIRES = ('issue-spec', 'pr', 'preview-link', 'review-page', 'grill-page')
 KINDS = ('worker', 'owner-gate')
 KEYS = {'name', 'kind', 'role', 'gate', 'when', 'requires', 'next', 'rework', 'on_fail', 'max_rounds', 'escalate_to'}
@@ -90,6 +95,11 @@ class Config:
     retro_sample: int = 0             # #561: one merged task in this many gets a retro (0 = none); friction always does
     judge_sample: int = 0             # #660: one merged task in this many gets the judge (0 = none)
     sync: Tuple[str, ...] = ()        # #578: paths the Mac copies to every other machine on each tick (dispatcher/sync.py)
+    auto_gates: Tuple[str, ...] = ()  # sf#868: repos whose grill and merge gates get no owner page (AUTO_GATES)
+
+    def answers_gates(self, repo: str) -> bool:
+        """sf#868: the repo's grill is approved by its design session on its recommendations and its PR merges itself."""
+        return repo in self.auto_gates
 
     @property
     def home_repo(self) -> str:
@@ -184,6 +194,7 @@ def parse(data: dict) -> Config:
                   warm_minutes=(data.get('resume') or {}).get('warm_minutes', 60),
                   small_context_tokens=(data.get('resume') or {}).get('small_context_tokens', 50000),
                   format=fmt.Limits.from_dict(data.get('format')), max_rework=max_rework, max_spend_usd=max_spend, sync=tuple(data.get('sync') or ()),
+                  auto_gates=tuple(data.get('auto_gates') or ()),
                   retro_sample=int((data.get('retro') or {}).get('sample', 0)),
                   judge_sample=int((data.get('judge') or {}).get('sample', 0)))
 
@@ -293,6 +304,8 @@ def next_action(task, config: Config, now: float = 0.0):
             if step.gate == 'merge':
                 return Wait('merge needs pr') if not met(task, 'pr') else Merge('approved:merge')
             return Move(resolve_next(config, step, task.ui), f'{step.gate} approved')
+        if step.gate in AUTO_GATES and config.answers_gates(task.repo):
+            return _auto_gate(task, step)
         if missing:
             return Wait(f'{step.name} needs {", ".join(missing)}')
         if step.gate == 'grill' and task.design is None:
@@ -315,6 +328,20 @@ def next_action(task, config: Config, now: float = 0.0):
     if step.name in ref.sent:
         return Wait(f'{ref.role} worker already told about {step.name}')
     return ResumeWorker(ref, step.name, step.role)
+
+
+def _auto_gate(task, step: Step):
+    """sf#868: a gate the owner said to answer without him. Never a PostCard, so no page opens for him and none is on his waiting list.
+    The grill: the design session answers each question on its recommendation and runs `dispatch approve --by auto`; a session whose page
+    is already up (started before this, and waiting on the owner) is told once to finish that way. The merge: bin/dispatch records the
+    approval once the PR merges cleanly (the pre-merge check) and its checks are green; until then it waits here."""
+    if step.gate == 'grill':
+        if task.design is None:
+            return StartWorker('grill', step.name)
+        if met(task, 'grill-page') and AUTO_GRILL not in task.design.sent:
+            return ResumeWorker(task.design, AUTO_GRILL, 'grill')
+        return Wait('factory work (owner, 8 Dec 2026): the design session answers on its recommendations and approves the spec itself')
+    return Wait(f'{AUTO_MERGE_WAIT} once its checks are green (owner, 8 Dec 2026); they are not green yet')
 
 
 def _verify(task, config: Config, step: Step):
