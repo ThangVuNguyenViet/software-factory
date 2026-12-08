@@ -861,11 +861,9 @@ def stuck_prompt(ref: WorkerRef, st: Status) -> Optional[str]:
 
 
 def send(ref: WorkerRef, subject: str, body_file: Path, task_id=None) -> Optional[WorkerRef]:
-    """Send the worker a message (the reasons its report was bounced): bind its Run first, every time (ADR 0004). The Run on record,
-    else the dispatcher Run of its machine. Returns the corrected ref when the bind was healed (see _send), for the caller to record."""
+    """Send the worker a message (the reasons its report was bounced): bind its Run first, every time (ADR 0004). Returns the corrected ref when the bind was healed (see _send), for the caller to record."""
     # --type handoff: a send without a type is a status note, which never wakes the worker (7 Dec 2026: a bounced report sat unread)
-    healed = _send(ref.machine, ref.run or dispatcher_run(None, ref.machine),
-                   ['--to', f'dispatch:{ref.dispatch}', '--subject', subject, '--body-file', str(body_file), '--type', 'handoff'], ref)
+    healed = _send(ref.machine, ref.run, ['--to', f'dispatch:{ref.dispatch}', '--subject', subject, '--body-file', str(body_file), '--type', 'handoff'], ref)
     _wake('send', task_id, why=subject[:200])
     return healed
 
