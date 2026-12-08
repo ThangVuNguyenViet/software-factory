@@ -439,17 +439,20 @@ def intake(tasks, state: Path, config, skip=frozenset()) -> set:
     session (closed here); the rest start their own design session."""
     out = set()
     for task in [t for t in tasks if t.id not in skip and routemod.needs_intake(t, tasks)]:
-        rows = [r for r in routemod.open_sessions([t for t in tasks if t.id != task.id], task.repo, workers.status_or_gone,
-                                                  warm_minutes=config.warm_minutes)]
+        facts = routemod.open_sessions([t for t in tasks if t.id != task.id], task.repo, workers.status_or_gone,
+                                       warm_minutes=config.warm_minutes)
+        # a session whose machine does not answer this tick (8 Dec 2026) cannot take a new round: it is no candidate, the facts keep it
+        rows = [r for r in facts if not r.get('machine_down')]
         if not rows or dryrun.active():
             continue
         got = classify.ask(state, task.id, 'route', routemod.prompt(task.title, task.body, rows)) or {}
         to, why = str(got.get('to') or 'new').lstrip('#'), str(got.get('why') or 'no answer')[:300]
-        into = next((t for t in tasks if t.repo == task.repo and str(t.number) == to and t.design), None)
+        into = next((t for t in tasks if t.repo == task.repo and str(t.number) == to and t.design
+                     and any(r['issue'] == t.number for r in rows)), None)
         origin = f'intake of #{task.number}'
         try:
             if into is None:
-                routemod.record(state, f'{task.title}\n{task.body}', task.repo, 'new', why, origin, facts=rows)
+                routemod.record(state, f'{task.title}\n{task.body}', task.repo, 'new', why, origin, facts=facts)
                 ledger.record_artifacts(task, {'intake': f'new: {why}'})
                 said(task, 'classify', what='route', answer='new')
                 continue
@@ -461,7 +464,7 @@ def intake(tasks, state: Path, config, skip=frozenset()) -> set:
             msg.parent.mkdir(parents=True, exist_ok=True)
             msg.write_text(routemod.round_message(into, idea, why, origin))
             workers.send(into.design, f'{into.id}: a new idea for this design (#{task.number})'[:140], msg, task_id=into.id)
-            routemod.record(state, f'{task.title}\n{task.body}', task.repo, into.number, why, origin, facts=rows)
+            routemod.record(state, f'{task.title}\n{task.body}', task.repo, into.number, why, origin, facts=facts)
             say(task, 'route', into=into.id, why=why)
             out.add(task.id)
         except (ledger.GhError, workers.OrcaError) as err:
@@ -814,6 +817,8 @@ def close_answered_asks(state: Path, tasks) -> None:
         task = by_id.get(ask.get('task') or '')
         kind = ask.get('kind')
         if kind in ('stopped', 'gate', 'stuck', 'ask', 'merge-failed'):
+            if kind == 'stuck' and task is not None and task.primary and reach.down(task.primary.machine):
+                continue        # its machine does not answer this tick (8 Dec 2026): the ask stays until it can be looked at
             if kind == 'stuck' and task is not None and not (task.primary and workers.status_or_gone(task.primary).awaiting_agent):
                 askpage.mark_answered(state, ask['id'], 'Answered elsewhere')
                 continue
@@ -2318,6 +2323,10 @@ def main(argv=None) -> int:
             into = next((t for t in tasks if t.number == int(args.to.lstrip('#'))), None)
             if into is None or not routemod.is_open(into, ledger.trackers(tasks)):
                 print(json.dumps({'ok': False, 'error': f'{args.repo}#{args.to} has no open design session (dispatch sessions --open)'}))
+                return 1
+            if any(r['issue'] == into.number and r.get('machine_down') for r in facts):
+                print(json.dumps({'ok': False, 'error': f'{args.repo}#{into.number}\'s design session is on {into.design.machine}, whose Orca '
+                                  f'does not answer: route it --to new, or again when {into.design.machine} is back'}))
                 return 1
             ledger.gh('issue', 'comment', str(into.number), '-R', into.repo, '--body', routemod.issue_note(args.idea, args.why, args.origin))
             msg = Path(args.state) / 'briefs' / f'{into.repo.replace("/", "__")}-{into.number}-route-{int(time.time())}.md'

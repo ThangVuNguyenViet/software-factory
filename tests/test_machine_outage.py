@@ -19,7 +19,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tests'))
-from dispatcher import fixes, ledger, place, reach, steps, workers  # noqa: E402
+from dispatcher import fixes, ledger, place, reach, route, steps, workers  # noqa: E402
 from test_dispatch_tracer import Dispatch, issue  # noqa: E402
 from test_lifecycle_model import STATECHART, tools  # noqa: E402
 
@@ -122,6 +122,53 @@ class Outage(World):
         self.run_cli('tick')
         self.assertEqual(self.outage_lines(), [])
         self.assertFalse((self.home / 'unreachable' / 'brother-vm.since').exists())
+
+
+class NewWorkWhileDown(World):
+    """8 Dec 2026: brother-vm's Orca stopped answering and every tick raised MachineDown from the intake's look at the open design
+    sessions (worker-show --environment brother-vm), before any task was ticked; `dispatch route --to new` raised the same. The look
+    happens outside the per-task wait of sf#731, so the down machine must be a fact there too, never an exception."""
+
+    def seeded(self, answer):
+        self.world('brother-vm', 'local')        # #7: an open design session on brother-vm; #8 on the Mac
+        db = self.db()
+        db['orca']['down'] = {'brother-vm': DOWN}
+        db['issues'].append(issue(number=20, title='Scout misses the shop logo', body='From: retro:x#1\nThe scout skips the logo.'))
+        db['classifier_answer'] = answer
+        self.state_file.write_text(json.dumps(db))
+
+    def test_a_new_issue_is_routed_and_the_tick_finishes_with_a_design_session_on_a_down_machine(self):
+        self.seeded('{"to": "new", "why": "its own design"}')
+        done = self.run_cli('tick')
+        self.assertNotIn('MachineDown', done.stderr, done.stderr[-2000:])
+        self.assertTrue(self.waits(done, 7), done.stdout)                       # its task waits
+        self.assertTrue([a for a in self.actions(done) if a.get('task', '').endswith('#8')], done.stdout)     # the Mac's task ticks
+        self.assertEqual([r['to'] for r in route.load(self.home)], ['new'])     # the new issue is routed
+        facts = route.load(self.home)[0]['facts']
+        self.assertEqual([(f['issue'], f['machine_down']) for f in facts if f['machine'] == 'brother-vm'], [(7, True)])
+        self.assertEqual(self.calls('gh', 'issue', 'create'), [])
+
+    def test_intake_never_sends_an_idea_into_a_session_on_a_down_machine(self):
+        self.seeded('{"to": 7, "why": "the scout is part of it"}')
+        done = self.run_cli('tick')
+        self.assertNotIn('MachineDown', done.stderr, done.stderr[-2000:])
+        self.assertFalse(next(i for i in self.db()['issues'] if i['number'] == 20).get('closed'), done.stdout)
+
+    def test_route_new_and_sessions_answer_with_the_machine_down(self):
+        self.seeded('{"to": "new", "why": "x"}')
+        done = self.run_cli('route', 'test', '--repo', 'acme/app', '--to', 'new', '--why', 'test', '--from', 'GOD chat')
+        self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+        self.assertTrue(json.loads(done.stdout)['ok'])
+        done = self.run_cli('sessions', '--open', '--repo', 'acme/app')
+        self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+        self.assertEqual([d['machine_down'] for d in json.loads(done.stdout)['design'] if d['issue'] == 7], [True])
+
+    def test_route_into_a_session_on_a_down_machine_says_so(self):
+        self.seeded('{"to": "new", "why": "x"}')
+        done = self.run_cli('route', 'test', '--repo', 'acme/app', '--to', '7', '--why', 'test', '--from', 'GOD chat')
+        self.assertEqual(done.returncode, 1, done.stderr[-2000:])
+        self.assertIn('brother-vm', json.loads(done.stdout)['error'])
+        self.assertEqual([c for i in self.db()['issues'] if i['number'] == 7 for c in i['comments'] if 'test' in c['body']], [])
 
 
 class Placement(unittest.TestCase):
