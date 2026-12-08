@@ -143,14 +143,19 @@ class StackModel(unittest.TestCase):
 
     def upkeep_is_a_model_step(self, v):
         """stack.upkeep from `v` (a stacked PR, its base open, merged or closed) does what one of the model's steps out of `v` does."""
-        if v['top'] not in ('building', 'open') or v['retargeted']:
+        if v['retargeted'] or v['top'] not in ('building', 'open', 'inBase'):
             return
         github = {'open': 'OPEN', 'merged': 'MERGED', 'closed': 'CLOSED'}[v['base']]
         gh = BehindGh({'sha': f'm{v["main"]}', 'behind': v['main'] - v['baseHas']},
-                      prs={'20': {'headRefOid': f'b{v["baseHas"]}', 'state': github, 'baseRefName': 'main', 'headRefName': 'me/b'}})
+                      prs={'20': {'headRefOid': f'b{v["baseHas"]}', 'state': github, 'baseRefName': 'main', 'headRefName': 'me/b'},
+                           '21': {'headRefOid': 't' * 40, 'state': 'MERGED' if v['top'] == 'inBase' else 'OPEN',
+                                  'baseRefName': 'me/b', 'headRefName': 'me/t'}})
         t = stack_task(11, artifacts={'pr': '21', 'stack-on': 'o/carehub#10', 'stack-base': 'me/b', 'stack-base-pr': '20',
                                       'stack-base-head': f'b{v["topHas"]}'})
         up = stack.upkeep(t, [], gh)
+        if v['top'] == 'inBase':     # the PR merged into its base: nothing of the stack is its business any more (critic of PR #892)
+            self.assertEqual((up.kind, [c for c in gh.calls if c[:2] == ('pr', 'edit')]), ('none', []), v)
+            return
         can = self.enabled(v)
         if up.kind == 'none':
             self.assertFalse(can & {'BaseTakesMain', 'TopTakesBase'}, f'{v}: the model moves on ({can}), the code does nothing')
