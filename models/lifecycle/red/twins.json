@@ -4,6 +4,8 @@
   "ScreensNeedPrototype": "red/ScreensNeedPrototype.cfg",
   "BigPRVerified": "red/BigPRVerified.cfg",
   "StackMergesBottomUp": "red/StackMergesBottomUp.cfg",
-  "ReworkCapped": "red/ReworkCapped.cfg"
+  "ReworkCapped": "red/ReworkCapped.cfg",
+  "FixMergedByItsOwnMerge": "red/FixMergedByItsOwnMerge.cfg",
+  "SignalFixesCapped": "red/SignalFixesCapped.cfg"
  }
 }

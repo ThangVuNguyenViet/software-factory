@@ -12,6 +12,7 @@ const STEPS = {
   SendBack: "you send it back", WorkerDone: "the worker reports done", CriticDecides: "the implementor judges the size",
   VerifyPasses: "the critic passes it", VerifyFails: "the critic fails it", BaseMerges: "the base PR merges", InheritPrototype: "it inherits the approved prototype", NoScreens: "it has no screens after all",
   TickMove: "the dispatcher moves it on", TickMerge: "the dispatcher merges", TickStop: "the rework cap is reached",
+  SettleSignal: "a signal ticket is settled at intake", StillFiring: "the error is still firing", SecondMiss: "the second fix missed too",
 };
 export const step = (action) => (action === "Finished" ? null : STEPS[action] ?? action);
 export const short = {
@@ -19,4 +20,5 @@ export const short = {
   "the worker reports done": "done", "the implementor judges the size": "size", "the critic passes it": "pass",
   "the critic fails it": "fail", "the base PR merges": "base merged", "it inherits the approved prototype": "inherit", "it has no screens after all": "no screens", "the dispatcher moves it on": "next",
   "the dispatcher merges": "merge", "the rework cap is reached": "cap",
+  "a signal ticket is settled at intake": "settled", "the error is still firing": "still firing", "the second fix missed too": "second miss",
 };
