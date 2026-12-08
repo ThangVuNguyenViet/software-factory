@@ -140,3 +140,16 @@ test('the orca tool appends the Waiting note and worker_done rules to every work
   await s.t.orca({ args: send })
   assert.deepEqual(s.orca()[3], send)
 })
+
+test('the rules also reach a brief given as --spec=<text> or as a --spec-file path relative to GOD\'s home (critic on #914)', async () => {
+  const s = setup()
+  await s.t.orca({ args: ['orchestration', 'worker-start', '--spec=Check the deploy.'] })
+  const inline = s.orca()[0].find((a) => String(a).startsWith('--spec='))
+  assert.ok(inline.startsWith('--spec=Check the deploy.') && inline.includes(WAIT_RULE), inline)
+
+  writeFileSync(join(s.home, 'rel.md'), 'Rotate the keys.\n')
+  await s.t.orca({ args: ['orchestration', 'worker-start', '--spec-file=rel.md'] })
+  const arg = s.orca()[1].find((a) => String(a).startsWith('--spec-file='))
+  const copied = readFileSync(arg.slice('--spec-file='.length), 'utf8')
+  assert.ok(copied.startsWith('Rotate the keys.\n') && copied.includes(WAIT_RULE), copied)
+})
