@@ -399,6 +399,20 @@ class FreshBaseThroughTheTick(Dispatch):
         self.assertEqual(artifacts.get('stack-base-head'), 'e' * 40)
         self.assertEqual(len(self.calls('gh', 'api', '-X', 'PUT')), 1)
 
+    def test_two_tickets_waiting_on_one_blocker_ask_github_once_per_main_head(self):
+        """Critic of PR #917: the limit is per blocker (owner, 8 Dec 2026, Q5 A), so a second ticket on the same blocker asks nothing."""
+        second = tracer_issue(number=12, step='build', labels=['approved:grill'], body='## Blocked by\n\n- #10\n')
+        self.seed(self.blocker('merge-gate'), self.blocked(), second,
+                  prs={'20': {'head': 'a' * 40, 'files': ['a.py'], 'diff': '', 'branch': 'me/b', 'update': 'slow'}})
+        db = self.db()
+        db['behind'] = {'me/b': 3}
+        self.state_file.write_text(json.dumps(db))
+        for _ in range(2):
+            done = self.run_cli('tick')
+            self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(len(self.calls('gh', 'api', '-X', 'PUT')), 1, done.stdout)
+        self.assertEqual([c for c in self.starts() if any('-11-' in x or '-12-' in x for x in c)], [])
+
     def test_a_clash_goes_back_to_the_blockers_implementor_once_and_the_stacked_build_waits(self):
         self.behind('conflict')
         done = self.run_cli('tick')
