@@ -134,6 +134,8 @@ if fail:                                  # scripted errors: {'worker-start': ['
     msg = fail.pop(0)
     save()
     sys.stderr.write(msg); sys.exit(1)
+if flag('--environment') in o.get('down', {}):    # a machine whose Orca does not answer: {'brother-vm': 'remote_runtime_unavailable: ...'}
+    sys.stderr.write(o['down'][flag('--environment')]); sys.exit(1)
 if cmd == ['orchestration', 'worker-start']:
     ctx = 'ctx_abc123def%03x' % (0x456 + len(o['workers']))
     run = flag('--run') or 'run_0123456789ab'

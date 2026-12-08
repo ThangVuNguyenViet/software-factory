@@ -32,7 +32,7 @@ def open_sessions(tasks, repo: Optional[str] = None, status: Callable = None, pr
     for t in tasks:
         if (repo and t.repo != repo) or not is_open(t, trackers):
             continue
-        st = status(t.design) if status else None
+        st, down = _look(status, t.design)
         last = getattr(st, 'finished_at', None)
         live = bool(getattr(st, 'live', False))
         kids = [c for c in tasks if c.repo == t.repo and ledger.parent_of(c) == t.number]
@@ -45,8 +45,21 @@ def open_sessions(tasks, repo: Optional[str] = None, status: Callable = None, pr
                          'files': sorted(pr_files(c))[:20] if pr_files and c.artifacts.get('pr') else []} for c in kids],
             'last_activity': time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(last)) if last else None,
             'warm': live and (last is None or now - last < warm_minutes * 60),
+            'machine_down': down,
         })
     return rows
+
+
+def _look(status: Optional[Callable], ref):
+    """(status, machine_down): a session whose machine's Orca does not answer this tick (workers.MachineDown, sf#731) is a fact for the
+    router, never an exception: the tick, `route` and `sessions` go on with the machines that answer (8 Dec 2026: every tick raised)."""
+    from .workers import MachineDown
+    if not status:
+        return None, False
+    try:
+        return status(ref), False
+    except MachineDown:
+        return None, True
 
 
 def log_path(state: Path) -> Path:
@@ -168,14 +181,14 @@ def open_deep_dives(state: Path, repo: Optional[str] = None, status: Callable = 
     for row in started.values():
         if repo and row.get('repo') != repo:
             continue
-        st = status(WorkerRef(row['dispatch'], row.get('run'), row.get('machine', 'local'), 'session', 'session')) if status else None
+        st, down = _look(status, WorkerRef(row['dispatch'], row.get('run'), row.get('machine', 'local'), 'session', 'session'))
         if st is not None and not st.live:
             continue
         last = getattr(st, 'finished_at', None)
         out.append({'kind': 'deep dive', 'session': row['dispatch'], 'id': row['id'], 'repo': row.get('repo'), 'topic': row['request'][:200],
                     'machine': row.get('machine', 'local'), 'page': row.get('page'), 'started': row.get('at'),
                     'last_activity': time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(last)) if last else None,
-                    'warm': last is None or now - last < warm_minutes * 60,
+                    'warm': not down and (last is None or now - last < warm_minutes * 60), 'machine_down': down,
                     'resume': f'orca orchestration send --to dispatch:{row["dispatch"]} --subject "<the request>" --body "<his words>"'})
     return out
 
