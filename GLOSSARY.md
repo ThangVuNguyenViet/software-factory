@@ -225,11 +225,11 @@ A worker's turn ended because the AI provider refused the model call for that ma
 _Avoid_: crash, factory bug, worker ended without worker_done
 
 **Required check**:
-The one CI check a repo names as its merge condition (`dispatcher.yaml` `required_checks`; carehub: "CareHub required checks", which sums up Typecheck and changed tests, Lint and Browser journey). The dispatcher merges a PR of that repo only when the check is green on the head that merges (owner, 7 Dec 2026, sf#805; 8 Dec 2026, sf#878; ADR 0044).
+The one CI check a repo names as its merge condition (`dispatcher.yaml` `required_checks`; carehub: "CareHub required checks", which sums up Typecheck and changed tests, Lint and Browser journey). The dispatcher merges a PR of that repo (docs-only PRs aside) only when the check is green on the head that merges, or on the owner's word after 4 hours of CI down (owner, 7 Dec 2026, sf#805; 8 Dec 2026, sf#878; ADR 0044).
 _Avoid_: status, build, CI passing
 
 **CI down**:
-The required check cannot go green because nothing runs it: it (or the jobs it sums up) sat queued 30 minutes with no runner, or the jobs were cancelled or timed out without a step running. Said once per head; the merge waits for a runner or the CI fallback (sf#787); never a build round (owner, 8 Dec 2026, sf#878; ADR 0044).
+The required check cannot go green because nothing runs it: it (or the jobs it sums up) sat queued 30 minutes with no runner, or the jobs were cancelled or timed out without a step running. Said once per head; the merge waits for a runner or the CI fallback (sf#787), and after 4 hours the owner is asked whether to merge without the check; never a build round (owner, 8 Dec 2026, sf#878; ADR 0044).
 _Avoid_: failed check, red
 
 **Baseline commit**:
