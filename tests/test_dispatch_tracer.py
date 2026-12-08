@@ -100,6 +100,9 @@ elif args[:1] == ['api'] and db.get('deps_api') and (args[-1].startswith('issue_
         out = '[]'
     else:
         out = json.dumps({'id': 9000 + int(args[1].rsplit('/', 1)[1])})
+elif args[:1] == ['api'] and '/compare/' in args[1]:
+    # GitHub's compare API: a commit is on main ('behind' or 'identical') when a test lists it in on_main
+    out = json.dumps({'status': 'behind' if args[1].rsplit('...', 1)[1] in db.get('on_main', []) else 'diverged'})
 elif args[:3] == ['api', '-X', 'PATCH']:
     if db.get('fail_api_patch_and_new_block') and 'ctx_' in args[5]:
         sys.stderr.write('HTTP 502'); sys.exit(1)
