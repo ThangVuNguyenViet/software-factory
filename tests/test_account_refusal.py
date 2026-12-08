@@ -97,6 +97,17 @@ class Refused(RefusedWorld):
         self.assertEqual(self.refusal_lines(), [])
         self.assertEqual(self.calls('gh', 'issue', 'create'), [])
 
+    def test_a_worker_that_said_it_was_waiting_and_then_was_refused_is_still_resumed(self):
+        # critic on #887: the Waiting note made the refusal stop 'quiet' before it was read, so the worker was never resumed
+        self.world('brother-vm')
+        self.run_stdin(mail('status', 'ctx_aaaaaaaa0007', 'Subject: Waiting: the full suite (bg_run)'))
+        self.refused('ctx_aaaaaaaa0007')
+        self.activity('ctx_aaaaaaaa0007', 'idle')
+        self.refused_ago(16, 16)
+        self.run_cli('tick')
+        self.assertEqual(len(self.resumes('ctx_aaaaaaaa0007')), 1)
+        self.assertEqual(self.calls('gh', 'issue', 'create'), [])
+
     def test_a_refusal_in_a_fix_run_is_waited_out_too(self):
         ref = {'dispatch': 'ctx_aaaaaaaa0007', 'run': 'run_0123456789ab', 'machine': 'brother-vm', 'role': 'build', 'step': 'build',
                'sent': ['build']}
