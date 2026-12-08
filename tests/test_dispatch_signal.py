@@ -139,5 +139,15 @@ class AfterTheMerge(Dispatch):
         self.assertEqual(self.starts() + self.calls('orca', 'orchestration', 'send'), [])
 
 
+    def test_a_rework_cap_send_back_during_the_second_fix_still_leaves_the_second_miss_to_the_owner(self):
+        # critic on PR 899: the owner's Send back on a rework-cap page is not his Send back on the second-miss page
+        self.seed(self.done_ticket(started(80, 1), note('Still firing: 14 times.', 50, 2), started(49, 3),
+                                   note(ledger.RESET, 30, 4), note('Still firing: 6 times.', 1, 5)),
+                  prs={'12': {**pr(), 'state': 'MERGED'}})
+        done = self.run_cli('tick')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn(ledger.STOPPED, self.labels())
+        self.assertEqual(self.starts() + self.calls('orca', 'orchestration', 'send'), [])
+
 if __name__ == '__main__':
     unittest.main()
