@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+from dataclasses import replace
 import tempfile
 import time
 import unittest
@@ -177,7 +178,8 @@ class Placement(unittest.TestCase):
     def setUp(self):
         reach.forget()
         self.addCleanup(reach.forget)
-        self.config = steps.load_config(ROOT / 'dispatcher.yaml')
+        config = steps.load_config(ROOT / 'dispatcher.yaml')       # the Mac only since ADR 0046; brother-vm is added back here
+        self.config = replace(config, machines={**config.machines, 'brother-vm': config.machines['local']})
 
     def test_a_machine_whose_orca_is_down_is_not_open(self):
         ssh = []
