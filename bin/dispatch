@@ -2051,6 +2051,7 @@ def main(argv=None) -> int:
     ap_done.add_argument('--review-page')
     ap_done.add_argument('--machine', default=None)
     ap_done.add_argument('--preview', help='prototype step: the url of the page that shows the prototype')
+    ap_done.add_argument('--repo-dir', default='.', help='build: the PR branch checkout, for the scope-bleed check (default: here)')
     ap_sf = sub.add_parser('should-fix', help="the critic's Should-Fix list, filed as issues by the dispatcher after the merge (#664)")
     ap_sf.add_argument('task')
     ap_sf.add_argument('--pr', help='the PR number (default: the one recorded for the task)')
