@@ -52,6 +52,10 @@ _Avoid_: chain, train (the train is the old merge queue)
 
 A PR in a stack takes main only through its base: the dispatcher brings the base up to date with main first, then the PR above merges its base; it never merges main itself while its base is open (owner, 8 Dec 2026, sf#873; ADR 0044).
 
+**Fresh base**:
+A blocker's branch that has every change main had at the moment a stacked build starts. The dispatcher has GitHub merge main into it first, and the stacked build starts only on a fresh base (owner, 8 Dec 2026, sf#896 Q1 A; ADR 0045).
+_Avoid_: rebased base, updated stack
+
 **Own change**:
 What a task's PR changes by itself: the diff of its commits that are on neither main nor its base. A task is done when its own change is on main, never when its PR merged into another branch (owner, 8 Dec 2026, sf#873).
 _Avoid_: real diff, net change
@@ -143,8 +147,12 @@ A tick error the dispatcher notes but does not file yet, because an open softwar
 _Avoid_: snoozed, suppressed
 
 **Gone worker**:
-A worker Orca no longer knows: its run is not found (`run_not_found`) or the workspace it ran in was removed. On a status read, a resume or a send alike, the task gets a fresh session briefed from the issue (ADR 0023), logged once, never a fix issue (owner, 7 Dec 2026, sf#837, #843, #844; ADR 0041).
+A worker Orca no longer knows: the Mac's Orca has no record of it, or the workspace it ran in was removed. A `run_not_found` on binding a Run is first a wrong record, not a gone worker: the dispatcher re-reads the session from the Mac's Orca, corrects the record and tries once more, and only a session the Mac does not know is gone (owner, 8 Dec 2026, sf#897; ADR 0045). On a status read, a resume or a send alike, the task gets a fresh session briefed from the issue (ADR 0023), logged once, never a fix issue (owner, 7 Dec 2026, sf#837, #843, #844; ADR 0041).
 _Avoid_: dead worker, crashed worker, tick error
+
+**Dispatcher Run**:
+The one Orca Run on the Mac the dispatcher coordinates every worker through, on every machine (`dispatcher.yaml` names it per machine). It is the only Run the dispatcher binds; the number another machine's Orca shows for the same worker is that machine's own copy and is never recorded or bound (owner, 8 Dec 2026, sf#897; ADR 0045).
+_Avoid_: the VM's run, mirror run
 
 **GOD's worker**:
 A worker GOD starts itself for ad hoc work (PR triage, merges, ops). No dispatcher task owns it and it reports to GOD; GOD's worker starts add the Waiting note and worker_done lines to its brief in code (owner, 8 Dec 2026, sf#877).
@@ -223,6 +231,22 @@ _Avoid_: mergeability gate
 **Safe send**:
 A message to a worker that reports whether it was delivered instead of stopping the tick; the caller does its fallback (ADR 0031).
 _Avoid_: try-send wrapper
+
+**Conflict fix**:
+The warm worker merging main into an approved PR after the merge gate found a conflict, then pushing a new head that merges on the owner's standing Merge (sf#736, 7 Dec 2026).
+_Avoid_: rebase, re-build
+
+**Join**:
+A place where a PR's own change and a change main took since meet in a conflict fix: a conflicted hunk in code, named with the main PR on its other side (sf#874, ADR 0045).
+_Avoid_: overlap, collision
+
+**Joint test**:
+A test that runs a PR's change and the main change it joined together, so a bug born in the merge fails it (owner, 8 Dec 2026, sf#874).
+_Avoid_: combination test, integration test
+
+**Clean update**:
+GitHub's branch update merging main into a PR with no conflict (ADR 0035); no worker and no test run, and no joint test is asked (owner, 8 Dec 2026, sf#874 Q3).
+_Avoid_: auto-rebase
 
 ## Machines
 
