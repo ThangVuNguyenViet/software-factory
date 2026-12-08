@@ -85,12 +85,12 @@ def required_check(rollup: list, name: str, now: float, seen: float | None = Non
     started -> failed; all failures being CANCELLED/TIMED_OUT/STALE with no step run -> down. IN_PROGRESS -> wait.
     Not created yet: others running -> wait; queued (it, the others, or no checks since `seen`) < 30 min -> wait, else down."""
 
-def run(repo, number, screens=False) -> dict:      # unchanged merge; the baseline promotion moves out of it (below)
+def run(repo, number) -> None:                      # the merge only; the baseline promotion moved out of it (below)
 def promote_baseline(repo, number) -> dict:        # called by the gate on the owner's Merge for a UI PR, once per approved head
 
 # bin/dispatch
 def required_checks(task, config, state) -> tuple[Task, str, str]:
-    """(task, 'green'|'handed'|'wait'|'down', why). 'handed': moved back to build this tick (rework round, Merge cleared);
+    """(task, 'green'|'handed'|'wait'|'down', why). 'handed': moved back to build this tick (rework round, the owner's Merge kept: Q6 B);
     'down': said once per head, recorded as ci-down-<head> for sf#787."""
 def pre_merge_check(...):   # clean -> required_checks; a failed check goes back before the page opens
 def tick_task(...):         # merge-gate with Merge: UI PR and no baseline on this head -> promote_baseline, wait;
