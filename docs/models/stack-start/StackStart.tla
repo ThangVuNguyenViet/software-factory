@@ -3,6 +3,8 @@
 \* a file the stacked change also edits. Today the build starts from the base branch as it is; proposed (sf#896, ADR 0045):
 \* right before the stacked build starts, GitHub is asked to merge main into the base branch, once per main head (Q5 A), and
 \* the build starts only on a base that is not behind main; a clash there goes to the base's implementor (Q1 A).
+\* One waiting ticket is modelled. The once-per-main-head mark is kept on the blocker, so a second ticket waiting on it asks nothing
+\* more (tests/test_dispatch_stack.py, FreshBaseThroughTheTick, two tickets on one blocker).
 \* outside: dispatcher/stack.py#upkeep - the base-behind upkeep of sf#873 (PR #892) runs once the stacked PR exists
 \* outside: dispatcher/stack.py#base_takes_main - the same update for that upkeep (models/stack/Stack.tla BaseTakesMain)
 \* outside: dispatcher/merge.py#update_branch - GitHub's update of a PR at the merge gate (ADR 0035), not of a stack's base

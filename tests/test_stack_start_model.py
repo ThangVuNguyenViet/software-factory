@@ -34,8 +34,22 @@ def check(config: str):
             raise AssertionError(f'the stack-start model needs Java ({java}), {jar} and the statechart skill ({STATECHART})')
         out = Path(tempfile.mkdtemp(prefix='stack-start-model-')) / 'chart'
         env = {**os.environ, 'TLA2TOOLS': str(jar), 'JAVA': java, 'STATECHART_MAX_STATES': '5000'}
-        done = subprocess.run([str(STATECHART), str(MODEL / 'StackStart.tla'), '--config', str(MODEL / config), '--view',
-                               str(MODEL / 'view.mjs'), '--out', str(out)], capture_output=True, text=True, env=env, timeout=600)
+        done = subprocess.run(
+            [
+                str(STATECHART),
+                str(MODEL / 'StackStart.tla'),
+                '--config',
+                str(MODEL / config),
+                '--view',
+                str(MODEL / 'view.mjs'),
+                '--out',
+                str(out),
+            ],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=600,
+        )
         cache[config] = (done.returncode, out, done.stdout + done.stderr)
     return cache[config]
 
@@ -58,11 +72,15 @@ class Clashing(BehindGh):
 def world(v, clash: bool):
     """The stacked task, its blocker and GitHub in model state `v`: main moved `main` times, the base has `base` of them, the update
     was asked at main head `asked` (-1: never) and GitHub answered `update`."""
-    gh = (Clashing if clash else BehindGh)({'sha': f'm{v["main"]}', 'behind': v['main'] - v['base']},
-                                           prs={'20': {'headRefName': 'me/b', 'headRefOid': f'b{v["base"]}', 'state': 'OPEN',
-                                                       'baseRefName': 'main'}})
-    marks = {} if v['asked'] < 0 else {'stack-base-main': f'20@m{v["asked"]}',
-                                       'stack-base-update': 'conflict' if v['update'] == 'conflict' else 'updated'}
+    gh = (Clashing if clash else BehindGh)(
+        {'sha': f'm{v["main"]}', 'behind': v['main'] - v['base']},
+        prs={'20': {'headRefName': 'me/b', 'headRefOid': f'b{v["base"]}', 'state': 'OPEN', 'baseRefName': 'main'}},
+    )
+    marks = (
+        {}
+        if v['asked'] < 0
+        else {'stack-base-main': f'20@m{v["asked"]}', 'stack-base-update': 'conflict' if v['update'] == 'conflict' else 'updated'}
+    )
     blocker = task(10, step='build' if v['phase'] == 'waiting' else 'merge-gate', artifacts={'pr': '20'})
     return task(11, body=BLOCKED, artifacts=marks), [blocker], gh
 
@@ -95,9 +113,25 @@ class StackStartModel(unittest.TestCase):
         self.assertIn('## HandBackOnlyForNewMain breaks', printed)
 
     def test_a_every_function_that_writes_the_start_is_in_the_model(self):
-        done = subprocess.run([str(STATECHART), 'handlers', str(self.out / 'model.json'), '--root', str(ROOT), '--spec',
-                               str(MODEL / 'StackStart.tla'), '--writes', WRITES, 'bin/dispatch', 'dispatcher/stack.py', 'dispatcher/merge.py'],
-                              capture_output=True, text=True, timeout=120)
+        done = subprocess.run(
+            [
+                str(STATECHART),
+                'handlers',
+                str(self.out / 'model.json'),
+                '--root',
+                str(ROOT),
+                '--spec',
+                str(MODEL / 'StackStart.tla'),
+                '--writes',
+                WRITES,
+                'bin/dispatch',
+                'dispatcher/stack.py',
+                'dispatcher/merge.py',
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
     # ---- (b) replays
@@ -114,12 +148,15 @@ class StackStartModel(unittest.TestCase):
         self.assertEqual(bool(gh.updates), 'AskUpdate' in can, f'{v}: update asked {gh.updates}, the model allows {can}')
         if p.kind == 'stack':
             self.assertEqual((p.on, p.branch, p.head), (f'{t.repo}#10', 'me/b', f'b{v["base"]}'))
-        if p.base_state == 'conflict':      # a clash GitHub answers in this very step is the base implementor's from the next state on
+        if p.base_state == 'conflict':  # a clash GitHub answers in this very step is the base implementor's from the next state on
             after = self.enabled(w) if action == 'AskUpdate' else can
-            self.assertIn('BaseFixes', after, f'{v}: the code waits on the base\'s implementor, the model does not')
+            self.assertIn('BaseFixes', after, f"{v}: the code waits on the base's implementor, the model does not")
         if action == 'AskUpdate':
-            self.assertEqual(p.marks, {'stack-base-main': f'20@m{w["asked"]}',
-                                       'stack-base-update': 'conflict' if w['update'] == 'conflict' else 'updated'}, v)
+            self.assertEqual(
+                p.marks,
+                {'stack-base-main': f'20@m{w["asked"]}', 'stack-base-update': 'conflict' if w['update'] == 'conflict' else 'updated'},
+                v,
+            )
             self.assertEqual(p.base_state, w['update'], v)
 
     def test_b_every_step_of_the_model_replays_through_the_code(self):

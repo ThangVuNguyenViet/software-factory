@@ -206,7 +206,9 @@ def plan(task, tasks, gh) -> Plan:
     where = dict(on=base.id, branch=got.get('headRefName'), head=got.get('headRefOid'), pr=pr_of(base))
     # sf#896 (ADR 0045; owner, 8 Dec 2026, Q1 A): the build starts only on a base that has all of main (#795 started on #781's branch,
     # which lacked #736, and went back to build after the owner's Merge)
-    answer, marks = fresh(base.repo, pr_of(base), got, gh, task.artifacts.get('stack-base-main'), task.artifacts.get('stack-base-update'))
+    # the mark lives on the blocker (the limit is per blocker, owner Q5 A; critic of PR #917), and on this task as sf#873's upkeep reads it
+    kept = base if base.artifacts.get('stack-base-main') else task
+    answer, marks = fresh(base.repo, pr_of(base), got, gh, kept.artifacts.get('stack-base-main'), kept.artifacts.get('stack-base-update'))
     if answer == 'fresh':
         return Plan('stack', base_state=answer, **where)
     named = f'its base {base.id} (PR #{pr_of(base)})'

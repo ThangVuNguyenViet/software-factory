@@ -665,11 +665,15 @@ def stack_wait(task, tasks, plan, config, state: Path):
     """sf#896 (ADR 0045; owner, 8 Dec 2026, Q1 A): a stacked build waits for a fresh base. Records the once-per-main-head mark of the
     update GitHub was asked for (Q5 A), and a base that clashes with main goes back to its implementor: the existing hand-back
     (hand_back_conflict), once per head of the base PR, and only from the merge gate (a base at build is its implementor's already)."""
+    at = next((n for n, t in enumerate(tasks) if t.id == plan.on), None)
     if plan.marks:
         task = ledger.record_artifacts(task, plan.marks)
+        if at is not None:      # once per main head per blocker (owner, Q5 A): every task waiting on it reads the blocker's mark
+            marked = ledger.record_artifacts(tasks[at], plan.marks)
+            if isinstance(tasks, list):
+                tasks[at] = marked
     if plan.base_state != 'conflict':
         return task
-    at = next((n for n, t in enumerate(tasks) if t.id == plan.on), None)
     if at is None or tasks[at].step != 'merge-gate' or not plan.head:
         return task
     base = replace(tasks[at], head=plan.head)
