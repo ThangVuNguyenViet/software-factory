@@ -141,16 +141,35 @@ export function createTools({ home, sf, python, run, now = () => Date.now(), env
     const w = args.filter((a) => !String(a).startsWith('-'))
     const full = w[0] === 'bot' && w[1] === 'item' && w[2] === 'set' ? markRecommended(args) : [...args]
     const starts = w[0] === 'orchestration' && w[1] === 'worker-start'
+    let briefed = false
     if (starts) {
-      // the brief gets the rules; a --spec-file of GOD's own is copied, never edited
-      const at = full.indexOf('--spec')
-      if (at >= 0 && at + 1 < full.length) full[at + 1] = String(full[at + 1]) + WORKER_RULES
-      const fileAt = full.indexOf('--spec-file')
-      if (fileAt >= 0 && fileAt + 1 < full.length && existsSync(String(full[fileAt + 1]))) {
-        full[fileAt + 1] = writeFile(readFileSync(String(full[fileAt + 1]), 'utf8') + WORKER_RULES, 'spec')
+      // the brief gets the rules, given as --spec <text>, --spec=<text>, --spec-file <path> or --spec-file=<path> (a path relative to
+      // GOD's home, where Orca runs); a --spec-file of GOD's own is copied, never edited
+      const withRules = (flag, value) => {
+        if (flag === '--spec') return String(value) + WORKER_RULES
+        const path = resolve(home, String(value))
+        return existsSync(path) ? writeFile(readFileSync(path, 'utf8') + WORKER_RULES, 'spec') : null
+      }
+      for (let i = 0; i < full.length; i++) {
+        const [flag, eq] = String(full[i]).match(/^(--spec(?:-file)?)(=.*)?$/s)?.slice(1) ?? []
+        if (!flag) continue
+        const value = eq !== undefined ? eq.slice(1) : full[i + 1]
+        if (value === undefined) continue
+        const made = withRules(flag, value)
+        if (made === null) continue
+        if (eq !== undefined) full[i] = `${flag}=${made}`
+        else full[++i] = made
+        briefed = true
       }
     }
-    for (const { flag, content } of files) full.push(flag, writeFile(starts && flag === '--spec-file' ? content + WORKER_RULES : content, 'orca-file'))
+    for (const { flag, content } of files) {
+      const rules = starts && flag === '--spec-file'
+      briefed ||= rules
+      full.push(flag, writeFile(rules ? content + WORKER_RULES : content, 'orca-file'))
+    }
+    if (starts && !briefed) {      // never refused (owner, 7 Dec 2026): GOD is told the rules did not go with it
+      return { ...out(await run(ORCA, full, { cwd: home })), warning: 'this worker-start had no brief the Waiting and worker_done rules could be added to (no --spec text or readable --spec-file); send them to the worker yourself.' }
+    }
     return out(await run(ORCA, full, { cwd: home }))
   }
   async function gh({ args }) {
