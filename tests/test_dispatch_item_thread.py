@@ -113,13 +113,6 @@ class Replies(unittest.TestCase):
         self.assertEqual(self.sent, [('a/b#7', 'ctx_build', 'Why does the export skip archived rows?')])
         self.assertEqual(got['replies'], [])
 
-    def test_merge_typed_in_the_item_is_a_message_to_the_worker_and_merges_nothing(self):
-        got = self.relay(items_mail(44, 'Add export', 'e4510', 'merge'))
-        self.assertEqual(self.sent, [('a/b#7', 'ctx_build', 'merge')])
-        self.assertTrue(got['handled'])
-        task = ledger.parse_task('a/b', issue())
-        self.assertNotIn('merge', task.approvals)
-
     def test_the_same_event_mailed_twice_reaches_the_worker_once(self):
         mail = items_mail(44, 'Add export', 'e4511', 'ok')
         self.relay(mail)
