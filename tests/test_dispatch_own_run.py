@@ -111,6 +111,21 @@ class OwnRun(Dispatch):
         self.assertEqual(len(errors), 1, done.stdout)
         self.assertIn('run_not_found', errors[0]['why'])
 
+    def test_a_worker_the_mac_does_not_know_is_not_healed_and_keeps_its_run_not_found_for_the_gone_rule(self):
+        # ADR 0045, Q3 A: the heal comes before the gone-worker rule (ADR 0041), which reads this run_not_found as a gone worker.
+        # A VM session its VM still shows, with the VM's own Run on file, that the Mac's Orca has no record of.
+        block = record('carehub-1279-before.json')
+        block['body'] = block['body'].replace('"machine": "local"', '"machine": "brother-vm"')
+        self.seed(issue(step='prototype', labels=['approved:grill'], body='Scout reads the site.', extra=[block]))
+        self.orca(mac_unknown=[DESIGN_1279], vm_workers={DESIGN_1279: {'dispatchId': DESIGN_1279, 'runId': VM_OWN_RUN, 'state': 'ready',
+                                                                       'stage': 'settled', 'liveness': 'unverifiable'}})
+        done = self.run_cli('tick')
+        self.assertEqual(self.run_uses(), [VM_OWN_RUN])
+        self.assertEqual(self.sends(), [])
+        errors = [a for a in self.actions(done) if a['action'] == 'error']
+        self.assertEqual(len(errors), 1, done.stdout)
+        self.assertIn(f'run-use --id {VM_OWN_RUN}: run_not_found', errors[0]['why'])
+
     # Path 2: `file-change --settled` from a design session
 
     def test_settled_on_the_mac_records_the_workers_real_machine_and_the_dispatcher_run(self):

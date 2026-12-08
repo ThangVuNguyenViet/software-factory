@@ -85,7 +85,9 @@ def ask_stopped(state: Path, task, ref) -> bool:
     body.parent.mkdir(parents=True, exist_ok=True)
     body.write_text(ASK_STOPPED)
     try:
-        workers.send(ref, 'Your turn ended without worker_done', body, task_id=task.id if task else None)
+        healed = workers.send(ref, 'Your turn ended without worker_done', body, task_id=task.id if task else None)
+        if healed and task is not None:
+            ledger.heal_worker(task, healed)        # ADR 0045: the next message binds the right Run at once
     except (workers.OrcaError, OSError):
         return False
     note_asked(state, ref.dispatch)
