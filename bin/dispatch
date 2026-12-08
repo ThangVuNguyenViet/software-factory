@@ -109,6 +109,7 @@ from dispatcher import hotfiles  # noqa: E402
 from dispatcher import joins  # noqa: E402
 from dispatcher import resume  # noqa: E402
 from dispatcher import selfrun  # noqa: E402
+from dispatcher import signals  # noqa: E402
 
 
 TASK_ACTIONS = {}    # task id -> [(action, why)] said this tick, for the change gate
@@ -242,7 +243,8 @@ def tick(config, state: Path) -> int:
         handle_clicks(config, state)        # #717: a click the page server's hook did not handle is handled here, before the tasks are read
     data = {} if dryrun.active() else gate.load(state)
     full = dryrun.active() or gate.full_due(data, now)
-    tasks = ledger.load(config.repos, config, cache=None if dryrun.active() else Path(state) / 'state' / 'issue-cache')
+    unlabelled = []
+    tasks = ledger.load(config.repos, config, cache=None if dryrun.active() else Path(state) / 'state' / 'issue-cache', unlabelled=unlabelled)
     reach.forget()                         # a machine is probed afresh each tick: one that answers again takes work again
     WAITING.clear()
     STOPPED_NOW.clear()
@@ -251,6 +253,7 @@ def tick(config, state: Path) -> int:
     rows = gate.orca_rows(config)
     heads = gate.pr_heads(sorted({t.repo for t in tasks if t.artifacts.get('pr')})) if rows is not None else {}
     redirects(tasks, state)
+    signal_pass(tasks, unlabelled, state, config)
     folded = fold_new(tasks, state, config)
     folded |= intake(tasks, state, config, folded)
     if full and not dryrun.active():
@@ -473,6 +476,76 @@ def intake(tasks, state: Path, config, skip=frozenset()) -> set:
         except (ledger.GhError, workers.OrcaError) as err:
             say(task, 'error', why=f'intake: {err}')
     return out
+
+
+def signal_pass(tasks, unlabelled, state: Path, config) -> None:
+    """sf#830 (carehub ADR-0020): the night watch's signal tickets. A new one is settled as a bug (never grilled), a merged one the loop
+    says is still firing (or the night watch reopened) gets one more fix, and a second miss stops for the owner. At most signals.CAP
+    builds start per 24 hours per repository, Serious first, then the oldest; the rest wait as they are and are looked at next tick."""
+    if dryrun.active():
+        return
+    by_repo = {}
+    for repo, issue in unlabelled:
+        if signals.queued(issue):
+            by_repo.setdefault(repo, []).append((signals.tier(issue.get('body')), issue['number'], 'new', issue))
+    for task in tasks:
+        if not task.signal or task.stopped:
+            continue
+        try:
+            if task.step == 'grill' and 'grill' not in task.approvals:
+                if task.misses.builds:      # its start was counted, then the tick stopped before the approval: finish it, no second count
+                    put(tasks, replace(signals.settle_signal(task), seen=task.seen + '|signal'))
+                    say(task, 'signal-settle', why='settled at intake (ADR-0020)')
+                else:
+                    by_repo.setdefault(task.repo, []).append((task.tier, task.number, 'new', task))
+            elif task.step == 'done' and not task.held and signals.second_miss(task.misses):
+                put(tasks, signals.stop(task, signals.MISSED_TWICE))
+                say(task, 'stop', why='signal: second miss')
+            elif task.step == 'done' and not task.held and signals.wants_fix(task.misses):
+                by_repo.setdefault(task.repo, []).append((task.tier, task.number, 'retry', task))
+        except ledger.GhError as err:
+            say(task, 'error', why=f'signal: {err}')
+    for repo, items in by_repo.items():
+        try:
+            room = signals.CAP - signals.signal_builds_today(repo)
+        except (ledger.GhError, ValueError) as err:
+            say(SimpleNamespace(id=f'{repo}#signals'), 'error', why=f'signal cap: {err}')
+            continue
+        for k, (tier, number, kind, item) in enumerate(signals.order(items)):
+            ref = SimpleNamespace(id=f'{repo}#{number}')
+            if k >= room:
+                say(ref, 'wait', why=f'signal cap: {signals.CAP} signal builds started in {repo} in the last 24 hours ({tier})')
+                continue
+            used = signals.CAP - room + k + 1
+            try:
+                if kind == 'new':
+                    ledger.ensure_label(repo, 'step:grill')     # the label first: a failed edit leaves it queued with no start counted
+                    ledger.gh('issue', 'edit', str(number), '-R', repo, '--add-label', 'step:grill')
+                    signals.mark_start(repo, number, used, 'settled bug')
+                    got = json.loads(ledger.gh('issue', 'view', str(number), '-R', repo, '--json', 'number,title,body,labels,comments') or '{}')
+                    task = ledger.parse_task(repo, {'number': number, **got}, config)
+                    if task is None:
+                        continue
+                    task = signals.settle_signal(task)
+                    put(tasks, replace(task, seen=task.seen + '|signal'))
+                    say(task, 'signal-settle', tier=tier, why=f'settled at intake (ADR-0020); signal build {used} of {signals.CAP} today')
+                else:
+                    signals.mark_start(repo, number, used, 'one more fix: the error is still firing')
+                    task = signals.retry(item, 'the night watch says the error is still firing after the fix merged: one more fix '
+                                               '(ADR-0020)', config)
+                    put(tasks, replace(task, seen=task.seen + '|signal'))       # read again this tick, not skipped as unchanged
+                    say(task, 'signal-retry', tier=tier, why=f'still firing; signal build {used} of {signals.CAP} today')
+            except ledger.GhError as err:
+                say(ref, 'error', why=f'signal: {err}')
+
+
+def put(tasks, task) -> None:
+    """Replace the task with the same id in `tasks`, or add it."""
+    for i, t in enumerate(tasks):
+        if t.id == task.id:
+            tasks[i] = task
+            return
+    tasks.append(task)
 
 
 def settle(config, args, number: int) -> int:
@@ -1529,7 +1602,18 @@ def issue_links(task) -> list:
 def owner_asks(task, state: Path) -> None:
     """#605: what waits on the owner and has no page of its own becomes a one-question page: a task stopped with needs:owner (the rework cap,
     or an adopted item held for him), and a question a worker put on the issue with `dispatch ask`."""
-    if task.stopped:
+    if task.stopped and task.signal and task.step == 'done':      # sf#830: the fix missed twice (carehub#1238 Q4)
+        fixes = [p for p in str(task.artifacts.get('signal-prs') or '').split(',') if p] + \
+            ([str(task.artifacts['pr'])] if task.artifacts.get('pr') else [])
+        askpage.create(state, f'stopped:{task.id}', 'stopped', f'The fix for "{fmt.clip(task.title, 90)}" missed twice. One more fix?',
+                       askpage.options_of(['Send back | one more fix on this ticket; if it misses too, it comes back to you',
+                                           'Hold | leave it open; the night watch keeps watching the error',
+                                           'Close | close the ticket; if the error comes back, the night watch reopens it and this page returns']),
+                       f'The night watch still sees this {task.tier or "production"} error on production after '
+                       f'{len(fixes) or 2} fixes went live{(" (PRs " + ", ".join("#" + p for p in fixes) + ")") if fixes else ""}. '
+                       'The issue has the counts the night watch wrote after each watch window.',
+                       task.id, task.title, issue_links(task), extra={'about': askpage.about(task)})
+    elif task.stopped:
         cap = float(_raw_config(CONFIG_PATH).get('max_spend_usd') or 0)
         if cap and task.spend_usd >= cap:      # #652: the spend cap (Warp's circuit breaker)
             askpage.create(state, f'stopped:{task.id}', 'stopped', f'Send back or close "{fmt.clip(task.title, 90)}"?',
@@ -1606,6 +1690,12 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
         return 1
     if len(task.step_labels) > 1:
         say(task, 'wait', why=f'{len(task.step_labels)} step labels: {", ".join(task.step_labels)}')
+        return 0
+    if task.signal and (task.step == 'done' or (task.step == 'grill' and 'grill' not in task.approvals)):
+        if task.stopped and not dryrun.active():
+            owner_asks(task, state)         # a second miss: his page stays up until he answers
+        say(task, 'wait', why='signal ticket: the loop watches the error on production' if task.step == 'done'
+            else 'signal ticket: waits for a place under the 3 signal builds a day')
         return 0
     task = inherit_design(task, tasks, config)
     task = guess_ui(task, config, state)
@@ -1827,7 +1917,8 @@ def answer_rework(config, state: Path, task, label: str) -> int:
         task = ledger.reset_rework(task, config)
         step = config.step(task.step)
         ref = primary_ref(task)
-        if ref and not (step and step.role):        # no worker role on this step to resume: tell the primary thread
+        if ref and not (step and step.role) and not task.signal:   # no worker role on this step to resume: tell the primary thread
+            # (a signal ticket's Send back is one more fix: the next tick moves it to build and tells its implementor, sf#830)
             body = state / 'bounced' / f'{task.repo.replace("/", "__")}-{task.number}-reset.md'
             body.parent.mkdir(parents=True, exist_ok=True)
             body.write_text('The owner sent this back after repeated failures. The count starts again. What failed:\n\n'

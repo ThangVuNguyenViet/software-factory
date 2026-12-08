@@ -39,7 +39,9 @@ class TriggerLabels(unittest.TestCase):
                                     '(the diff, files, git, Orca state, the design session), never a label someone has to remember.')
 
     def test_the_allowlist_is_the_agreed_one(self):
-        self.assertEqual(set(ledger.TRIGGER_LABELS), {'step:', 'on:', 'approved:', 'pin', 'fix', 'separate', 'friction', 'retro', 'needs:owner'})
+        self.assertEqual(set(ledger.TRIGGER_LABELS), {'step:', 'on:', 'approved:', 'pin', 'fix', 'separate', 'friction', 'retro', 'needs:owner',
+                                                        # the night watch's signal ticket, labels code writes (carehub ADR-0020, sf#830)
+                                                        'night-watch', 'signal'})
 
     def test_the_guard_catches_a_new_trigger(self):
         def parse_task(labels):
