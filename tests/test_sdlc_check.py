@@ -148,5 +148,30 @@ class Gaps(unittest.TestCase):
         self.assertEqual(self.check('', files=[removed]).returncode, 0, 'a stub the PR removes is not a new gap')
 
 
+class Bleed(unittest.TestCase):
+    """sf#873, ADR 0044 (owner, 8 Dec 2026, Q4 A): the merge check warns when a stacked PR's diff shows files outside its own change (#688);
+    it never blocks: exit 0. Real git (tests/test_scope_bleed.py's fixture), GitHub's REST answers faked."""
+
+    def test_a_stacked_pr_that_took_main_gets_a_bleed_line_and_exit_0(self):
+        from tests.test_scope_bleed import REPO as GIT_REPO, Repo
+        with tempfile.TemporaryDirectory() as tmp:
+            r = Repo(Path(tmp))
+            r.branch('base', 'origin/main')
+            r.commit('base.py')
+            r.push('base')
+            r.main_moves(680, 'week.py')
+            r.branch('top', 'origin/base')
+            r.commit('page.py')
+            r.merge('origin/main')
+            r.push('top')
+            top = {**pull(5, GOOD_BODY, repo=GIT_REPO, ref='top', head=r.head()), 'base': {'ref': 'base'}}
+            case = MergeChecks()
+            answers = case.answers(top, repo=GIT_REPO)
+            done = case.run_check(answers, '--gate', 'merge', '--repo', GIT_REPO, '--pr', '5', '--repo-dir', str(r.dir))[0]
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('bleed', done.stdout)
+        self.assertIn('week.py', done.stdout)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -52,6 +52,19 @@ class ShouldFix(Dispatch):
         self.run_cli('tick')
         self.assertEqual([i['title'] for i in self.filed()], ['The approval author is trusted by convention (P1)'])
 
+    def test_the_critics_must_fix_count_is_recorded_from_its_manifest_and_is_the_only_must_fix_friction(self):
+        # sf#918: the retro read "critic Must-Fix" from any comment that says must-fix, "no Must-Fix" included; the count comes from
+        # the critic's manifest now, recorded with the list (none of its findings were Should-Fix here)
+        from dispatcher import retro
+        self.merge_ready()
+        manifest = self.root / 'review-manifest.json'
+        manifest.write_text(json.dumps({**MANIFEST, 'mustFix': [{'where': 'a.py:1', 'what': 'x'}, {'where': 'b.py:2', 'what': 'y'}],
+                                        'shouldFix': []}))
+        done = self.run_cli('should-fix', f'{REPO}#7', '--pr', '12', '--manifest', str(manifest))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        comments = next(i for i in self.db()['issues'] if i['number'] == 7)['comments']
+        self.assertEqual(retro.friction(comments), ['critic Must-Fix'])
+
     def test_a_priority_outside_p0_to_p3_is_refused(self):
         self.merge_ready()
         done = self.run_cli('should-fix', f'{REPO}#7', '--pr', '12', '--item', 'High | Something. | a.py:1')

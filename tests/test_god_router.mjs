@@ -80,12 +80,37 @@ test('the header reads sender, sender kind and type apart', () => {
   assert.deepEqual(parseHeader(items(ans(45, 'e3718', 'e3724', 'x'))), { sender: 'ORCA:ITEMS', senderKind: 'orca:items', type: 'status' })
   assert.deepEqual(parseHeader('──── From: w (worker_done) ────\n'), { sender: 'w', senderKind: null, type: 'worker_done' })
 })
-test('an items mail is never sent to dispatch: the answer reaches the model as free text, only the page records a decision (#646)', () => {
-  for (const answer of ['Merge (recommended)', 'Go', 'Yes, fix the launch and start it']) {
-    const f = fake('{"handled":true}\n')
-    assert.equal(route(items(ans(45, 'e3718', 'e3724', answer)), f.run).handled, false)
-    assert.equal(f.calls.length, 0)
-  }
+// owner, 7 Dec 2026 (sf#818, option A, replacing #646): each task's item is its thread again. The owner's comment on an item goes to
+// `dispatch item-reply`, which sends it to the task's worker by code; no model turn. The text decides nothing: a gate stays a page button.
+test('a comment on a task item goes to dispatch item-reply with no model turn, and its reply lines come back for the item (sf#818)', () => {
+  const mail = items(ans(45, 'e3718', 'e3724', 'Merge (recommended)'))
+  const f = fake('{"handled": true, "replies": [{"item": "45", "text": "No session works on this task now. Its step: build."}]}\n')
+  const got = route(mail, f.run)
+  assert.equal(got.handled, true)
+  assert.deepEqual(f.calls, [{ args: ['item-reply'], stdin: mail }])
+  assert.deepEqual(got.replies, [{ item: '45', text: 'No session works on this task now. Its step: build.' }])
+})
+test('a comment on an item no task owns goes on to GOD whole (sf#818)', () => {
+  const got = route(items(ans(45, 'e3718', 'e3724', 'remind me why we need Docker?')), fake('{"handled": false, "replies": []}\n').run)
+  assert.equal(got.handled, false)
+  assert.equal(got.text, undefined)
+})
+test('the reply lines are posted on their items as comments (sf#818)', async () => {
+  const orcas = []
+  const { postReplies } = await import('../god/router/core.mjs')
+  await postReplies([{ item: '45', text: 'No session works on this task now. Its step: build.' }], async (args) => { orcas.push(args); return { code: 0, stdout: '' } })
+  assert.deepEqual(orcas, [['bot', 'item', 'comment', '45', '--text', 'No session works on this task now. Its step: build.']])
+})
+test('the sync posts each decision on its item as a comment and records it (sf#818)', async () => {
+  const plan = [{ op: 'post', item: '44', task: 'a/b#7', key: 'comment:2', line: 'Sent back: The export button is cut off on a phone.' }]
+  const runs = [], orcas = []
+  const run = async (args, stdin) => { runs.push({ args, stdin }); return { code: 0, stdout: args[1] === '--plan' ? JSON.stringify(plan) : '{}' } }
+  const orca = async (args) => { orcas.push(args); return { code: 0, stdout: '' } }
+  const { syncNeedsYou } = await import('../god/router/core.mjs')
+  const results = await syncNeedsYou(run, orca)
+  assert.deepEqual(orcas, [['bot', 'item', 'comment', '44', '--text', 'Sent back: The export button is cut off on a phone.']])
+  assert.deepEqual(results.map((r) => [r.op, r.item, r.key, r.ok]), [['post', '44', 'comment:2', true]])
+  assert.deepEqual(JSON.parse(runs[1].stdin).map((r) => r.key), ['comment:2'])
 })
 
 // owner, 6 Dec 2026: the Needs-you sync runs in GOD's process on a file watch; nothing is posted to his chat to trigger it

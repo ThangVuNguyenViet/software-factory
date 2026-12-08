@@ -8,7 +8,7 @@ import os
 import re
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -33,6 +33,7 @@ class MachineDown(OrcaError):
 
 
 LOG_STATE = None        # the dispatcher's state dir (bin/dispatch sets it): every wake-up is logged there (dispatcher/gate.py)
+CONFIG = None           # the dispatcher's loaded config (bin/dispatch sets it): dispatcher_run reads its machines (ADR 0045)
 
 
 def _wake(kind: str, task_id, **row) -> None:
@@ -627,13 +628,81 @@ def _fenced_retry(cmd: list, run) -> str:
     return _orca(cmd)
 
 
-def _send(machine: str, run, args: list) -> None:
+def dispatcher_run(config=None, machine: str = 'local') -> Optional[str]:
+    """The dispatcher Run for a machine: dispatcher.yaml machines.<machine>.run (ADR 0045). The only Run start, resume, send and settle
+    record or bind; never a Run number another machine's Orca reports. None when the config names none or cannot load."""
+    from . import steps as stepmod
+    try:
+        machines = (config or CONFIG or stepmod.load_config()).machines
+    except (stepmod.ConfigError, OSError):
+        return None
+    m = machines.get(machine)
+    return m.run if m else None
+
+
+def this_machine(config=None) -> Optional[str]:
+    """The machine this command runs on: the dispatcher.yaml entry whose host is this host's short name; else local on a Mac (the only
+    Mac is the dispatcher's); None when unknown, so a VM never records itself as local (sf#897: carehub#1279 to #1285)."""
+    import socket
+    from . import steps as stepmod
+    try:
+        machines = (config or CONFIG or stepmod.load_config()).machines
+    except (stepmod.ConfigError, OSError):
+        machines = {}
+    here = socket.gethostname().split('.')[0].lower()
+    for name, m in machines.items():
+        if m.host and m.host.split('.')[0].lower() == here:
+            return name
+    return 'local' if sys.platform == 'darwin' else None
+
+
+@dataclass(frozen=True)
+class MacRecord:
+    """The Mac's own Orca record of a worker (worker-show without --environment)."""
+    run: Optional[str]      # its runId: the Run the Mac knows the worker under
+    machine: str            # its 'server', else 'local'
+
+
+NO_DISPATCH = re.compile(r'dispatch_not_found|worker not found|Worker Dispatch \S+ was not found', re.I)
+RUN_NOT_FOUND = re.compile(r'run_not_found')
+
+
+def mac_record(dispatch: str) -> Optional[MacRecord]:
+    """`orca orchestration worker-show --dispatch <d> --json` on the Mac, never --environment, following handedOnTo. None when the Mac's
+    Orca does not know the worker (a gone worker, ADR 0041); any other Orca error raises."""
+    try:
+        st = status(WorkerRef(dispatch=dispatch, run=None, machine='local', role='', step=''), raw=True)
+    except OrcaError as err:
+        if NO_DISPATCH.search(str(err)) and not isinstance(err, MachineDown):
+            return None
+        raise
+    return MacRecord(run=st.get('runId') or None, machine=st.get('server') or 'local')
+
+
+def _send(machine: str, run, args: list, ref: Optional[WorkerRef] = None) -> Optional[WorkerRef]:
     """Bind the Run on the Mac, then send (ADR 0004), on every machine (sf#625). A VM worker is reached with `send --on <machine>`:
-    send --environment is refused as agent_server_route_refused (acceptance test, 4 Dec 2026), so the Run goes with --run."""
+    send --environment is refused as agent_server_route_refused (acceptance test, 4 Dec 2026), so the Run goes with --run.
+    A run_not_found on the bind is a wrong record first (ADR 0045, sf#897): the worker is read again from the Mac's own Orca and, when
+    the Mac knows it, its Run (else the dispatcher Run of its machine) is bound and the message goes there; the corrected ref is
+    returned for the caller to record. Once per bind (owner, 8 Dec 2026: "Keep the line"): a second refusal raises. A worker the Mac
+    does not know raises the first error, which the gone-worker rule reads (ADR 0041)."""
+    healed = None
     if run:
-        _bind(run)
+        try:
+            _bind(run)
+        except OrcaError as err:
+            if ref is None or isinstance(err, MachineDown) or not RUN_NOT_FOUND.search(str(err)):
+                raise
+            mac = mac_record(ref.dispatch)
+            fixed = mac and (mac.run or dispatcher_run(None, mac.machine))
+            if not fixed:
+                raise
+            _bind(fixed)
+            healed = replace(ref, run=fixed, machine=mac.machine)
+            machine, run = healed.machine, fixed
     on = [] if machine == 'local' else ['--on', machine]
     _fenced_retry(['orchestration', 'send', *on, *args, *(['--run', run] if run else [])], run)
+    return healed
 
 
 def start(task: Task, role: str, step: str, worker, machine: str, run, state: Path, cold: bool = False, why: str = '') -> WorkerRef:
@@ -711,7 +780,7 @@ def _epoch(value) -> Optional[float]:
         return None
 
 
-def status(ref: WorkerRef) -> Status:
+def status(ref: WorkerRef, raw: bool = False):
     """The worker's state. Each message to a settled worker is a follow-up dispatch, and the old id reads settled and unverifiable,
     so the newest dispatch in the handedOnTo chain is the one that says whether the session is warm (acceptance test, 4 Dec 2026:
     a warm primary thread looked cold and the build step started a new session)."""
@@ -727,6 +796,8 @@ def status(ref: WorkerRef) -> Status:
         if not nxt or nxt == dispatch:
             break
         dispatch = nxt
+    if raw:
+        return d if isinstance(d, dict) else {}
     tokens = d.get('contextTokens')
     return Status(live=d.get('liveness') == 'live', stage=d.get('stage') or '', run=d.get('runId'), terminal=d.get('terminal'),
                   finished_at=_epoch(d.get('finishedAt') or d.get('settledAt')),
@@ -769,10 +840,12 @@ def choose(task: Task, ref: WorkerRef, st: Status, now: float, warm_minutes: int
     return 'fresh'
 
 
-def resume(task: Task, ref: WorkerRef, step: str, role: str, st: Status, state: Path) -> None:
+def resume(task: Task, ref: WorkerRef, step: str, role: str, st: Status, state: Path) -> Optional[WorkerRef]:
     """Bind this caller to the worker's Run, then send. The Run comes first, every time (ADR 0004): a send from a caller bound to
-    another Run is refused as consumer_fenced."""
-    run = ref.run or st.run
+    another Run is refused as consumer_fenced. The Run is the one on record, else the dispatcher Run of the worker's machine; never
+    st.run, which a worker-show --environment <vm> answers with the VM's own Run number (sf#897). Returns the corrected ref when
+    the bind was healed (see _send), for the caller to record."""
+    run = ref.run or dispatcher_run(None, ref.machine)
     if not run:
         raise OrcaError(f'{ref.dispatch} has no Run to bind')
     msgs = Path(state) / 'briefs'
@@ -780,13 +853,14 @@ def resume(task: Task, ref: WorkerRef, step: str, role: str, st: Status, state: 
     file = msgs / f'{task.repo.replace("/", "__")}-{task.number}-{ref.role}-{step}-message.md'
     file.write_text(message(task, step, role))
     try:
-        _send(ref.machine, run, ['--to', f'dispatch:{ref.dispatch}', '--subject', f'{task.id}: step {step}',
-                                 '--body-file', str(file), '--type', 'dispatch'])
+        healed = _send(ref.machine, run, ['--to', f'dispatch:{ref.dispatch}', '--subject', f'{task.id}: step {step}',
+                                          '--body-file', str(file), '--type', 'dispatch'], ref)
     except OrcaError as err:
         if WORKSPACE_REMOVED.search(str(err)) and not isinstance(err, MachineDown):
             raise WorkspaceGone(str(err)) from err
         raise
     _wake('resume', task.id, role=role, step=step, why=changed(task, step)[:200])
+    return healed
 
 
 PROMPTS = re.compile(r'trust|sign[ -]?in|log[ -]?in|authenticat|permission|allow|approve|\(y/n\)|\[y/n\]|press enter|'
@@ -802,11 +876,12 @@ def stuck_prompt(ref: WorkerRef, st: Status) -> Optional[str]:
     return '\n'.join(lines[-8:]) if PROMPTS.search(out) else None
 
 
-def send(ref: WorkerRef, subject: str, body_file: Path, task_id=None) -> None:
-    """Send the worker a message (the reasons its report was bounced): bind its Run first, every time (ADR 0004)."""
+def send(ref: WorkerRef, subject: str, body_file: Path, task_id=None) -> Optional[WorkerRef]:
+    """Send the worker a message (the reasons its report was bounced): bind its Run first, every time (ADR 0004). Returns the corrected ref when the bind was healed (see _send), for the caller to record."""
     # --type handoff: a send without a type is a status note, which never wakes the worker (7 Dec 2026: a bounced report sat unread)
-    _send(ref.machine, ref.run, ['--to', f'dispatch:{ref.dispatch}', '--subject', subject, '--body-file', str(body_file), '--type', 'handoff'])
+    healed = _send(ref.machine, ref.run, ['--to', f'dispatch:{ref.dispatch}', '--subject', subject, '--body-file', str(body_file), '--type', 'handoff'], ref)
     _wake('send', task_id, why=subject[:200])
+    return healed
 
 
 def stop(ref: WorkerRef) -> None:

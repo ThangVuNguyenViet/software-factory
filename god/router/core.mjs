@@ -14,8 +14,9 @@ export function isMail(text) {
   return parseHeader(text) !== null || /nudge/i.test(text)
 }
 
-// An Orca items mail: the owner moved or answered a Needs-you item. His decisions are made on pages (#646), so code records nothing from
-// it; the text reaches GOD's chat, which points him to the page. Its header type reads (status), so it must never reach `dispatch event`.
+// An Orca items mail: the owner moved, answered or commented on a Needs-you item. A task's item is its thread (owner, 7 Dec 2026, sf#818):
+// `dispatch item-reply` sends his words to the task's worker and records no decision (the gates stay page buttons); a comment on an item
+// no task owns reaches GOD's chat. Its header type reads (status), so it must never reach `dispatch event`.
 export function isItemsMail(text) {
   const h = parseHeader(text)
   return h !== null && (h.senderKind === 'orca:items' || /^ORCA:ITEMS$/i.test(h.sender))
@@ -31,7 +32,13 @@ export function route(text, run) {
   if (text.length < 600 && text.includes(NEEDS_YOU_NUDGE)) {     // the retired automation's prompt (owner, 6 Dec 2026): a leftover is dropped
     return { handled: true, log: JSON.stringify({ action: 'needs-you-nudge-dropped', why: 'the sync runs on a file watch now' }) + '\n' }
   }
-  if (isItemsMail(text)) return { handled: false, log: '' }
+  if (isItemsMail(text)) {
+    const done = run(['item-reply'], text)
+    let got = {}
+    try { got = JSON.parse(done.stdout || '{}') } catch {}
+    const log = JSON.stringify({ action: 'item-reply', ...got }) + '\n'
+    return done.code === 0 && got.handled ? { handled: true, log, replies: got.replies || [] } : { handled: false, log, replies: got.replies || [] }
+  }
   if (!isMail(text)) return { handled: false, log: '' }
   const done = run(['event'], text)
   const lines = jsonLines(done.stdout)
@@ -77,6 +84,9 @@ export async function syncNeedsYou(run, orca) {
           '--comment', `Open in Chrome: ${op.url}`])
         ok = set.code === 0
       }
+    } else if (op.op === 'post') {
+      // sf#818: a decision made on a page, one line on the task's item; a failed post is planned again
+      ok = (await orca(['bot', 'item', 'comment', String(item), '--text', op.line])).code === 0
     } else if (op.op === 'close') {
       ok = !item || (await orca(['bot', 'item', 'set', item, '--status', 'in-progress', '--note', 'Answered on the page.'])).code === 0
     }
@@ -94,4 +104,9 @@ export async function syncNeedsYou(run, orca) {
   }
   if (results.length) await run(['needs-you', '--applied'], JSON.stringify(results))
   return results
+}
+
+// sf#818: the lines `dispatch item-reply` sends back (a task with no live worker) go on their items as comments, from GOD's process
+export async function postReplies(replies, orca) {
+  for (const r of replies || []) await orca(['bot', 'item', 'comment', String(r.item), '--text', r.text])
 }

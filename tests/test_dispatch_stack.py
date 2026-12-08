@@ -42,6 +42,24 @@ class FakeGh:
         raise AssertionError(args)
 
 
+class BehindGh(FakeGh):
+    """GitHub's compare API says how far the base is behind main (`main`: its head sha and the count); update-branch is recorded."""
+
+    def __init__(self, main, **kw):
+        super().__init__(**kw)
+        self.main, self.updates = main, []
+
+    def __call__(self, *args):
+        if args[:1] == ('api',) and '/compare/' in args[-1]:
+            self.calls.append(args)
+            return json.dumps({'behind_by': self.main['behind'], 'base_commit': {'sha': self.main['sha']}})
+        if args[:3] == ('api', '-X', 'PUT'):
+            self.calls.append(args)
+            self.updates.append(args[3])
+            return ''
+        return super().__call__(*args)
+
+
 BLOCKED = '## What to build\n\nThe inbox.\n\n## Blocked by\n\n- #10\n\n## Acceptance criteria\n\n- [ ] works'
 
 
@@ -92,6 +110,25 @@ class Plan(unittest.TestCase):
         self.assertEqual(stack.plan(task(11, body=BLOCKED), [], FakeGh(issues={f'{REPO}#10': 'CLOSED'})).kind, 'main')
         self.assertEqual(stack.plan(task(11), [], FakeGh()).kind, 'main')
 
+    def test_a_ready_blocker_in_another_repo_holds_the_ticket_until_it_closes(self):
+        """sf#895: baron#231, blocked by software-factory#782 at merge-gate with an open PR, was stacked on sf's branch and its worker
+        start failed (a baron worktree cannot start from a software-factory branch). ADR 0028: another repo's blocker never stacks."""
+        sf = ledger.Task(id='o/factory#782', repo='o/factory', number=782, title='T', body='', step='merge-gate', ui=False,
+                         approvals=frozenset(), artifacts={'pr': 'https://x/pull/794'})
+        body = '## Blocked by\n\n- o/factory#782\n'
+        gh = FakeGh(prs={'794': {'headRefName': 'o/factory-782-build', 'headRefOid': 'a' * 40, 'state': 'OPEN'}})
+        p = stack.plan(task(231, body=body), [sf, task(231, body=body)], gh)
+        self.assertEqual(p.kind, 'wait')
+        self.assertIn('o/factory#782', p.why)
+        closed = FakeGh(issues={'o/factory#782': 'CLOSED'})
+        self.assertEqual(stack.plan(task(231, body=body), [task(231, body=body)], closed).kind, 'main')
+
+    def test_a_blocker_named_with_other_letter_case_is_the_same_repo_and_stacks(self):
+        gh = FakeGh(prs={'20': {'headRefName': 'me/carehub-10-build', 'headRefOid': 'a' * 40, 'state': 'OPEN'}})
+        body = '## Blocked by\n\n- O/CareHub#10\n'
+        p = stack.plan(task(11, body=body), [task(10, step='merge-gate', artifacts={'pr': 'https://x/pull/20'})], gh)
+        self.assertEqual((p.kind, p.on, p.branch), ('stack', f'{REPO}#10', 'me/carehub-10-build'))
+
     def test_the_stacked_brief_and_start_use_the_base_branch(self):
         t = task(11, artifacts=stack.artifacts(stack.Plan('stack', on=f'{REPO}#10', branch='me/b', head='a' * 40, pr='20')))
         self.assertIn('--base me/b', stack.brief(t))
@@ -118,6 +155,28 @@ class Upkeep(unittest.TestCase):
         self.assertEqual(up.kind, 'rebase')
         self.assertIn('origin/me/b', up.text)
         self.assertEqual(stack.upkeep(self.stacked(**up.artifacts), [], gh).kind, 'none')
+
+    def test_a_base_behind_main_is_updated_with_main_once_per_main_head(self):
+        """sf#873: the stack takes main bottom-up. The base PR takes main (GitHub's branch update), never the PR above it; once per main
+        head per base (owner, 8 Dec 2026: "Keep the limit"). Its new head then reaches the PR above as a 'rebase'."""
+        main = {'sha': 'm' * 40, 'behind': 3}
+        gh = BehindGh(main, prs={'20': {'headRefOid': 'a' * 40, 'state': 'OPEN', 'baseRefName': 'main', 'headRefName': 'me/b'}})
+        up = stack.upkeep(self.stacked(), [], gh)
+        self.assertEqual(up.kind, 'base-behind')
+        self.assertEqual(gh.updates, [f'repos/{REPO}/pulls/20/update-branch'])
+        self.assertEqual(stack.upkeep(self.stacked(**up.artifacts), [], gh).kind, 'none')     # the same main head: not again
+        self.assertEqual(len(gh.updates), 1)
+        main['sha'] = 'n' * 40                                                                 # main moves: once more
+        self.assertEqual(stack.upkeep(self.stacked(**up.artifacts), [], gh).kind, 'base-behind')
+        self.assertEqual(len(gh.updates), 2)
+        main['behind'] = 0
+        self.assertEqual(stack.upkeep(self.stacked(), [], gh).kind, 'none')                    # a base level with main is left alone
+
+    def test_a_merged_base_is_never_updated(self):
+        gh = BehindGh({'sha': 'm' * 40, 'behind': 3}, prs={'20': {'headRefOid': 'a' * 40, 'state': 'MERGED', 'baseRefName': 'main',
+                                                                  'headRefName': 'me/b'}})
+        self.assertEqual(stack.upkeep(self.stacked(), [], gh).kind, 'retarget')
+        self.assertEqual(gh.updates, [])
 
     def test_the_owner_merges_bottom_up(self):
         base = task(10, step='merge-gate')
@@ -243,6 +302,22 @@ class ThroughTheTick(Dispatch):
         start = [c for c in self.starts() if any('-11-' in x for x in c)]
         self.assertEqual(len(start), 1, self.starts())
         self.assertIn('origin/me/b', start[0][start[0].index('--base-branch') + 1])
+
+    def test_a_build_start_drops_a_stale_stack_base_and_starts_from_main(self):
+        """sf#895: baron#231 kept stack-base o/software-factory-782-build after its start failed, and every later tick retried the dead
+        base; sf#782 is closed now, so the next start re-plans, clears the four stack artifacts and starts from main."""
+        stale = {'stack-on': 'ThangVuNguyenViet/software-factory#782', 'stack-base': 'ThangVuNguyenViet/software-factory-782-build',
+                 'stack-base-head': 'a' * 40, 'stack-base-pr': '794'}
+        blocked = tracer_issue(number=11, step='build', labels=['approved:grill'],
+                               body='## Blocked by\n\n- ThangVuNguyenViet/software-factory#782\n', extra=[block([], stale)])
+        closed = {**tracer_issue(number=782, step='done', body='The base.'), 'closed': True}
+        self.seed(blocked, closed)
+        done = self.run_cli('tick')
+        start = [c for c in self.starts() if any('-11-' in x for x in c)]
+        self.assertEqual(len(start), 1, done.stdout + done.stderr)
+        self.assertNotIn('--base-branch', start[0])
+        left = ledger.parse_task(REPO, next(i for i in self.db()['issues'] if i['number'] == 11)).artifacts
+        self.assertFalse({k for k in stale if k in left}, left)
 
 
 class ProseThroughTheTick(Dispatch):
