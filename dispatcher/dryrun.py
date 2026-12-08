@@ -44,7 +44,7 @@ def enable(log: Path) -> None:
     ledger.gh = gh
     prs.gh = gh
 
-    def start(task, role, step, agent, machine, run, state, cold=False, why=''):
+    def start(task, role, step, agent, machine, run, state, cold=False, why='', auto=False):
         would(f'orca orchestration worker-start {task.id} role={role} step={step} on={machine}')
         return ledger.WorkerRef(dispatch='ctx_dryrun', run=run, machine=machine, role=role, step=step, sent=(step,))
 

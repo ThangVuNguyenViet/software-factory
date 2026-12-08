@@ -10,6 +10,7 @@
 \* the owner's answer on a stopped task's card, the PR head moving at merge-gate, a step label set by hand (the guards put it back;
 \* libexec/lifecycle-events marks those moves as a resync), and screens found late in the PR (back_to_gate).
 \* outside: bin/dispatch#trusted_merge - earned autonomy records approved:merge for a trusted kind of PR
+\* outside: bin/dispatch#auto_merge - factory work (ADR 0042) records approved:merge once its checks are green, like the owner's Merge
 \* outside: bin/dispatch#merge_failed - a failed merge or a moved head sends the task back to build or verify
 \* outside: bin/dispatch#hand_back_conflict - a PR that conflicts with main (seen by the pre-merge check or the merge) goes back to build; docs/models/merge-gate models it
 \* outside: bin/dispatch#back_to_gate - a UI PR without an approved prototype goes back to the prototype (the ui marking changed late)
