@@ -85,5 +85,11 @@ class BeforeMerge(Fixture):
                          [joins.Join('dispatcher/ledger.py', 'Task', 'PR #719 (#702)')])
 
 
+class OfMerge(Fixture):
+    def test_the_workers_merge_names_the_same_join(self):
+        merged = self.repo.resolve()
+        self.assertEqual(joins.of_merge(str(self.repo.dir), merged), [joins.Join('dispatcher/ledger.py', 'Task', 'PR #719 (#702)')])
+
+
 if __name__ == '__main__':
     unittest.main()
