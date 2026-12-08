@@ -112,6 +112,16 @@ class Delivery(Dispatch):
         self.assertEqual(len(self.fixes()), 1)
         self.assertEqual(len(self.sends_to(CTX)), 1)
 
+    def test_a_stop_of_a_worker_orca_shows_finished_is_no_news(self):
+        # sf#918: Orca's "ended without worker_done" notice is checked against the worker's real state before anything is filed;
+        # a worker whose worker_done went out (Orca: succeeded, settled) is neither asked nor filed
+        self.started()
+        self.worker(CTX, state='succeeded', stage='settled', liveness='exited')
+        done = self.run_stdin(STOP + NOTE)
+        self.assertEqual(self.fixes(), [])
+        self.assertEqual(self.sends_to(CTX), [])
+        self.assertTrue(self.actions(done)[-1].get('dropped'), done.stdout)
+
     def test_a_stop_of_a_worker_no_task_has_files_as_before(self):
         self.started()
         self.run_stdin(STOP.replace(CTX, 'ctx_999999999999') + NOTE)
