@@ -434,7 +434,7 @@ def fold_new(tasks, state: Path, config=None) -> set:
                 msg = Path(state) / 'briefs' / f'{into.repo.replace("/", "__")}-{into.number}-fold-{task.number}.md'
                 msg.parent.mkdir(parents=True, exist_ok=True)
                 msg.write_text(fold.message_for_thread(into, task))
-                workers.send(into.primary, f'{into.id}: scope folded in from #{task.number}'[:140], msg, task_id=into.id)
+                into = send_to(into, into.primary, f'{into.id}: scope folded in from #{task.number}'[:140], msg)
             done.add(task.id)
             say(task, 'fold', into=into.id, files=sorted(files))
         except (ledger.GhError, workers.OrcaError) as err:
@@ -472,7 +472,7 @@ def intake(tasks, state: Path, config, skip=frozenset()) -> set:
             msg = Path(state) / 'briefs' / f'{into.repo.replace("/", "__")}-{into.number}-route-{task.number}.md'
             msg.parent.mkdir(parents=True, exist_ok=True)
             msg.write_text(routemod.round_message(into, idea, why, origin))
-            workers.send(into.design, f'{into.id}: a new idea for this design (#{task.number})'[:140], msg, task_id=into.id)
+            into = send_to(into, into.design, f'{into.id}: a new idea for this design (#{task.number})'[:140], msg)
             routemod.record(state, f'{task.title}\n{task.body}', task.repo, into.number, why, origin, facts=facts)
             say(task, 'route', into=into.id, why=why)
             out.add(task.id)
@@ -565,11 +565,15 @@ def settle(config, args, number: int) -> int:
         print(f'dispatch: {args.repo}#{number} did not load', file=sys.stderr)
         return 1
     if args.origin.startswith('ctx_'):
-        ref = ledger.WorkerRef(args.origin, None, args.machine, 'grill', 'grill', sent=('grill',))
-        try:
-            ref = replace(ref, run=workers.status(ref).run)
-        except workers.OrcaError:
-            pass
+        # ADR 0045 (sf#897): the session's real machine and the dispatcher Run, never the Run number the VM's own Orca reports
+        machine = args.machine or workers.this_machine(config) or 'local'
+        if not args.machine and machine == 'local':
+            try:
+                mac = workers.mac_record(args.origin)       # filed on the Mac: the Mac's record says where the session runs
+            except workers.OrcaError:
+                mac = None
+            machine = mac.machine if mac else machine
+        ref = ledger.WorkerRef(args.origin, workers.dispatcher_run(config, machine), machine, 'grill', 'grill', sent=('grill',))
         task = ledger.record_worker(task, ref)
     task = ledger._approve(task, 'grill', decided, f'the owner in {args.origin}', None)
     ledger.write_state(task, 'grill', decided, f'Grilled with the owner in {args.origin}' + (f' (design session of #{args.parent})' if args.parent else ''),
@@ -603,12 +607,19 @@ def stack_upkeep(task, tasks, state: Path):
     return ledger.record_artifacts(task, up.artifacts)
 
 
+def send_to(task, ref, subject: str, body: Path):
+    """workers.send, and when its bind was healed (ADR 0045, sf#897) the corrected Run and machine recorded on the task's issue, so the
+    next message binds the right Run at once. Returns the task."""
+    healed = workers.send(ref, subject, body, task_id=task.id)
+    return ledger.heal_worker(task, healed) if healed else task
+
+
 def tell(task, ref, subject: str, text: str, state: Path, kind: str) -> None:
     """A message to a running worker (the text goes in a brief file, as every send does)."""
     msg = Path(state) / 'briefs' / f'{task.repo.replace("/", "__")}-{task.number}-{kind}.md'
     msg.parent.mkdir(parents=True, exist_ok=True)
     msg.write_text(text)
-    workers.send(ref, subject[:140], msg, task_id=task.id)
+    task = send_to(task, ref, subject[:140], msg)
 
 
 PROSE = 'prose-linked-'
@@ -981,7 +992,7 @@ def failed(task, failure, log: str, ref, config, state: Path, quiet=False) -> No
                 body = Path(state) / 'bounced' / f'{task.repo.replace("/", "__")}-{task.number}-{failure.digest}-resume.md'
                 body.parent.mkdir(parents=True, exist_ok=True)
                 body.write_text(f'Your run stopped with a {failure.summary}. Continue where you left off.\n\n{fixes.tail(log)}\n')
-                workers.send(ref, f'Resume: {failure.summary}'[:140], body, task_id=task.id)
+                task = send_to(task, ref, f'Resume: {failure.summary}'[:140], body)
             say(task, 'fix-resume', signature=failure.signature, resumed=ref is not None)
             return
         owner = task.primary if task is not None else None
@@ -994,7 +1005,7 @@ def failed(task, failure, log: str, ref, config, state: Path, quiet=False) -> No
             body.write_text(f'Your run failed with a {failure.summary}. Fix it in this task. When the cause is the factory (bin/dispatch, '
                             f'Orca, a machine), file it with `bin/dispatch file-change "<what broke>" --repo {config.home_repo} --from '
                             f'<your dispatch id>` and carry on.\n\n{fixes.tail(log)}\n')
-            workers.send(owner, f'Failed: {failure.summary}'[:140], body, task_id=task.id)
+            task = send_to(task, owner, f'Failed: {failure.summary}'[:140], body)
             say(task, 'fix-to-session', signature=failure.signature, dispatch=owner.dispatch)
         root = host.code_root()     # #654: a repeat of a failure whose fix merged but is not loaded yet files nothing
         number, how = fixes.file(config.home_repo, failure, log, task.id if task is not None else None, running=host.running_code(root),
@@ -1508,7 +1519,7 @@ def send_back(config, state: Path, task, note: str):
     body.parent.mkdir(parents=True, exist_ok=True)
     body.write_text(note.strip() + '\n\n' + workers.with_task_id(task, 'Fix it on the same PR, rebuild the review page for the new head, '
                                                                     'then run worker-done again.\n'))
-    workers.send(ref, f'Sent back: {task.title}'[:140], body, task_id=task.id)
+    task = send_to(task, ref, f'Sent back: {task.title}'[:140], body)
     ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'Owner answered "Send back":\n\n> {note.strip()}')
     sent = thread_file(state, task)     # the comments went with this note; the next head's page starts a fresh thread
     if sent.exists():
@@ -1548,7 +1559,7 @@ def comment_on_review(config, state: Path, task_id: str, anchor: str, text: str)
                     f'{" at " + anchor if anchor else ""}:\n\n{text}\n\n'
                     f'Answer it with: bin/dispatch review-reply {task.id} --to {msg_id} --text "<your reply>"\n')
     try:
-        workers.send(ref, f'Review comment on {task.title}'[:140], body, task_id=task.id)
+        task = send_to(task, ref, f'Review comment on {task.title}'[:140], body)
     except workers.OrcaError as err:
         return {'ok': False, 'error': str(err)[:300]}
     reviewsession.thread_add(thread, 'owner', text, anchor)       # kept only once the send worked (#597): a failed send is not in the thread
@@ -1927,10 +1938,10 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
                 say(task, 'start-worker', role=act.role, machine=act.ref.machine, dispatch=ref.dispatch, why='cold')
             else:
                 try:
-                    workers.resume(task, act.ref, act.step, act.role, st, state)
+                    healed = workers.resume(task, act.ref, act.step, act.role, st, state)
                 except workers.WorkspaceGone:
                     return resume_lost(task, 'workspace', config, state, old=act.ref)     # sf#832: Orca removed its workspace
-                task = ledger.record_sent(task, act.ref, act.step)
+                task = ledger.record_sent(task, healed or act.ref, act.step)      # a healed bind's Run and machine too (ADR 0045)
                 say(task, 'resume-worker', role=act.role, dispatch=act.ref.dispatch)
             return 0
         else:
@@ -1975,6 +1986,8 @@ def event_one(config, state: Path, text: str) -> tuple:
         task, ref = frontdesk.owning(ledger.load(config.repos, config), mail['dispatch'])
         if askrelay.waits_for_owner(task, config):    # #605: the task already waits on an owner page; a stopped worker is no news
             return {'action': 'event', 'type': 'escalation', 'handled': True, 'dropped': True}, False
+        if verdict in ('ask', 'file') and askrelay.finished(ref):     # sf#918: Orca shows its worker_done went out
+            return {'action': 'event', 'type': 'escalation', 'handled': True, 'dropped': True, 'why': 'the worker finished'}, False
         if verdict == 'ask' and ref is not None and askrelay.ask_stopped(state, task, ref):
             # sf#656: a first silent stop asks the worker once; a second one, or an ask that could not be sent, files below
             return {'action': 'event', 'type': 'escalation', 'handled': True, 'asked': True}, False
@@ -2008,7 +2021,7 @@ def answer_rework(config, state: Path, task, label: str) -> int:
             body.parent.mkdir(parents=True, exist_ok=True)
             body.write_text('The owner sent this back after repeated failures. The count starts again. What failed:\n\n'
                             + ''.join(f'- {r.splitlines()[0]}\n' for r in reasons[-3:]))
-            workers.send(ref, f'Sent back: {task.title}'[:140], body, task_id=task.id)
+            task = send_to(task, ref, f'Sent back: {task.title}'[:140], body)
     elif label == 'Close':
         ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', 'Owner answered "Close".')
         ledger.gh('issue', 'close', str(task.number), '-R', task.repo)
@@ -2054,7 +2067,7 @@ def carry_out_ask(config, state: Path, ask_id: str, ask: dict, label: str, text:
                 body = state / 'bounced' / f'{task.repo.replace("/", "__")}-{task.number}-ask-{ask["ask_id"]}.md'
                 body.parent.mkdir(parents=True, exist_ok=True)
                 body.write_text(f'The owner answered your question ({ask["question"]}):\n\n{answer}\n')
-                workers.send(ref, f'Answer: {ask["question"]}'[:140], body, task_id=task.id)
+                task = send_to(task, ref, f'Answer: {ask["question"]}'[:140], body)
         elif kind == 'stopped' and task is not None:
             answer_rework(config, state, task, 'Send back' if label == 'Start' else label)
         elif kind == 'gate' and task is not None and ask.get('step') == task.step:
@@ -2205,10 +2218,11 @@ def should_fix(task, args) -> int:
     try:
         items = shouldfix.from_manifest(args.manifest) if args.manifest else []
         items += [shouldfix.parse_item(x) for x in args.item]
+        must_fix = shouldfix.must_fix_count(args.manifest) if args.manifest else 0     # the retro's friction (sf#918)
     except (OSError, ValueError) as err:
         print(f'dispatch: should-fix refused: {err}', file=sys.stderr)
         return 2
-    if not items:
+    if not items and not must_fix:
         print('dispatch: should-fix refused: no Should-Fix given (--manifest with a shouldFix list, or --item "P2 | what | where")',
               file=sys.stderr)
         return 2
@@ -2217,8 +2231,8 @@ def should_fix(task, args) -> int:
         print('dispatch: should-fix refused: no PR: pass --pr', file=sys.stderr)
         return 2
     head = prs.facts(task.repo, pr).get('headRefOid')
-    wrote = shouldfix.record(task, str(pr), head, items)
-    print(json.dumps({'task': task.id, 'action': 'should-fix', 'items': len(items), 'recorded': wrote,
+    wrote = shouldfix.record(task, str(pr), head, items, must_fix)
+    print(json.dumps({'task': task.id, 'action': 'should-fix', 'items': len(items), 'must_fix': must_fix, 'recorded': wrote,
                       'next': 'the dispatcher files each as an issue after the merge'}))
     return 0
 
@@ -2298,7 +2312,7 @@ def main(argv=None) -> int:
     ap_fc.add_argument('--route', help="GOD: the route id of its decision to start a new session (dispatch route --to new); intake then skips it")
     ap_fc.add_argument('--settled', action='store_true', help='the filing session already grilled it with the owner: it arrives approved (ADR 0026)')
     ap_fc.add_argument('--decided', default='', help="--settled: the owner's decisions, in his words, for the state comment")
-    ap_fc.add_argument('--machine', default='local', help='--settled: the machine the filing session runs on')
+    ap_fc.add_argument('--machine', default=None, help='--settled: the machine the filing session runs on (default: this machine, ADR 0045)')
     ap_dc = sub.add_parser('design-check')
     ap_dc.add_argument('task')
     ap_dc.add_argument('--evidence', required=True, help='the design-os-designer evidence folder (build.mjs) with look-sheet.png (look.mjs)')
@@ -2405,6 +2419,7 @@ def main(argv=None) -> int:
     workers.LOG_STATE = Path(args.state)       # every start, resume and send is a line for `dispatch stats`
     try:
         config = steps.load_config(args.config)
+        workers.CONFIG = config             # the dispatcher Run of each machine (ADR 0045) comes from this run's --config
         if args.cmd == 'doctor':
             code, text = doctor.report()
             print(text)
@@ -2535,6 +2550,10 @@ def main(argv=None) -> int:
                                         for repo, kinds in trust.load(Path(args.state)).items()}}, indent=1))
             return 0
         if args.cmd == 'file-change':
+            if (args.settled or args.parent) and args.origin.startswith('ctx_') and not args.machine and workers.this_machine(config) is None:
+                print('dispatch: file-change cannot tell which machine this is (no dispatcher.yaml machines.<m>.host is this host): '
+                      'pass --machine <its name in dispatcher.yaml>', file=sys.stderr)
+                return 2
             out = sessions.file_change(Path(args.state), args.repo, args.change, args.origin, args.file, parent=args.parent, blocked_by=args.blocked_by,
                                        route=args.route or ('route_settled' if args.settled else None))
             if not out.get('ok'):
@@ -2603,7 +2622,7 @@ def main(argv=None) -> int:
             msg = Path(args.state) / 'briefs' / f'{into.repo.replace("/", "__")}-{into.number}-route-{int(time.time())}.md'
             msg.parent.mkdir(parents=True, exist_ok=True)
             msg.write_text(routemod.round_message(into, args.idea, args.why, args.origin))
-            workers.send(into.design, f'{into.id}: a new idea for this design'[:140], msg, task_id=into.id)
+            into = send_to(into, into.design, f'{into.id}: a new idea for this design'[:140], msg)
             row = routemod.record(Path(args.state), args.idea, args.repo, into.number, args.why, args.origin, args.redirect_of, facts=facts)
             print(json.dumps({'ok': True, 'route': row['id'], 'line': f'Sent to the design session of {into.repo}#{into.number} '
                               f'("{into.title[:60]}") as a new round: {args.why}'}))

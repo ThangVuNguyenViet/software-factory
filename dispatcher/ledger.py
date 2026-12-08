@@ -542,6 +542,12 @@ def record_worker(task: Task, ref: WorkerRef) -> Task:
     return write_workers(task, workers)
 
 
+def heal_worker(task: Task, ref: WorkerRef) -> Task:
+    """Record the Run and machine a healed bind found for `ref` (ADR 0045, sf#897); the rest of its record stays."""
+    out = tuple(replace(w, run=ref.run, machine=ref.machine) if w.dispatch == ref.dispatch else w for w in task.workers)
+    return write_workers(task, out) if out != task.workers else task
+
+
 def drop_pending(task: Task, role: str, step: str) -> Task:
     """worker-start failed: remove the pending ref so the next tick may try again."""
     return write_workers(task, tuple(w for w in task.workers if not (w.dispatch == PENDING and w.role == role and w.step == step)))
