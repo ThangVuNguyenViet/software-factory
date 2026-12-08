@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-from . import contain, feedback  # noqa: E402
+from . import contain, feedback, selfrun  # noqa: E402
 from typing import Optional
 
 from .ledger import CONFLICT_NOTE, Task, WorkerRef
@@ -279,13 +279,23 @@ REVIEW_PAGE_BRIEF = ('The review page is always built (the review-artifact skill
                      'docs-only; `bin/dispatch worker-done` refuses a build without it. "Review: none" means no critic, never no page.\n')
 
 
+def review_page_line(task: Task) -> str:
+    return '' if selfrun.factory(task.repo) else REVIEW_PAGE_BRIEF
+
+
+def stepmod_self_grill() -> str:
+    from . import steps as stepmod
+    return stepmod.SELF_GRILL
+
+
 def with_task_id(task: Task, text: str) -> str:
     """Every `bin/dispatch` command in a brief names this task. A worker given `<task>` twice ran worker-done with the PR number
     as the task (#2 for issue #1) and its report was lost (acceptance test, 4 Dec 2026)."""
     for slot in ('<owner/repo>#<n>', '<owner/repo#n>', '<task>'):
         text = text.replace(slot, task.id)
+    page = '' if selfrun.factory(task.repo) else ' --review-page <page path>'      # software-factory work builds no review page (8 Dec 2026)
     return text + (f'The task id for every `bin/dispatch` command is {task.id} (the issue, never the PR number). When the PR is up: '
-                   f'`bin/dispatch worker-done {task.id} --role build --pr <PR number> --review-page <page path>`.\n')
+                   f'`bin/dispatch worker-done {task.id} --role build --pr <PR number>{page}`.\n')
 
 
 RESEARCH_BRIEF = ('Research and scouting run as Antigravity sessions on the Mac (owner, 6 Dec 2026), never separate tasks: for each question '
@@ -353,7 +363,7 @@ def brief(task: Task, role: str, step: str, answers: str = '', cold: bool = Fals
         if role in ('build', 'verifier') else ''
     role_brief += signal_line(task, role)
     return with_skill_paths(with_task_id(task, f'{role_brief + cold_brief(task, step) if cold else ""}'
-            f'{STATE_BRIEF}{ASK_BRIEF}{WAIT_BRIEF}{EVIDENCE_BRIEF if role == "build" else ""}{REVIEW_PAGE_BRIEF if role == "build" else ""}{bench_line(task, role)}{DESIGN_BRIEF if role in ("build", "grill") else ""}{metrics_line(task, role)}{verifier_line(role)}'
+            f'{selfrun.brief(task, role)}{STATE_BRIEF}{ASK_BRIEF}{WAIT_BRIEF}{EVIDENCE_BRIEF if role == "build" else ""}{review_page_line(task) if role == "build" else ""}{bench_line(task, role)}{DESIGN_BRIEF if role in ("build", "grill") else ""}{metrics_line(task, role)}{verifier_line(role)}'
             f'{animation_line() if role in ANIMATION_ROLES else ""}'
             f'Task {task.id}: {task.title}\nStep: {step}. Role: {role}.\n'
             f'Read the issue first: gh issue view {task.number} -R {task.repo}\n'
@@ -442,6 +452,8 @@ def changed(task: Task, step: str) -> str:
     pr = task.artifacts.get('pr')
     if step == 'critic-decide':
         return f'PR #{pr} is up at head {(getattr(task, "head", None) or "?")[:8]} and no critic decision is recorded for it'
+    if step == stepmod_self_grill():
+        return 'software-factory work never waits on the owner (owner, 8 Dec 2026), so no grill page opens for him'
     if step.startswith('verify:'):
         return f'PR #{pr} head is {(getattr(task, "head", None) or "?")[:8]} (patch {step[7:]}), not verified yet, and your critic decision was big'
     move = getattr(task, 'last_move', ())
@@ -499,10 +511,12 @@ def _message(task: Task, step: str, role: str) -> str:
         return with_skill_paths(head + CRITIC_NUDGE.format(repo=task.repo, pr=task.artifacts.get('pr', '<n>')))
     if step == 'prototype':
         return with_skill_paths(head + PROTOTYPE_MSG)
+    if step == stepmod_self_grill():
+        return with_skill_paths(head + selfrun.GRILL_BRIEF)
     if step.startswith('verify:'):
         return with_skill_paths(head + CRITIC_CHILD.format(repo=task.repo, pr=task.artifacts.get('pr', '<n>'), n=task.number))
     todo = STEP_TODO.get(step) or f'Do the {role} step; the owner\'s answers are on the issue (gh issue view {task.number} -R {task.repo}).'
-    return head + todo + '\n' + signal_line(task, role) + (EVIDENCE_BRIEF + REVIEW_PAGE_BRIEF + bench_line(task, role) + DESIGN_BRIEF + metrics_line(task, role) if role == 'build' and 'build' not in _told(task) else '') + verifier_line(role)
+    return head + todo + '\n' + signal_line(task, role) + (selfrun.brief(task, role) + EVIDENCE_BRIEF + review_page_line(task) + bench_line(task, role) + DESIGN_BRIEF + metrics_line(task, role) if role == 'build' and 'build' not in _told(task) else '') + verifier_line(role)
 
 
 def _told(task: Task) -> tuple:

@@ -64,7 +64,8 @@ elif args[:2] == ['pr', 'view']:
     pr = db['prs'][args[2]]
     out = json.dumps({'headRefOid': pr['head'], 'files': [{'path': p} for p in pr['files']], 'headRefName': pr.get('branch', 'feature'),
                       'state': pr.get('state', 'OPEN'), 'body': pr.get('body', ''), 'baseRefName': pr.get('base', 'main'),
-                      'mergeCommit': pr.get('mergeCommit'), 'mergeable': pr.get('mergeable', 'MERGEABLE')})
+                      'mergeCommit': pr.get('mergeCommit'), 'mergeable': pr.get('mergeable', 'MERGEABLE'),
+                      'statusCheckRollup': pr.get('checks', [])})
 elif args[:2] == ['pr', 'diff']:
     out = db['prs'][args[2]]['diff']
 elif args[:2] == ['pr', 'list']:
