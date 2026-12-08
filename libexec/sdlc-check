@@ -202,6 +202,7 @@ def main(argv=None):
     parser.add_argument('--json', dest='json_out')
     parser.add_argument('--md', dest='md_out')
     parser.add_argument('--open', action='store_true', help='open PRs only, not those merged in the last week')
+    parser.add_argument('--repo-dir', default='.', help='--gate merge: a checkout of the repo, for the scope-bleed line (default: here)')
     args = parser.parse_args(argv)
     cycle = spec()
     gh = GitHub()
