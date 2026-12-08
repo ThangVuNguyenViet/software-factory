@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from dispatcher import ledger, needsyou  # noqa: E402
+from dispatcher import itemthread, ledger, needsyou  # noqa: E402
 
 WORKERS = ('<!-- dispatch:workers -->\n```json\n' + json.dumps({'workers': [
     {'dispatch': 'ctx_build', 'run': 'run_1', 'machine': 'local', 'role': 'build', 'step': 'build'}], 'artifacts': {'pr': 12}}) + '\n```')
@@ -66,6 +66,66 @@ class Decisions(unittest.TestCase):
         # the first sync after install: the old decisions are history, never a flood of comments on every open item
         self.tick(comment(2, 'Approved grill by owner on 2026-12-07:\n\n> agree'))
         self.assertEqual(self.sync(), [])
+
+
+# The owner's comment on an item, as Orca mails it to GOD (GOD's Pi session, 8 Dec 2026, item 326; payload elided).
+def items_mail(item, title, event, text, kind='commented'):
+    return (f'──── From: ORCA:ITEMS (orca:items) (status) ────\nSubject: Your owner updated (item {item} "{title}")\n'
+            f'Your owner changed item {item} "{title}":\n- item {item} "{title}": {kind} (event {event}):\n<<<\n{text}\n>>>\n'
+            f'Check with `orca bot item show <n>` before acting: items may have changed since, and mail can repeat after a crash.\n'
+            f'[Payload: {{"botItems":[{{"number":{item},"eventId":"{event}","kind":"commented"}}]}}]')
+
+
+class Replies(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state = Path(tmp.name)
+        (self.state / 'items.json').write_text(json.dumps({'a/b#7': '44', 'grill:a/b#9': '45', 'a/b#8': '46'}))
+        self.export = ledger.parse_task('a/b', issue())
+        other = issue(step='build')
+        other['comments'] = [comment(1, WORKERS.replace('ctx_build', 'ctx_other'))]
+        self.other = ledger.parse_task('a/b', {**other, 'number': 8, 'title': 'Other'})
+        self.sent = []
+
+    def deliver(self, task, text):
+        self.sent.append((task.id, task.primary.dispatch, text))
+        return {'ok': True}
+
+    def relay(self, mail, tasks=None):
+        return itemthread.relay(self.state, mail, tasks if tasks is not None else [self.export, self.other], self.deliver)
+
+    def test_a_reply_typed_in_the_item_reaches_that_tasks_worker_and_no_other(self):
+        got = self.relay(items_mail(44, 'Add export', 'e4509', 'Why does the export skip archived rows?'))
+        self.assertTrue(got['handled'])
+        self.assertEqual(self.sent, [('a/b#7', 'ctx_build', 'Why does the export skip archived rows?')])
+        self.assertEqual(got['replies'], [])
+
+    def test_merge_typed_in_the_item_is_a_message_to_the_worker_and_merges_nothing(self):
+        got = self.relay(items_mail(44, 'Add export', 'e4510', 'merge'))
+        self.assertEqual(self.sent, [('a/b#7', 'ctx_build', 'merge')])
+        self.assertTrue(got['handled'])
+        task = ledger.parse_task('a/b', issue())
+        self.assertNotIn('merge', task.approvals)
+
+    def test_the_same_event_mailed_twice_reaches_the_worker_once(self):
+        mail = items_mail(44, 'Add export', 'e4511', 'ok')
+        self.relay(mail)
+        self.relay(mail)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_a_task_with_no_live_worker_gets_one_line_saying_which_step_holds_it(self):
+        idle = ledger.parse_task('a/b', {'number': 9, 'title': 'Hand prototype', 'body': '', 'labels': [{'name': 'step:prototype-gate'}],
+                                         'comments': []})
+        got = self.relay(items_mail(45, 'Hand prototype', 'e4512', 'go on'), [idle])
+        self.assertTrue(got['handled'])
+        self.assertEqual(self.sent, [])
+        self.assertEqual(got['replies'], [{'item': '45', 'text': 'No session works on this task now. Its step: prototype gate.'}])
+
+    def test_a_comment_on_an_item_that_is_no_tasks_goes_on_to_god(self):
+        got = self.relay(items_mail(99, 'Baron: rebase PR #120', 'e4513', 'remind me why we need Docker?'))
+        self.assertFalse(got['handled'])
+        self.assertEqual(self.sent, [])
 
 
 if __name__ == '__main__':
