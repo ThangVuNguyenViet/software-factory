@@ -467,16 +467,16 @@ class RequiredCheckGate(Dispatch):
         self.approved([check('QUEUED', name='Typecheck and changed tests'), check('QUEUED', name='Lint ratchet')])   # PR #1199
         done = self.run_cli('tick')
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(self.calls('ship'), [])
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [])
         waits = [a for a in self.actions(done) if a['action'] == 'wait']
         self.assertTrue(waits and CHECK in waits[-1]['why'], self.actions(done))
         self.set_checks([check('IN_PROGRESS')])
         self.run_cli('tick')
-        self.assertEqual(self.calls('ship'), [])
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [])
         self.set_checks([check('COMPLETED', 'SUCCESS')])
         done = self.run_cli('tick')
         self.assertIn('merge', [a['action'] for a in self.actions(done)], done.stderr)
-        self.assertEqual(self.calls('ship'), [['ship', 'merge', '12', '--commit', HEAD1, '--repo', REPO]])
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [['gh', 'pr', 'merge', '12', '-R', REPO, '--merge']])   # sf#782: unpinned
 
     def test_a_failed_required_check_goes_back_to_build_and_the_fixed_head_needs_the_owners_merge_again(self):
         self.seed(issue(step='merge-gate', labels=['approved:grill', 'approved:merge'],
@@ -484,7 +484,7 @@ class RequiredCheckGate(Dispatch):
                   prs={'12': {**pr(), 'checks': [check('COMPLETED', 'FAILURE')]}})
         done = self.run_cli('tick')
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(self.calls('ship'), [])
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [])
         self.assertIn('checks-failed', [a['action'] for a in self.actions(done)], self.actions(done))
         self.assertIn('step:build', self.labels())
         task = ledger.parse_task(REPO, self.db()['issues'][0], steps.load_config(str(self.config)))
@@ -513,7 +513,7 @@ class RequiredCheckGate(Dispatch):
         for _ in range(3):
             done = self.run_cli('tick')
             self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(self.calls('ship'), [])
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [])
         arts = ledger.parse_block(self.db()['issues'][0]['comments'])[1]
         self.assertIn(f'ci-down-{HEAD1[:12]}', arts)    # the CI fallback (sf#787) picks the task up from this
         self.assertEqual([a['action'] for a in self.actions(done)], ['wait'])
