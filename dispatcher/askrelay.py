@@ -182,7 +182,9 @@ def relay(config, state: Path, mail: Optional[list] = None, argv: Optional[list]
             verdict = stop_verdict(state, ctx.group(0) if ctx else None, text)
             if verdict == 'quiet':
                 continue
-            if verdict == 'ask' and ref is not None and not waits_for_owner(task, config) and ask_stopped(state, task, ref):
+            if verdict == 'ask' and not waits_for_owner(task, config) and ask_stopped(state, task, ref, ctx.group(0) if ctx else None):
+                continue
+            if task is None and verdict in ('ask', 'file'):     # sf#877: a worker no task owns is GOD's to judge, never the fix path
                 continue
             if on_escalation and not waits_for_owner(task, config):
                 on_escalation(task, ref, text)
