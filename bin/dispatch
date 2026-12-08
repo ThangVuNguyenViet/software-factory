@@ -507,6 +507,16 @@ def stack_upkeep(task, tasks, state: Path):
     up = stack.upkeep(task, tasks, ledger.gh)
     if up.kind == 'none':
         return task
+    if up.kind == 'base-behind':      # sf#873: the base took main; the PR above gets its new head as a 'rebase' on a later tick
+        base = next((t for t in tasks if t.id == task.artifacts.get('stack-on')), None)
+        if up.artifacts.get('stack-base-update') == 'conflict' and base is not None and base.implementor is not None:
+            pr = task.artifacts.get('stack-base-pr')
+            tell(base, base.implementor, f'{base.id}: PR #{pr} is behind main and conflicts with it',
+                 f'Your PR #{pr} is behind main, and GitHub could not merge main into it: the merge conflicts. Merge origin/main into your '
+                 f'branch, resolve the conflicts, re-run the checks and push. {task.id} (PR #{stack.pr_of(task)}) is stacked on yours and '
+                 'takes main through it.', state, 'stack-base-main')
+        say(task, 'stack-base-behind', update=up.artifacts.get('stack-base-update'), base=task.artifacts.get('stack-base-pr'))
+        return ledger.record_artifacts(task, up.artifacts)
     ref = task.implementor
     if ref is not None:
         tell(task, ref, f'{task.id}: the stack base changed', up.text, state, 'stack')
