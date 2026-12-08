@@ -210,6 +210,22 @@ _Avoid_: mergeability gate
 A message to a worker that reports whether it was delivered instead of stopping the tick; the caller does its fallback (ADR 0031).
 _Avoid_: try-send wrapper
 
+**Conflict fix**:
+The warm worker merging main into an approved PR after the merge gate found a conflict, then pushing a new head that merges on the owner's standing Merge (sf#736, 7 Dec 2026).
+_Avoid_: rebase, re-build
+
+**Join**:
+A place where a PR's own change and a change main took since meet in a conflict fix: a conflicted hunk in code, named with the main PR on its other side (sf#874, ADR 0045).
+_Avoid_: overlap, collision
+
+**Joint test**:
+A test that runs a PR's change and the main change it joined together, so a bug born in the merge fails it (owner, 8 Dec 2026, sf#874).
+_Avoid_: combination test, integration test
+
+**Clean update**:
+GitHub's branch update merging main into a PR with no conflict (ADR 0035); no worker and no test run, and no joint test is asked (owner, 8 Dec 2026, sf#874 Q3).
+_Avoid_: auto-rebase
+
 ## Machines
 
 **Pinned job**:
