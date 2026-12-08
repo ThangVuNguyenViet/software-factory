@@ -18,6 +18,7 @@
 \* outside: bin/dispatch#back_to_gate - a UI PR without an approved prototype goes back to the prototype (the ui marking changed late)
 \* outside: dispatcher/ledger.py#revert - a step label someone set by hand is put back
 \* outside: dispatcher/adopt.py#adopt - an issue adopted with its answers already on it
+\* outside: bin/dispatch#stale_close - sf#893: a PR left 2 days, then a day past its implementor's handoff, is closed and the task stops for the owner (the stopped state TickStop reaches; time and GitHub's PR list are not in the model)
 EXTENDS Naturals, FiniteSets
 
 CONSTANT MaxRework
