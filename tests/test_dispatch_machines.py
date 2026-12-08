@@ -1,5 +1,5 @@
-"""#606: any number of worker machines. dispatcher.yaml ships three (local, brother-vm, my-pc); placement picks by headroom across all
-of them; a machine ssh cannot reach is skipped and said once an hour, never failing the tick; doctor lists each machine."""
+"""#606: any number of worker machines. dispatcher.yaml ships one, the Mac (ADR 0046); the code still takes any number, so these tests
+list three (local, brother-vm, my-pc); placement picks by headroom across all of them; a machine ssh cannot reach is skipped and said once an hour, never failing the tick; doctor lists each machine."""
 
 import sys
 import tempfile
@@ -17,21 +17,33 @@ def cap(running, max_workers, allowed=True, reachable=True):
     return place.Capacity(allowed, running, max_workers, reachable=reachable)
 
 
+def three():
+    """The shipped yaml plus brother-vm and my-pc, as it was before ADR 0046."""
+    text = (ROOT / 'dispatcher.yaml').read_text()
+    local = next(l for l in text.splitlines() if l.startswith('  local:'))
+    text = text.replace(local, '\n'.join([local, local.replace('  local:', '  brother-vm:'), local.replace('  local:', '  my-pc:')]))
+    path = Path(tempfile.mkdtemp()) / 'dispatcher.yaml'
+    path.write_text(text)
+    return steps.load_config(path)
+
+
 def task(**kw):
     return NS(**{'pinned': False, 'machine': None, **kw})
 
 
 class ShippedYaml(unittest.TestCase):
-    def test_three_machines_in_the_shipped_yaml(self):
+    def test_the_mac_only_in_the_shipped_yaml(self):
         config = steps.load_config(ROOT / 'dispatcher.yaml')
-        self.assertEqual(list(config.machines), ['local', 'brother-vm', 'my-pc'])
-        for name, machine in config.machines.items():
-            self.assertIsNone(machine.max_workers, f'{name} has a worker-count cap; only the spawn gate limits a machine (owner, 6 Dec 2026)')
-        self.assertTrue(config.machines['my-pc'].wt_cap)
+        self.assertEqual(list(config.machines), ['local'])      # ADR 0046
+        self.assertIsNone(config.machines['local'].max_workers, 'only the spawn gate limits a machine (owner, 6 Dec 2026)')
+        self.assertTrue(config.machines['local'].wt_cap)
+
+    def test_a_task_on_a_machine_that_left_the_yaml_moves_to_the_mac(self):
+        self.assertEqual(place.place(task(machine='brother-vm'), {'local': cap(0, None)}), 'local')
 
     def test_any_ssh_host_name_is_a_machine_and_a_bad_name_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
-            text = (ROOT / 'dispatcher.yaml').read_text().replace('  my-pc:', '  build-box-2:')
+            text = (ROOT / 'dispatcher.yaml').read_text().replace('  local:', '  build-box-2:')
             path = Path(tmp) / 'd.yaml'
             path.write_text(text)
             self.assertIn('build-box-2', steps.load_config(path).machines)
@@ -64,7 +76,7 @@ class Unreachable(unittest.TestCase):
     def setUp(self):
         reach.forget()
         self.addCleanup(reach.forget)
-        self.config = steps.load_config(ROOT / 'dispatcher.yaml')
+        self.config = three()
 
     def ssh(self, down):
         def fake(cmd, **kw):
@@ -94,7 +106,7 @@ class Offline(unittest.TestCase):
     def setUp(self):
         reach.forget()
         self.addCleanup(reach.forget)
-        self.config = steps.load_config(ROOT / 'dispatcher.yaml')
+        self.config = three()
 
     def test_a_refused_machine_is_one_offline_line_and_nothing_runs_against_it(self):
         from dispatcher import install, sync, wtcap
@@ -129,7 +141,7 @@ class Offline(unittest.TestCase):
 
 class Doctor(unittest.TestCase):
     def run_doctor(self, rc, out):
-        config = steps.load_config(ROOT / 'dispatcher.yaml')
+        config = three()
         with mock.patch.object(machines.subprocess, 'run', lambda cmd, **kw: NS(returncode=rc, stdout=out, stderr='no route')):
             return machines.report(config)
 

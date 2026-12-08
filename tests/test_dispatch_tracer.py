@@ -276,9 +276,9 @@ class Dispatch(unittest.TestCase):
         import yaml
         data = yaml.safe_load(text)
         data['repos'] = [REPO]      # the fake gh answers every repo with the same issues
-        data['machines'].pop('my-pc', None)     # these tests are about two machines; tests/test_dispatch_machines.py covers three
+        # these tests are about two machines (the shipped yaml has the Mac only since ADR 0046); tests/test_dispatch_machines.py covers three
         data['machines']['local']['max_workers'] = 3        # the placement tests below pin caps so headroom differs; the shipped yaml has none
-        data['machines']['brother-vm']['max_workers'] = 6
+        data['machines']['brother-vm'] = {**data['machines']['local'], 'max_workers': 6}
         self.config.write_text(yaml.safe_dump(data))
 
     def stop_ask_server(self):
@@ -944,13 +944,12 @@ class Config(unittest.TestCase):
         with self.assertRaisesRegex(steps.ConfigError, 'duplicate step "grill".*requires "vibes"'):
             steps.parse(data)
 
-    def test_design_and_implementor_run_opus_medium_and_the_retro_sonnet(self):
+    def test_design_and_implementor_run_opus_medium(self):
         config = steps.parse(self.good())        # owner, 5 Dec 2026 (ADR 0024)
         self.assertEqual((config.worker.agent, config.worker.model, config.worker.effort), ('pi', 'anthropic/claude-opus-5-5', 'medium'))
         self.assertEqual(config.worker_for('build'), config.worker)
         self.assertEqual(config.worker_for('grill'), config.worker)
-        self.assertEqual(config.worker_for('retro').model, 'anthropic/claude-sonnet-5-5')
-        self.assertEqual(config.worker_for('retro').agent, 'pi')
+        self.assertEqual(config.worker_for('retro'), config.worker)     # ADR 0046 froze the retro; its Sonnet role left the yaml
         bare = steps.parse({**self.good(), 'worker': None})
         self.assertEqual((bare.worker.agent, bare.worker.effort), ('pi', 'medium'))
 

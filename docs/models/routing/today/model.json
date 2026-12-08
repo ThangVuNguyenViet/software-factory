@@ -35,7 +35,6 @@
  ],
  "handlers": {
   "Fold": [
-   "bin/dispatch#fold_new",
    "dispatcher/fold.py#is_new"
   ],
   "Route": [
@@ -50,10 +49,6 @@
   ]
  },
  "outside": [
-  {
-   "handler": "bin/dispatch#guess_fold",
-   "why": "folded into Fold: the cheap model's guess closes the issue the same way fold_new does"
-  },
   {
    "handler": "bin/dispatch#end_trackers",
    "why": "closes a design tracker whose tickets are all done, never a new issue"
