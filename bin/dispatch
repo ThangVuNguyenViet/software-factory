@@ -1544,6 +1544,7 @@ def adopt_hand_merge(task, done: dict, config, state, tasks) -> int:
                   f'dispatch: PR #{task.artifacts["pr"]} was {note} with no owner Merge on record (approved:merge). Flagged for the owner.')
         say(task, 'flag', why='hand merge without approved:merge')
     task = ledger.finish(task, note)
+    needsyou.note(state, task.id, f'merged:{task.artifacts.get("pr")}', f'Merged PR #{task.artifacts.get("pr")} by hand.')    # sf#818
     focus.close(state, task)
     reviewsession.stop(state, task)
     say(task, 'merge', head=task.head, via='hand')
@@ -1644,6 +1645,7 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
                 return 0
             MERGED_NOW.add(task.repo)
             task = ledger.finish(task, act.reason)
+            needsyou.note(state, task.id, f'merged:{task.artifacts["pr"]}', f'Merged PR #{task.artifacts["pr"]}.')    # sf#818: the item hears of it
             focus.close(state, task)
             reviewsession.stop(state, task)
             if baseline.get('note'):

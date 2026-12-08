@@ -54,6 +54,14 @@ class Decisions(unittest.TestCase):
                   comment(3, 'Owner answered "Hold".'))
         self.assertEqual(self.sync(), [('44', 'Spec approved.'), ('44', 'Held.')])
 
+    def test_a_merge_is_posted_after_the_merge_closed_the_issue(self):
+        self.tick()
+        needsyou.note(self.state, 'a/b#7', 'merged:12', 'Merged PR #12.')     # the tick merged it; the issue is closed
+        needsyou.write_links(self.state, [])                                  # the next tick no longer reads the task
+        self.assertEqual(self.sync(), [('44', 'Merged PR #12.')])
+        needsyou.write_links(self.state, [])
+        self.assertEqual(self.sync(), [])
+
     def test_what_was_on_the_issue_before_the_item_thread_existed_is_not_posted(self):
         # the first sync after install: the old decisions are history, never a flood of comments on every open item
         self.tick(comment(2, 'Approved grill by owner on 2026-12-07:\n\n> agree'))

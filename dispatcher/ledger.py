@@ -96,6 +96,7 @@ class Task:
     notes: Tuple[str, ...] = ()     # bodies of the comments a person or a session wrote; the dispatcher's own are left out (ADR 0030)
     last_move: Tuple[str, ...] = ()   # (from, to, note) of the newest "dispatch: a -> b: note" comment: what changed, for a worker message
     should_fix: Optional[dict] = None   # the critic's Should-Fix list the implementor recorded (dispatcher/shouldfix.py), filed after the merge
+    events: Tuple[tuple, ...] = ()  # (key, line): the decisions on the issue, posted on the task's Needs-you item once (sf#818)
 
     @property
     def design(self) -> Optional[WorkerRef]:
@@ -318,6 +319,48 @@ def held_of(comments) -> bool:
     return False
 
 
+GATE_NAMES = {'grill': 'Spec', 'prototype': 'Prototype', 'merge': 'Merge'}
+STOPPED_LINE = re.compile(r'^dispatch: stopped (.*?),? waiting for the owner')
+
+
+def _first_line(text: str, limit: int = 160) -> str:
+    line = next((re.sub(r'^>\s?', '', l).strip() for l in text.splitlines() if re.sub(r'^>\s?', '', l).strip()), '')
+    return line if len(line) <= limit else line[:limit - 1].rstrip() + '…'
+
+
+def events_of(comments) -> tuple:
+    """The decisions on the issue as (key, line), oldest first (sf#818): what the owner (or the dispatcher for him) decided on a page, one
+    line each (ADR 0016), keyed by the comment so a decision is posted on the item once."""
+    asks = {a['id']: a.get('question', '') for a in parse_asks(comments)[0]}
+    out = []
+    for n, c in enumerate(comments):
+        body = (c.get('body') or '').strip()
+        cid = re.search(r'issuecomment-(\d+)', c.get('url') or '')
+        key = f'comment:{cid.group(1) if cid else n}'
+        approved = re.match(r'^Approved (\w+) by (\S+)', body)
+        answer = OWNER_ANSWER.match(body)
+        ask = re.match(re.escape(ASK_ANSWER_MARK) + r'(\w+) -->\nOwner answered: (.*)', body, re.S)
+        stopped = STOPPED_LINE.match(body)
+        if approved:
+            name = GATE_NAMES.get(approved.group(1), approved.group(1).capitalize())
+            line = f'{name} approved.' if approved.group(2) == 'owner' else f'{name} approved by the {approved.group(2)}.'
+        elif answer and answer.group(1) == 'Send back':
+            line = f'Sent back: {_first_line(SENDBACK.match(body).group(1)) or "no note"}'
+        elif answer and answer.group(1) in ('Hold', 'Close'):
+            line = {'Hold': 'Held.', 'Close': 'Closed.'}[answer.group(1)]
+        elif answer:
+            said = _first_line(body[answer.end():])
+            line = f'You answered "{answer.group(1)}"' + (f': {said}' if said else '.')
+        elif ask:
+            line = f'You answered "{_first_line(asks.get(ask.group(1), ""), 90)}": {_first_line(ask.group(2))}'
+        elif stopped:
+            line = f'Stopped {stopped.group(1)}; waiting for you.'
+        else:
+            continue
+        out.append((key, line))
+    return tuple(out)
+
+
 def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) -> Optional[Task]:
     labels = [l['name'] for l in issue.get('labels', [])]
     steps = tuple(l[5:] for l in labels if l.startswith('step:'))
@@ -344,7 +387,7 @@ def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) 
     return replace(task, seen=seen, last_move=(moves[-1].group(1), moves[-1].group(2), moves[-1].group(3).strip()[:600]) if moves else (), workers=workers, artifacts=artifacts, seen_artifacts=dict(artifacts), seen_workers=workers, workers_comment=cid,
                    ui=uimod.from_artifacts(artifacts),
                    states=parse_states(comments), asks=asks, ask_answers=answered, notes=notes_of(comments),
-                   should_fix=shouldfixmod.parse(comments))
+                   should_fix=shouldfixmod.parse(comments), events=events_of(comments))
 
 
 def notes_of(comments) -> tuple:
