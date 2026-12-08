@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
@@ -162,14 +163,130 @@ def _waits_on(other, task) -> bool:
             or task.id in from_body(other))
 
 
+CHECKS_WAIT = 'waits for its required check'    # never a quiet wait: the change gate ticks it again until the check settles (bin/dispatch)
+QUEUE_DOWN_SECONDS = 30 * 60                     # sf#878: queued this long with no runner is CI down (sf#787's fallback takes it)
+NEVER_RAN = ('CANCELLED', 'STALE')               # with no step count from the jobs API, a job that ended so is taken as never started
+_EPOCH_2000 = 946684800
+
+
+def _time(text) -> Optional[float]:
+    """An ISO time from GitHub; None for its 0001-01-01 placeholder (a run that has not started) or anything unreadable."""
+    try:
+        when = datetime.fromisoformat(str(text or '').replace('Z', '+00:00')).timestamp()
+    except ValueError:
+        return None
+    return when if when > _EPOCH_2000 else None
+
+
+def _name(check: dict) -> str:
+    return check.get('name') or check.get('context') or ''
+
+
+def _is_status(check: dict) -> bool:
+    return check.get('__typename') == 'StatusContext' or ('context' in check and 'status' not in check)
+
+
+def _state(check: dict) -> tuple:
+    """(state, words) of one rollup entry: state is 'green', 'failed', 'running' or 'queued'."""
+    if _is_status(check):
+        state = str(check.get('state') or '').upper()
+        if state == 'SUCCESS':
+            return 'green', 'success'
+        if state in ('FAILURE', 'ERROR'):
+            return 'failed', state.lower()
+        return 'queued', (state or 'pending').lower()
+    status = str(check.get('status') or '').upper()
+    if status == 'COMPLETED':
+        conclusion = str(check.get('conclusion') or '').upper()
+        # a skipped or neutral required check checked nothing: only success is green
+        return ('green', 'success') if conclusion == 'SUCCESS' else ('failed', (conclusion or 'no conclusion').lower())
+    if status == 'IN_PROGRESS':
+        return 'running', 'running'
+    return 'queued', (status or 'queued').lower()
+
+
+def ran(check: dict) -> bool:
+    """A completed job ran when a step of it started: `steps` is the step count GitHub's jobs API gave (bin/dispatch adds it for a job
+    that ended cancelled, timed out or stale). Without it, cancelled and stale count as never started, anything else as run."""
+    if _is_status(check):
+        return True
+    if 'steps' in check:
+        return int(check.get('steps') or 0) > 0
+    return str(check.get('conclusion') or '').upper() not in NEVER_RAN
+
+
+def _run_id(check: dict) -> str:
+    """The workflow run a check run belongs to (from its job link), else its workflow's name."""
+    url = str(check.get('detailsUrl') or '')
+    at = url.find('/actions/runs/')
+    return url[at:].split('/')[3] if at >= 0 else f'workflow:{check.get("workflowName") or ""}'
+
+
+def _newest(checks: list) -> dict:
+    return max(enumerate(checks), key=lambda ic: (_time(ic[1].get('startedAt')) or 0, ic[0]))[1]
+
+
+def _read(rollup, name: str, seen: Optional[float]) -> tuple:
+    """(verdict, why, since): verdict 'green', 'failed', 'running', 'queued' or 'outage'; `since` is when the queue (or the outage)
+    began, for 'queued' and 'outage'."""
+    checks = [c for c in rollup or [] if isinstance(c, dict)]
+    mine = [c for c in checks if _name(c) == name]
+    if mine:
+        newest = _newest(mine)
+        state, words = _state(newest)
+        if state == 'green':
+            return 'green', f'{name}: success', None
+        if state == 'running':
+            return 'running', f'{name} is running', None
+        if state == 'failed':
+            if _is_status(newest):          # the CI fallback's result (sf#787): it ran the checks itself
+                return 'failed', f'{name}: {words}', None
+            # owner, 8 Dec 2026 (sf#878 Q1 A): read the jobs it sums up; only a job that ran and failed is a failed check
+            sums = [c for c in checks if c is not newest and not _is_status(c) and _run_id(c) == _run_id(newest)
+                    and _state(c)[0] == 'failed' and str(c.get('conclusion') or '').upper() not in ('SKIPPED', 'NEUTRAL')]
+            broke = [c for c in sums if ran(c)]
+            if broke:
+                return 'failed', f'{name}: {words}; ' + ', '.join(f'{_name(c)}: {_state(c)[1]}' for c in broke), None
+            if sums or not ran(newest):
+                never = sums or [newest]
+                since = min([t for t in (_time(c.get('startedAt')) for c in never) if t] or [seen or 0]) or None
+                return 'outage', (f'{name}: {words}, but ' + ', '.join(_name(c) for c in never)
+                                  + ' never ran (cancelled or timed out with no step started)'), since
+            return 'failed', f'{name}: {words}', None
+        queued = [newest]
+    else:
+        if any(_state(c)[0] == 'running' for c in checks):
+            return 'running', f'{name} has not started; the checks it sums up are running', None
+        queued = [c for c in checks if _state(c)[0] == 'queued']
+    times = [t for t in [_time(c.get('startedAt')) for c in queued] + [seen] if t]
+    what = f'{name} is queued' if mine else (f'{name} has not started; {len(queued)} checks are queued' if queued
+                                             else f'{name} has not started; the head has no checks yet')
+    return 'queued', what, (min(times) if times else None)
+
+
 def required_check(rollup, name: str, now: float, seen: Optional[float] = None) -> tuple:
-    """STUB(sf#878): built in the next commit."""
-    return 'unbuilt', ''
+    """(verdict, why) of the repo's required check `name` in the PR head's status rollup (sf#878; owner, 7 Dec 2026: "the merge waits
+    until CareHub required checks are green on that head, and a queue that does not start is reported"). The newest run or commit
+    status of that name counts (the CI fallback, sf#787, posts a commit status of the name). 'green' merges. 'failed': it, or a job it
+    sums up, ran and failed: back to build. 'wait': it runs, or it (or, while it is not created yet, the head's other checks) is queued
+    under 30 minutes. 'down' (CI down): queued 30 minutes or more, counted from GitHub's queue time or from `seen` (when the dispatcher
+    first read this head unsettled), whichever is earlier; or the jobs it sums up were cancelled or timed out without a step run
+    (owner, 8 Dec 2026, Q1 A: carehub #1241 and #1192)."""
+    verdict, why, since = _read(rollup, name, seen)
+    if verdict in ('green', 'failed', 'outage'):
+        return ('down' if verdict == 'outage' else verdict), why
+    if verdict == 'running':
+        return 'wait', why
+    if since is not None and now - since >= QUEUE_DOWN_SECONDS:
+        return 'down', f'{why} for {int((now - since) // 60)} minutes with no runner (30 minutes is CI down)'
+    return 'wait', why
 
 
 def down_since(rollup, name: str, seen: Optional[float] = None) -> Optional[float]:
-    """STUB(sf#878): built in the next commit."""
-    return 0.0
+    """When CI went down for this head: 30 minutes after its checks were queued (or first seen), whether they still sit in the queue or
+    GitHub cancelled them since; None when the check runs, passed or failed. The owner's 4-hour ask counts from here (Q5 B)."""
+    verdict, _, since = _read(rollup, name, seen)
+    return since + QUEUE_DOWN_SECONDS if verdict in ('queued', 'outage') and since is not None else None
 
 
 MERGEABLE = {'MERGEABLE': 'clean', 'CONFLICTING': 'conflicting'}
