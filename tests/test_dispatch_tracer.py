@@ -67,6 +67,9 @@ elif args[:2] == ['pr', 'diff']:
     out = db['prs'][args[2]]['diff']
 elif args[:2] == ['pr', 'list']:
     out = json.dumps(db.get('open_prs', {}).get(flag('--head'), []) if flag('--head') else db.get('all_prs', []))
+elif args[:2] == ['pr', 'close']:
+    db['prs'].setdefault(args[2], {})['state'] = 'CLOSED'
+    db['all_prs'] = [p for p in db.get('all_prs', []) if str(p.get('number')) != args[2]]
 elif args[:2] == ['pr', 'create']:
     db['prs']['99'] = {'head': 'abc99', 'files': ['AGENTS.md'], 'diff': ''}
     db.setdefault('created', []).append(flag('--head'))

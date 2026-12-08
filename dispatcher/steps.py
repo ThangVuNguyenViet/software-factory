@@ -9,7 +9,7 @@ from typing import Optional, Tuple
 
 import yaml
 
-from . import fmt
+from . import fmt, stale
 
 DESIGN_ROLES = ('grill', 'prototype')     # the design session's roles (ADR 0024)
 
@@ -98,6 +98,7 @@ class Config:
         return next((r for r in self.repos if r.endswith('/software-factory')), self.repos[0] if self.repos else '')
     max_rework: int = 3               # returns to a step (failed verify, Send back) before the task stops for the owner (#559)
     max_spend_usd: float = 0          # #652: USD a task may spend since the owner's last reset before it stops for him (0 = no cap)
+    stale_pr: stale.Rule = stale.Rule()   # sf#893: a PR left 2 days goes back to its implementor, then is closed (dispatcher/stale.py)
 
     @property
     def agent(self) -> str:
@@ -169,6 +170,12 @@ def parse(data: dict) -> Config:
     max_spend = data.get('max_spend_usd', 0) or 0
     if not isinstance(max_spend, (int, float)) or isinstance(max_spend, bool) or max_spend < 0:
         raise ConfigError('dispatcher.yaml: max_spend_usd must be a number of dollars, 0 for no cap')
+    try:
+        stale_pr = stale.Rule.from_dict(data.get('stale_pr'))
+    except (TypeError, ValueError, AttributeError) as err:
+        raise ConfigError(f'dispatcher.yaml: stale_pr: {err}') from err
+    if stale_pr.days <= 0 or stale_pr.close_after_days < 0:
+        raise ConfigError('dispatcher.yaml: stale_pr: days must be over 0 and close_after_days 0 or more')
     machines = data.get('machines') or {'local': {}}
     for name in machines:
         if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', name):
@@ -185,7 +192,7 @@ def parse(data: dict) -> Config:
                   small_context_tokens=(data.get('resume') or {}).get('small_context_tokens', 50000),
                   format=fmt.Limits.from_dict(data.get('format')), max_rework=max_rework, max_spend_usd=max_spend, sync=tuple(data.get('sync') or ()),
                   retro_sample=int((data.get('retro') or {}).get('sample', 0)),
-                  judge_sample=int((data.get('judge') or {}).get('sample', 0)))
+                  judge_sample=int((data.get('judge') or {}).get('sample', 0)), stale_pr=stale_pr)
 
 
 def load_config(path=None) -> Config:

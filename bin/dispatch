@@ -106,6 +106,7 @@ from dispatcher import stack  # noqa: E402
 from dispatcher import contain  # noqa: E402
 from dispatcher import hotfiles  # noqa: E402
 from dispatcher import resume  # noqa: E402
+from dispatcher import stale  # noqa: E402
 
 
 TASK_ACTIONS = {}    # task id -> [(action, why)] said this tick, for the change gate
@@ -304,6 +305,12 @@ def tick(config, state: Path) -> int:
             say(task, 'error', why=text[:600])
             code = 1
             failed(task, fixes.tick_error(f'{type(err).__name__}: {err}'), text, None, config, state, quiet=True)
+    try:
+        stale_prs(tasks, config, state)      # sf#893: a PR left 2 days goes back to its implementor, then is closed with a note
+    except (ledger.GhError, workers.OrcaError) as err:
+        if workers.cannot_coordinate(err):
+            raise
+        print(json.dumps({'action': 'error', 'why': f'stale PRs: {str(err)[:300]}'}), flush=True)
     woke = any(a not in gate.QUIET for said in TASK_ACTIONS.values() for a, _ in said)
     print(json.dumps({'action': 'tick', **counts, 'full': full, 'woke': woke}), file=sys.stderr, flush=True)    # one line per tick
     if not dryrun.active():
@@ -317,6 +324,11 @@ def tick(config, state: Path) -> int:
         keep_pages(state, tasks)
         tidy_pages(state, tasks)
     return code
+
+
+def stale_prs(tasks, config, state: Path) -> None:
+    """sf#893 (carehub#1290 T7): STUB(sf#893)."""
+    return
 
 
 def outage_lines(state: Path, waited: dict) -> list:
