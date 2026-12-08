@@ -1533,6 +1533,23 @@ def adopt_hand_merge(task, done: dict, config, state, tasks) -> int:
 MAIN = 'main'       # the default branch, as dispatcher/stack.py and dispatcher/merge.py take it
 
 
+def scope_bleed(task, pr, repo_dir: str):
+    """libexec/scope_bleed.py on the PR, in `repo_dir` (the worker's checkout); else the repo's clone on this machine. None when neither
+    is a checkout of the task's repo or git cannot read the head (said on stderr: the check did not run)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'libexec'))
+    import scope_bleed as sb
+    for where in dict.fromkeys([repo_dir or '.', str(install.checkout(task.repo))]):
+        try:
+            got = sb.check(where, task.repo, pr, gh=ledger.gh, default_branch=MAIN)
+        except Exception as err:        # noqa: BLE001 - a git or GitHub read failed: the check did not run, it refuses nothing
+            print(f'dispatch: note: the scope-bleed check could not read PR #{pr} in {where}: {str(err)[:200]}', file=sys.stderr)
+            continue
+        if got is not None:
+            return got
+    print(f'dispatch: note: no checkout of {task.repo} here (--repo-dir {repo_dir}), so the scope-bleed check did not run', file=sys.stderr)
+    return None
+
+
 def merged_elsewhere(task, done: dict) -> int:
     """sf#873, ADR 0044 (owner, 8 Dec 2026, Q2 A): a PR merged into a branch other than main is not the task's merge (#688 merged into
     #663's open branch and #679 closed with its code off main). The task stays open at its step; the issue says once where the change is;
@@ -2422,6 +2439,11 @@ def main(argv=None) -> int:
                       'design-os-designer (build.mjs, validate.mjs, look.mjs at three widths), then run `bin/dispatch design-check '
                       f'{task.id} --evidence <evidence folder>`', file=sys.stderr)
                 return 2
+            if args.role == 'build' and pr:
+                bleed = scope_bleed(task, pr, args.repo_dir)
+                if bleed:       # sf#873, ADR 0044 (owner, 8 Dec 2026, Q4 A): the owner and the critic must read only the task's own change
+                    print(f'dispatch: worker-done refused: {bleed.message()}', file=sys.stderr)
+                    return 2
             if args.role == 'build' and pr and not prs.docs_only(pr_files) and not task.artifacts.get('conflict-fix'):
                 if task.artifacts.get('test-evidence') != prs.facts(task.repo, pr).get('headRefOid'):
                     print(f'dispatch: worker-done refused: no test evidence is recorded for this PR head. Declare the evidence in the PR body (Red, '
