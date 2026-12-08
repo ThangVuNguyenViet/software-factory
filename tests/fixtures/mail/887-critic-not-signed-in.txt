@@ -1,0 +1,10 @@
+──── From: STRUCTWORKER_A90B66A4-48D0-4DA6-B580-93CFCC0AB50F (structworker_a90b66a4-48d0-4da6-b580-93cfcc0ab50f) [HIGH] (escalation) ────
+Subject: Worker stopped on an error without reporting
+Worker structworker_a90b66a4-48d0-4da6-b580-93cfcc0ab50f hit an error while running task "Role: S3 review" (task_eaa2ef5fc3bf).
+Error: Sign in to Pi by running `pi` and using `/login` on the computer running this chat.
+Details from the agent: 401 {"error":"Invalid API key"}
+The Dispatch is still open. Answer it with your Orca CLI's `orchestration send --to dispatch:ctx_1572d21ceb51 --subject "<topic>" --body "<guidance>"`, retry it, or stop the worker.
+Full output: orchestration worker-read --dispatch ctx_1572d21ceb51
+[Payload: {"taskId":"task_eaa2ef5fc3bf","dispatchId":"ctx_1572d21ceb51","handle":"structworker_a90b66a4-48d0-4da6-b580-93cfcc0ab50f","sessionId":"81129158-ebff-4a65-aa32-9b6a8f2873fd","agent":"pi","turnOutcome":"failure","requestId":"legacy:pi:81129158-ebff-4a65-aa32-9b6a8f2873fd:turn-lifecycle%3Ap%3A81129158-ebff-4a65-aa32-9b6a8f2873fd%3Arun%253A1a05675a-0b50-4b36-a828-fc11775ae1e5%253A1","failureKind":"notSignedIn","error":"Sign in to Pi by running `pi` and using `/login` on the computer running this chat.","detail":"401 {\"error\":\"Invalid API key\"}"}]
+[Reply: orca orchestration reply --id msg_rest_43b88067cb87d4cbc21e82d1 --body "..."]
+────────────────────────────────────────────────────────────

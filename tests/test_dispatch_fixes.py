@@ -225,6 +225,12 @@ class AccountRefusal(unittest.TestCase):
                 got = fixes.classify((MAIL / name).read_text(), 'grill')
                 self.assertEqual((got.kind, got.factory, got.transient), ('account', False, False))
 
+    def test_orcas_not_signed_in_stop_report_is_an_account_refusal(self):
+        # 8 Dec 2026, 15:2x: this PR's own critic on the Mac stopped on Pi's 401 "Invalid API key" (Orca: failureKind notSignedIn)
+        from dispatcher import fixes
+        got = fixes.classify((MAIL / '887-critic-not-signed-in.txt').read_text(), 'review')
+        self.assertEqual((got.kind, got.factory), ('account', False))
+
     def test_each_known_refusal_wording_is_an_account_refusal(self):
         from dispatcher import fixes
         for text in (
