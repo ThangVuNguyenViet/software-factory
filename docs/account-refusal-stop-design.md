@@ -139,7 +139,7 @@ reuses the outage line's rendering.
 - The owner hears only after 30 minutes of refusal, as one waiting-list line per machine that clears itself (owner, 8 Dec 2026:
   accepted Q1 A).
 - An account refusal never files a fix issue and never asks the worker whether it is waiting (owner, 8 Dec 2026: accepted Q1 A).
-- The resumes have no end: they go on every 15 minutes until the account works or the task is closed (proposed).
+- The resumes have no end: they go on every 15 minutes until the account works or the task is closed (owner, 8 Dec 2026: accepted "Keep").
 
 ## Out of scope
 

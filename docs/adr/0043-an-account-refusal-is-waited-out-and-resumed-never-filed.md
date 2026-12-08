@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-12-08
-decided-by: owner (grill #881, round 1, 8 Dec 2026: accepted Q1 A, Q2 A, Q3 A)
+decided-by: owner (grill #881, 8 Dec 2026: accepted Q1 A, Q2 A, Q3 A; Approve spec)
 ---
 
 # An account refusal is waited out and resumed, never filed
