@@ -158,7 +158,9 @@ class LifecycleModel(unittest.TestCase):
             self.assertNotIn('pr', moved.artifacts)
             self.assertFalse(any('build' in r.finished or 'build' in r.sent for r in moved.workers), 'the fix is a new round')
         elif action == 'SecondMiss':
-            self.assertTrue(signals.stop(task, 'missed twice').stopped)
+            self.assertTrue(signals.stop(task, signals.MISSED_TWICE).stopped)
+        elif action == 'OwnerSendsBackMiss':
+            self.assertFalse(ledger.reset_rework(task, cfg).stopped)
         elif action == 'InheritPrototype':
             self.assertEqual(sorted(ledger.approve_from_parent(task, 'o/r#5').approvals), sorted(w['approvals']))
         elif action in ('SendBack', 'VerifyFails'):

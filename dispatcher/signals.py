@@ -24,6 +24,7 @@ TIER = re.compile(r'^Tier: (\w+)', re.M)
 # what the loop writes when the fix is live and the error still fires (carehub#1267), and what the night watch writes when it reopens a
 # closed ticket (carehub services/night-watch/src/tickets.mjs, reopenSignalTicket): both mean the fix did not stop the error
 MISS = re.compile(r'^\s*(still firing\b|the error came back after this ticket was closed)', re.I)
+MISSED_TWICE = 'the fix missed twice; the error is still firing on production'     # signals.stop's reason, read back by misses()
 PER_PR = ('pr', 'review-page', 'review-page-on', 'verified-patch', 'reviewed-patch', 'conflict-fix', 'ui-files', 'test-evidence',
           'design-check', 'bench', 'bench-head')       # one PR's facts: a new fix on the same ticket starts without them
 
@@ -70,17 +71,20 @@ def signal_builds_today(repo: str, now: Optional[float] = None, gh: Callable = N
 @dataclass(frozen=True)
 class Misses:
     """What the comments say about a signal task after its merge."""
-    builds: int         # signal builds started since the owner's last Send back (ledger.RESET)
+    builds: int         # signal builds started since the owner's last Send back on the second-miss page
     reset: bool         # the owner sent it back after a second miss: one more fix, then him again
     pending: bool       # a miss came after the newest build start, and nothing has answered it yet
 
 
 def misses(comments) -> Misses:
-    builds, reset, last_build, last_miss = 0, False, -1, -1
+    builds, reset, last_build, last_miss, stopped = 0, False, -1, -1, False
     for n, c in enumerate(comments):
         text = c.get('body') or ''
-        if text.strip() == ledger.RESET:
-            builds, reset = 0, True
+        if MISSED_TWICE in text and text.startswith('dispatch: stopped'):
+            stopped = True
+        elif text.strip() == ledger.RESET and stopped:
+            # only the owner's Send back on the second-miss page; a rework-cap or spend-cap Send back during a fix resets nothing here
+            builds, reset, stopped = 0, True, False
         elif text.startswith(BUILD_MARK):
             builds, last_build = builds + 1, n
         elif MISS.match(text):

@@ -496,7 +496,7 @@ def signal_pass(tasks, unlabelled, state: Path, config) -> None:
                 else:
                     by_repo.setdefault(task.repo, []).append((task.tier, task.number, 'new', task))
             elif task.step == 'done' and not task.held and signals.second_miss(task.misses):
-                put(tasks, signals.stop(task, 'the fix missed twice; the error is still firing on production'))
+                put(tasks, signals.stop(task, signals.MISSED_TWICE))
                 say(task, 'stop', why='signal: second miss')
             elif task.step == 'done' and not task.held and signals.wants_fix(task.misses):
                 by_repo.setdefault(task.repo, []).append((task.tier, task.number, 'retry', task))
@@ -516,9 +516,9 @@ def signal_pass(tasks, unlabelled, state: Path, config) -> None:
             used = signals.CAP - room + k + 1
             try:
                 if kind == 'new':
-                    signals.mark_start(repo, number, used, 'settled bug')
-                    ledger.ensure_label(repo, 'step:grill')
+                    ledger.ensure_label(repo, 'step:grill')     # the label first: a failed edit leaves it queued with no start counted
                     ledger.gh('issue', 'edit', str(number), '-R', repo, '--add-label', 'step:grill')
+                    signals.mark_start(repo, number, used, 'settled bug')
                     got = json.loads(ledger.gh('issue', 'view', str(number), '-R', repo, '--json', 'number,title,body,labels,comments') or '{}')
                     task = ledger.parse_task(repo, {'number': number, **got}, config)
                     if task is None:
@@ -1528,11 +1528,10 @@ def owner_asks(task, state: Path) -> None:
         askpage.create(state, f'stopped:{task.id}', 'stopped', f'The fix for "{fmt.clip(task.title, 90)}" missed twice. One more fix?',
                        askpage.options_of(['Send back | one more fix on this ticket; if it misses too, it comes back to you',
                                            'Hold | leave it open; the night watch keeps watching the error',
-                                           'Close | stop fixing this error and close the ticket']),
+                                           'Close | close the ticket; if the error comes back, the night watch reopens it and this page returns']),
                        f'The night watch still sees this {task.tier or "production"} error on production after '
                        f'{len(fixes) or 2} fixes went live{(" (PRs " + ", ".join("#" + p for p in fixes) + ")") if fixes else ""}. '
-                       'Each fix started from a failing test and you merged it; the error did not stop. The issue has the counts '
-                       'the night watch wrote after each watch window.',
+                       'The issue has the counts the night watch wrote after each watch window.',
                        task.id, task.title, issue_links(task), extra={'about': askpage.about(task)})
     elif task.stopped:
         cap = float(_raw_config(CONFIG_PATH).get('max_spend_usd') or 0)
