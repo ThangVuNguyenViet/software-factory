@@ -9,7 +9,7 @@
 \* outside: bin/dispatch#try_branch_update - the merge gate's update of a clean PR (ADR 0035) moves nothing the stacked change edits
 \* outside: bin/dispatch#stack_upkeep - the upkeep's messages, once the stacked PR exists
 EXTENDS Integers
-CONSTANTS Mode, MaxMain      \* Mode: "today" | "proposed"
+CONSTANTS Mode, MaxMain, Red      \* Mode: "today" | "proposed"; Red: the rule whose guard a red twin drops, else "none"
 VARIABLES phase, main, base, top, mainAtStart, asked, update, asks
 vars == <<phase, main, base, top, mainAtStart, asked, update, asks>>
 
@@ -26,7 +26,7 @@ MainMoves == main < MaxMain /\ phase # "merged" /\ main' = main + 1
 BlockerReady == phase = "waiting" /\ phase' = "ready" /\ UNCHANGED <<main, base, top, mainAtStart, asked, update, asks>>
 
 \* handler: dispatcher/stack.py#plan, dispatcher/stack.py#fresh, bin/dispatch#stack_wait
-AskUpdate == Mode = "proposed" /\ phase = "ready" /\ base < main /\ asked # main
+AskUpdate == Mode = "proposed" /\ phase = "ready" /\ base < main /\ (asked # main \/ Red = "UpdateOncePerMainHead")
              /\ asked' = main /\ asks' = asks + 1 /\ update' \in {"updating", "conflict"}
              /\ UNCHANGED <<phase, main, base, top, mainAtStart>>
 
