@@ -174,6 +174,26 @@ _Avoid_: mergeability gate
 A message to a worker that reports whether it was delivered instead of stopping the tick; the caller does its fallback (ADR 0031).
 _Avoid_: try-send wrapper
 
+**Replay case**:
+One fixed past decision or past task kept in `benchmarks/replay.jsonl` with its right answer; never rewritten (#661, #677).
+_Avoid_: test case, fixture
+
+**Build case**:
+A replay case that is a whole past build: the issue as filed, the repo at the task's base commit, and the merged PR as the right answer; replayed as a real Orca worker (ADR 0036).
+_Avoid_: run case, task replay
+
+**Pinned commit**:
+The factory commit whose briefs, models and roles a replay uses: the base (before the change) or the head (the change).
+_Avoid_: version, snapshot
+
+**Cost cap**:
+The most one build case may spend on one side of a compare ($8) before it is stopped and scored capped.
+_Avoid_: budget, limit
+
+**Skipped answer**:
+A model call in a replay that gave no usable answer (timeout, no JSON); listed with why, never scored and never cached (#681).
+_Avoid_: miss, wrong answer
+
 ## Machines
 
 **Pinned job**:
