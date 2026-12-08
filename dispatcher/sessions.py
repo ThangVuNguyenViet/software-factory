@@ -108,7 +108,15 @@ def open_page(state: Path, session_id: str, url: str) -> dict:
     return {'ok': True, 'opened': bool(opened), 'url': url}
 
 
-def file_change(state: Path, repo: str, change: str, origin: str, files=(), parent=None, route=None, blocked_by=()) -> dict:
+FOOTER = 'Filed with `dispatch file-change`'
+
+
+def same_cause_candidates(repo: str, from_line: str, issues, now: float) -> list:
+    """STUB(sf#920): the open issues a new filing could repeat."""
+    return []
+
+
+def file_change(state: Path, repo: str, change: str, origin: str, files=(), parent=None, route=None, blocked_by=(), separate=False) -> dict:
     """`dispatch file-change`: a change that came out of a session becomes a step:grill issue in the owner's words, linked to where it came
     from, with the notes or screenshots named. The dispatcher starts it on its own (owner, 5 Dec 2026: every product change goes through
     an issue, the dispatcher and the task's primary thread)."""

@@ -2294,6 +2294,7 @@ def main(argv=None) -> int:
     ap_fc.add_argument('--settled', action='store_true', help='the filing session already grilled it with the owner: it arrives approved (ADR 0026)')
     ap_fc.add_argument('--decided', default='', help="--settled: the owner's decisions, in his words, for the state comment")
     ap_fc.add_argument('--machine', default='local', help='--settled: the machine the filing session runs on')
+    ap_fc.add_argument('--separate', action='store_true', help='its own task: never linked to an open issue of the same cause, and fold leaves it alone (sf#920)')
     ap_dc = sub.add_parser('design-check')
     ap_dc.add_argument('task')
     ap_dc.add_argument('--evidence', required=True, help='the design-os-designer evidence folder (build.mjs) with look-sheet.png (look.mjs)')
@@ -2531,7 +2532,7 @@ def main(argv=None) -> int:
             return 0
         if args.cmd == 'file-change':
             out = sessions.file_change(Path(args.state), args.repo, args.change, args.origin, args.file, parent=args.parent, blocked_by=args.blocked_by,
-                                       route=args.route or ('route_settled' if args.settled else None))
+                                       route=args.route or ('route_settled' if args.settled else None), separate=args.separate)
             if not out.get('ok'):
                 print(json.dumps(out))
                 return 1
