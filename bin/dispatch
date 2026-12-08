@@ -327,8 +327,61 @@ def tick(config, state: Path) -> int:
 
 
 def stale_prs(tasks, config, state: Path) -> None:
-    """sf#893 (carehub#1290 T7): STUB(sf#893)."""
-    return
+    """sf#893 (carehub#1290 T7, owner q8 "accept A"): on the repos of dispatcher.yaml `stale_pr`, an open non-draft task PR whose head
+    is 2 days old gets one handoff to its implementor (merge main, push); the same head a day later is closed with a note and its task
+    stops for the owner; a stale PR whose task is closed is closed with a note. PRs waiting on the owner are left alone (dispatcher/stale.py).
+    A gone implementor is not messaged: the step's own resume replaces it, and the next tick hands the PR to the new session."""
+    rule = config.stale_pr
+    now = time.time()
+    for repo in rule.repos:
+        rows = json.loads(ledger.gh('pr', 'list', '-R', repo, '--state', 'open', '--limit', '100',
+                                    '--json', 'number,isDraft,headRefName,headRefOid,commits') or '[]')
+        acts = stale.plan(repo, rows, tasks, now, rule, lambda n, repo=repo: closed_task(repo, n))
+        for act in acts:
+            if dryrun.active():
+                dryrun.would(f'stale PR {repo}#{act.pr}: {act.kind}')
+                continue
+            if act.kind == 'handoff':
+                stale_handoff(act, rule, repo, state, now)
+            else:
+                stale_close(act, rule, repo, state)
+
+
+def closed_task(repo: str, number: int) -> bool:
+    """Whether issue `number` is a closed dispatcher task (it carries a step: label)."""
+    try:
+        got = json.loads(ledger.gh('issue', 'view', str(number), '-R', repo, '--json', 'state,labels') or '{}')
+    except (ledger.GhError, ValueError):
+        return False
+    return got.get('state') == 'CLOSED' and any(str(l.get('name', '')).startswith('step:') for l in got.get('labels') or [])
+
+
+def stale_handoff(act, rule, repo: str, state: Path, now: float) -> None:
+    task, ref = act.task, act.task.implementor
+    if ref is None or ref.dispatch == ledger.PENDING:
+        print(json.dumps({'task': task.id, 'action': 'wait', 'why': f'stale PR #{act.pr}: no implementor to hand it to yet'}), flush=True)
+        return
+    if workers.status_or_gone(ref).stage == 'gone':
+        print(json.dumps({'task': task.id, 'action': 'wait', 'why': f'stale PR #{act.pr}: its implementor is gone; the new session gets it'}), flush=True)
+        return
+    tell(task, ref, f'{task.id}: bring PR #{act.pr} up to date with main', stale.handoff_text(act, rule, repo), state, 'stale')
+    ledger.record_artifacts(task, {stale.ASKED + act.head[:12]: str(int(now))})
+    print(json.dumps({'task': task.id, 'action': 'stale-handoff', 'pr': act.pr, 'head': act.head[:12], 'dispatch': ref.dispatch}), flush=True)
+
+
+def stale_close(act, rule, repo: str, state: Path) -> None:
+    note = stale.close_note(act, rule, repo)
+    ledger.gh('pr', 'close', str(act.pr), '-R', repo, '--comment', note)
+    if act.task is None:
+        print(json.dumps({'task': f'{repo}#{act.issue}', 'action': 'stale-close', 'pr': act.pr, 'why': 'task closed'}), flush=True)
+        return
+    task = ledger.record_artifacts(act.task, {stale.CLOSED: str(act.pr)})
+    task = ledger.stop(task, (f'stale: PR #{act.pr} closed: no new commit for {act.age_days:.0f} days',))
+    STOPPED_NOW.add(task.id)
+    owner_asks(task, state)
+    print(json.dumps({'task': task.id, 'action': 'stale-close', 'pr': act.pr, 'head': act.head[:12]}), flush=True)
+
+
 
 
 def outage_lines(state: Path, waited: dict) -> list:
@@ -1463,7 +1516,15 @@ def owner_asks(task, state: Path) -> None:
     or an adopted item held for him), and a question a worker put on the issue with `dispatch ask`."""
     if task.stopped:
         cap = float(_raw_config(CONFIG_PATH).get('max_spend_usd') or 0)
-        if cap and task.spend_usd >= cap:      # #652: the spend cap (Warp's circuit breaker)
+        if task.artifacts.get(stale.CLOSED):      # sf#893: the loop closed its PR after 2 days with no new commit
+            pr = task.artifacts[stale.CLOSED]
+            askpage.create(state, f'stopped:{task.id}', 'stopped', f'Send back or close "{fmt.clip(task.title, 90)}"?',
+                           askpage.options_of([f'Send back | PR #{pr} reopens and its implementor brings it up to date with main',
+                                               'Hold | leave it stopped', 'Close | drop the task']),
+                           f'PR #{pr} had no new commit for more than {config_days()} days after its implementor was asked to bring it up '
+                           'to date with main, so the dispatcher closed it (your rule on carehub#1290: a pull request left 2 days is '
+                           'updated or closed).', task.id, task.title, issue_links(task), extra={'about': askpage.about(task)})
+        elif cap and task.spend_usd >= cap:      # #652: the spend cap (Warp's circuit breaker)
             askpage.create(state, f'stopped:{task.id}', 'stopped', f'Send back or close "{fmt.clip(task.title, 90)}"?',
                            askpage.options_of(['Send back | the spend count starts again', 'Hold | leave it stopped', 'Close | drop the task']),
                            f'Stopped: its sessions spent ${task.spend_usd:.2f} since the last reset, over the ${cap:g} cap '
@@ -1488,6 +1549,12 @@ def owner_asks(task, state: Path) -> None:
                            askpage.options_of(ask.get('options') or []), str(ask.get('context') or f'Question from the worker on {task.title}.'),
                            task.id, task.title, issue_links(task), 0, True,
                            extra={'ask_id': ask['id'], 'worker': ask.get('worker'), 'about': askpage.about(task), 'visual': ask.get('visual')})
+
+
+def config_days() -> str:
+    """The stale-PR rule's days plus its grace, for the owner's page."""
+    rule = stale.Rule.from_dict(_raw_config(CONFIG_PATH).get('stale_pr'))
+    return f'{rule.days + rule.close_after_days:g}'
 
 
 def prototype_ask(task, state: Path) -> None:
@@ -1747,6 +1814,17 @@ def event_one(config, state: Path, text: str) -> tuple:
 
 def answer_rework(config, state: Path, task, label: str) -> int:
     """The owner's answer on the stopped task's ask page (#559): Send back resets the count, Close closes the issue, Hold only notes it."""
+    if label == 'Send back' and task.artifacts.get(stale.CLOSED):     # sf#893: the PR the loop closed reopens for its implementor
+        pr = task.artifacts[stale.CLOSED]
+        ledger.gh('pr', 'reopen', str(pr), '-R', task.repo)
+        task = ledger.record_artifacts(task, {stale.CLOSED: None})
+        ref = primary_ref(task)
+        if ref:
+            body = state / 'bounced' / f'{task.repo.replace("/", "__")}-{task.number}-stale.md'
+            body.parent.mkdir(parents=True, exist_ok=True)
+            body.write_text(f'The owner sent this back: PR #{pr} was closed after it sat with no new commit, and it is open again. Check out '
+                            'the PR branch, `git fetch origin && git merge origin/main`, resolve any conflict, run the tests and push.\n')
+            workers.send(ref, f'Sent back: bring PR #{pr} up to date with main'[:140], body, task_id=task.id)
     if label == 'Send back':
         reasons = task.returns
         task = ledger.reset_rework(task, config)

@@ -585,7 +585,8 @@ def stop(task: Task, reasons: tuple) -> Task:
     """max_rework or max_spend_usd reached: label needs:owner and say so on the issue. Nothing starts until the owner answers the card."""
     ensure_label(task.repo, STOPPED)
     gh('issue', 'edit', str(task.number), '-R', task.repo, '--add-label', STOPPED)
-    why = reasons[-1][len('spend: '):] if reasons and reasons[-1].startswith('spend: ') else f'after {len(reasons)} returns'
+    last = reasons[-1] if reasons else ''
+    why = last.split(': ', 1)[1] if last.startswith(('spend: ', 'stale: ')) else f'after {len(reasons)} returns'
     gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'dispatch: stopped {why}, waiting for the owner.')
     return replace(task, stopped=True)
 
