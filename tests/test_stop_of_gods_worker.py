@@ -3,10 +3,12 @@ like any worker, a second silent stop goes to GOD's chat, never to a factory fix
 mail or is read from the worker's progress note in Orca. Driven through bin/dispatch event with the fake gh and orca of
 test_dispatch_tracer, on the real 8 Dec 2026 stop report of ctx_f12c60bf0848."""
 import json
+import os
 import sys
 import time
 import unittest
 from datetime import datetime, timezone
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -52,6 +54,20 @@ class StopOfGodsWorker(Dispatch):
         self.assertEqual(self.fixes(), [])
         self.assertFalse(self.actions(done)[-1]['handled'], done.stdout)     # the router hands the mail to GOD's chat
         self.assertEqual(len(self.asks_to(GODS)), 1)                         # asked once only
+
+    def test_the_loops_mail_path_asks_a_worker_no_task_owns_once_and_never_files_it(self):
+        from dispatcher import askrelay, steps
+        self.started()
+        filed = []
+        stop = {'id': 'm1', 'type': 'escalation', 'subject': 'Worker stopped without reporting', 'body': REAL,
+                'payload': {'dispatchId': GODS, 'stopReason': 'finished'}}
+        env = {'FAKE_STATE': str(self.state_file), 'FAKE_CALLER': 'chat-1', 'PATH': f'{self.bin}:{os.environ["PATH"]}'}
+        with mock.patch.dict(os.environ, env):
+            for _ in range(2):
+                askrelay.relay(steps.load_config(str(self.config)), self.home, mail=[stop],
+                               on_escalation=lambda task, ref, text: filed.append(text))
+        self.assertEqual(len(self.asks_to(GODS)), 1)
+        self.assertEqual(filed, [], 'the loop handed a stop of GOD\'s worker to the fix path')
 
     def progress(self, ctx, note, minutes_ago):
         """The worker's progress note as Orca keeps it on this Mac (worker-show: progress, progressUpdatedAt), never mailed."""
