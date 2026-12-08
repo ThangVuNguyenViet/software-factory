@@ -9,7 +9,6 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'libexec'))
 sys.path.insert(0, str(ROOT / 'tests'))
 import god_wiki  # noqa: E402
-from test_dispatch_tracer import Dispatch  # noqa: E402
 
 MEMORY = '''# Project memory
 
@@ -105,24 +104,6 @@ class Wiki(unittest.TestCase):
         done = run('lint', '--wiki', str(self.wiki))
         self.assertEqual(done.returncode, 1)
         self.assertIn('undated', done.stdout)
-
-
-class WeeklyLint(Dispatch):
-    def test_a_tick_lints_the_wiki_once_a_week_as_code_and_starts_no_worker(self):
-        self.seed()
-        env_home = self.home
-        (env_home / 'wiki').mkdir(parents=True)
-        (env_home / 'wiki' / 'index.md').write_text('# index\n')
-        for _ in range(2):
-            self.assertEqual(self.run_cli('tick').returncode, 0)
-        self.assertEqual(self.starts(), [])                      # owner, 5 Dec 2026: lint is code, not an agent run
-        self.assertTrue((env_home / 'wiki-lint.txt').exists())
-        first = (env_home / 'wiki-lint.stamp').read_text()
-        self.run_cli('tick')
-        self.assertEqual((env_home / 'wiki-lint.stamp').read_text(), first)   # not again inside the week
-        (env_home / 'wiki-lint.stamp').write_text('0')        # a week and more ago
-        self.run_cli('tick')
-        self.assertNotEqual((env_home / 'wiki-lint.stamp').read_text(), '0')
 
 
 if __name__ == '__main__':

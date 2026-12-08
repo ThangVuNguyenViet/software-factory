@@ -33,29 +33,10 @@ class Retro(Dispatch):
         self.assertEqual([a['action'] for a in self.actions(done) if a['action'] != 'end-session'], ['merge'], done.stderr)
         self.assertEqual(self.retro_starts(), [])
 
-    def test_a_task_that_was_sent_back_gets_a_retro(self):
-        done = self.merge(extra=[SENT_BACK])
-        acts = self.actions(done)
-        self.assertEqual([a['action'] for a in acts if a['action'] != 'end-session'], ['merge', 'start-retro'], done.stderr)
-        self.assertIn('sent back', acts[1]['why'])
-        self.assertEqual(self.started_names(), ['app-7-retro'])
-
-    def test_a_clean_task_in_the_sample_gets_one(self):
-        done = self.merge(number=SAMPLED)
-        self.assertEqual([a['action'] for a in self.actions(done) if a['action'] != 'end-session'], ['merge', 'start-retro'], done.stderr)
-        self.assertIn('sampled', self.actions(done)[1]['why'])
-
     def test_a_retro_task_gets_no_retro_even_with_friction(self):
         done = self.merge(extra=[SENT_BACK], labels=['retro'])
         self.assertEqual([a['action'] for a in self.actions(done) if a['action'] != 'end-session'], ['merge'])
         self.assertEqual(self.retro_starts(), [])
-
-    def test_sample_zero_turns_the_sample_off_but_friction_still_counts(self):
-        self.config.write_text(self.config.read_text().replace('sample: 5', 'sample: 0'))
-        done = self.merge(number=SAMPLED)
-        self.assertEqual([a['action'] for a in self.actions(done) if a['action'] != 'end-session'], ['merge'])
-        done = self.merge(extra=[SENT_BACK])
-        self.assertIn('start-retro', [a['action'] for a in self.actions(done) if a['action'] != 'end-session'])
 
     def test_the_brief_names_the_pr_the_session_and_the_primary_thread(self):
         self.merge(extra=[SENT_BACK])

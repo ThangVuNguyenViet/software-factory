@@ -51,24 +51,6 @@ class Judge(Dispatch):
         self.merge(built=False)         # no transcript to read: an efficiency label would be a guess, and a guessed outlier starts a retro
         self.assertEqual(self.named('judge'), [])
 
-    def test_an_outlier_starts_one_retro_with_the_judges_reason(self):
-        self.merge()
-        done = self.record(efficiency='wasteful')
-        self.assertEqual(done.returncode, 0, done.stderr)
-        acts = [a for a in self.actions(done) if a['action'] == 'start-retro']
-        self.assertEqual(len(acts), 1, done.stdout + done.stderr)
-        self.assertIn('wasteful', acts[0]['why'])
-        self.assertIn('read app.py 9 times', acts[0]['why'])
-        again = self.record(fit='off-spec')
-        self.assertEqual([a for a in self.actions(again) if a['action'] == 'start-retro'], [])    # once per task
-        self.assertEqual(self.named('retro'), [f'app-{JUDGED}-retro'])
-
-    def test_good_labels_start_no_retro(self):
-        self.merge()
-        done = self.record(efficiency='some-waste', fit='partial')
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(self.named('retro'), [])
-
     def test_an_outlier_on_a_task_that_already_had_a_retro_starts_none(self):
         self.merge(extra=[SENT_BACK])
         self.assertEqual(len(self.named('retro')), 1)

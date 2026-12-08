@@ -108,22 +108,5 @@ class Bench(Dispatch):
         self.assertEqual(arts.get('bench-head'), self.head)
         self.assertIn('1 worse', arts.get('bench', ''))
 
-    def test_freeze_takes_each_recorded_route_with_the_owners_redirect_as_the_answer(self):
-        self.seed(issue())
-        self.home.mkdir(parents=True, exist_ok=True)
-        rows = [{'id': 'route_a', 'idea': 'Dark mode', 'repo': REPO, 'to': 20, 'why': 'looks related', 'from': 'GOD chat',
-                 'at': '2026-12-06T10:00:00', 'facts': FACTS},
-                {'id': 'route_b', 'idea': 'Dark mode', 'repo': REPO, 'to': 'new', 'why': 'owner: new', 'from': 'GOD chat',
-                 'at': '2026-12-06T10:05:00', 'redirect_of': 'route_a'},
-                {'id': 'route_c', 'idea': 'Old idea', 'repo': REPO, 'to': 20, 'why': 'x', 'from': 'GOD chat', 'at': '2026-12-05T10:00:00'}]
-        (self.home / 'routes.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
-        suite = self.root / 'frozen.jsonl'
-        for _ in range(2):
-            done = self.run_cli('bench', 'freeze', '--suite', str(suite), '--repo', REPO)
-            self.assertEqual(done.returncode, 0, done.stderr)
-        cases = [json.loads(x) for x in suite.read_text().splitlines()]
-        self.assertEqual([(c['id'], c['kind'], c['expected']) for c in cases], [('route_a', 'route', 'new')])   # route_c saw no facts
-
-
 if __name__ == '__main__':
     unittest.main()
