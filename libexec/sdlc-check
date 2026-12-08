@@ -6,6 +6,8 @@
 
 The check (rule audit, owner 6 Dec 2026: checks 1 to 3, page, answer and gate, were deleted; the dispatcher covers them from facts):
   gaps    each bullet under Not done / Still missing and each STUB(...) the PR adds links an open ticket
+  bleed   (--gate merge, in a checkout of the repo: --repo-dir) the PR's diff against its base shows only its own change and merges no
+          other open PR's branch (sf#873, ADR 0044; libexec/scope_bleed.py); a warning line, never a block
 
 Everything is read from GitHub over REST
 (`gh api -X GET`), never GraphQL. Advisory since 2026-12-03 (owner: "let's, for now, remove any kind of checks & restriction"): the table
@@ -160,6 +162,28 @@ def gate(gh, cycle, repo, number):
     return [f'{titles[c]}: ' + '; '.join(found) for c, found in why.items() if found]
 
 
+def bleed_line(gh, repo, number, repo_dir):
+    """One advisory `bleed:` line when the PR's diff against its base shows files outside its own change or another open PR's branch
+    (sf#873, ADR 0044; libexec/scope_bleed.py on a checkout of the repo). None when it is clean or cannot be read here. Never blocks."""
+    import scope_bleed
+
+    def answer(*args):         # scope_bleed asks in gh's words; GitHub's REST reads answer, as everything here
+        if args[:2] == ('pr', 'view'):
+            p = gh.get(f'repos/{repo}/pulls/{number}')
+            return json.dumps({'baseRefName': p['base']['ref'], 'headRefName': p['head']['ref'], 'headRefOid': p['head']['sha']})
+        if args[:2] == ('pr', 'list'):
+            return json.dumps([{'number': p['number'], 'headRefName': p['head']['ref'], 'headRefOid': p['head']['sha']}
+                               for p in gh.get(f'repos/{repo}/pulls?state=open&per_page=100')])
+        raise Unreadable(' '.join(args))
+
+    try:
+        found = scope_bleed.check(repo_dir, repo, number, gh=answer)
+    except (Unreadable, RuntimeError, KeyError, ValueError) as error:
+        print(f'sdlc-check: the scope-bleed check did not run (advisory): {error}', file=sys.stderr)
+        return None
+    return f'advisory: bleed: {found.message()}' if found else None
+
+
 def markdown(cycle, rows, unreadable):
     ids = [c['id'] for c in cycle['checks']]
     out = ['| Repo | PR | State | ' + ' | '.join(ids) + ' | Next missing |', '|' + ' --- |' * (len(ids) + 4)]
@@ -214,6 +238,9 @@ def main(argv=None):
         except Unreadable as error:
             print(f'sdlc-check: GitHub could not be read, so nothing was checked (advisory): {error}', file=sys.stderr)
             return 0
+        line = bleed_line(gh, args.repo[0], args.pr, args.repo_dir)
+        if line:
+            print(line)
         if problems:
             print(f'advisory: PR {args.pr} lacks: ' + '; '.join(problems))
             return 0
