@@ -1763,10 +1763,15 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
     if len(task.step_labels) > 1:
         say(task, 'wait', why=f'{len(task.step_labels)} step labels: {", ".join(task.step_labels)}')
         return 0
+    if task.signal and task.stalled is not None:
+        # sf#898 (carehub#1238 Q5): its merged fix stalled before production. Stuck in Needs you and on status while the night watch's
+        # label is there; the night watch already pushed to the owner, so nothing starts and the tick stays quiet
+        WAITING.append(signals.stalled_line(task))
     if task.signal and (task.step == 'done' or (task.step == 'grill' and 'grill' not in task.approvals)):
         if task.stopped and not dryrun.active():
             owner_asks(task, state)         # a second miss: his page stays up until he answers
-        say(task, 'wait', why='signal ticket: the loop watches the error on production' if task.step == 'done'
+        say(task, 'wait', why=f'stuck: {task.stalled}' if task.stalled is not None and task.step == 'done'
+            else 'signal ticket: the loop watches the error on production' if task.step == 'done'
             else 'signal ticket: waits for a place under the 3 signal builds a day')
         return 0
     task = inherit_design(task, tasks, config)

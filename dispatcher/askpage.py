@@ -242,7 +242,8 @@ def waiting(state, now: Optional[float] = None) -> dict:
     except (OSError, ValueError):
         gate = []
     items = [{'key': i['key'], 'title': i.get('title', ''), 'what': i.get('what', ''), 'url': i.get('url', ''), 'since': i.get('since', now),
-              'reachable': i.get('reachable', True)} for i in gate]
+              'reachable': i.get('reachable', True),
+              **({'kind': i['kind'], 'task': i.get('task')} if i.get('kind') else {})} for i in gate]   # a stuck line goes on its task's item (sf#898)
     for r in open_pages(state):
         items.append({'key': r['key'], 'title': r.get('title', ''), 'what': r.get('what', ''), 'url': r.get('url', ''), 'since': r.get('since', now)})
     for a in open_asks(state):
