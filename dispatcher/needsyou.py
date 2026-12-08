@@ -39,6 +39,8 @@ def line(entry: dict) -> str:
     """One line, ADR 0016: what waits, never the question list (the page holds the content)."""
     what = entry.get('what') or 'your answer'
     title = (entry.get('title') or '').strip()
+    if entry.get('kind') == 'stuck':        # nothing to answer: the task is stuck, and the line says why (sf#898)
+        return ((f'Stuck: "{title[:60]}". ' if title else 'Stuck. ') + what)[:280]     # the night watch's sentence whole
     text = f'Waiting on you: {what}' + (f' for "{title[:70]}"' if title and title != what else '') + '. Open the page to answer.'
     return text[:200]
 

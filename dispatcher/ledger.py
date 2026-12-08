@@ -32,8 +32,10 @@ OWNER_ANSWER = re.compile(r'^Owner answered "([^"]+)"')
 STOPPED = 'needs:owner'
 ASK_MARK = '<!-- dispatch:ask id='
 ASK_ANSWER_MARK = '<!-- dispatch:ask-answer id='
-# friction, retro: ADR 0025; night-watch and signal: the night watch's signal ticket (carehub ADR-0020, owner 7 Dec 2026, sf#830), labels code writes
-TRIGGER_LABELS = ('step:', 'on:', 'approved:', 'pin', 'fix', 'separate', 'friction', 'retro', STOPPED, 'night-watch', 'signal')   # prefixes and names parse_task may read
+RELEASE_STALLED = 'release-stalled'     # the night watch's: a signal ticket's merged fix is not on production (carehub#1268, sf#898)
+# friction, retro: ADR 0025; night-watch and signal: the night watch's signal ticket (carehub ADR-0020, owner 7 Dec 2026, sf#830), labels code
+# writes; release-stalled: the night watch's too, a fact it writes and takes off (carehub#1238 Q5, sf#898)
+TRIGGER_LABELS = ('step:', 'on:', 'approved:', 'pin', 'fix', 'separate', 'friction', 'retro', STOPPED, 'night-watch', 'signal', RELEASE_STALLED)   # prefixes and names parse_task may read
 
 
 class GateRefused(Exception):
@@ -101,6 +103,7 @@ class Task:
     signal: bool = False            # labels night-watch and signal: a signal ticket, a settled bug only the loop closes (dispatcher/signals.py)
     tier: str = ''                  # a signal ticket's Serious or Degraded, from its body
     misses: Optional[object] = None   # a signal ticket's builds and misses read from its comments (signals.Misses)
+    stalled: Optional[str] = None   # label release-stalled on a signal ticket: the night watch's latest word on why (signals.stalled_why)
 
     @property
     def design(self) -> Optional[WorkerRef]:
@@ -385,7 +388,8 @@ def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) 
                 approvals=frozenset(l[9:] for l in labels if l.startswith('approved:')) & answered_gates(comments, config))
     if signal:
         from . import signals
-        task = replace(task, signal=True, tier=signals.tier(task.body), misses=signals.misses(comments))
+        task = replace(task, signal=True, tier=signals.tier(task.body), misses=signals.misses(comments),
+                       stalled=signals.stalled_why(comments) if RELEASE_STALLED in labels else None)
     try:
         workers, artifacts, cid = parse_block(comments)
     except (ValueError, TypeError, AttributeError) as err:

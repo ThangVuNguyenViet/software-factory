@@ -29,7 +29,12 @@ def machine(task) -> str:
 
 
 def block(task, config) -> str:
-    text = (f'{task.title}\nStep: {task.step}. Machine: {machine(task)}.\nWaiting on: {waiting_on(task, config)}.')
+    if task.signal and task.stalled is not None:
+        # sf#898: the night watch's release-stalled label; its latest comment is the why (ids scrubbed, they go on Refs)
+        why = f'\nStuck until its fix is on production. {fmt.scrub(task.stalled)}'     # its own paragraph (fmt.check)
+    else:
+        why = f'Waiting on: {waiting_on(task, config)}.'
+    text = (f'{task.title}\nStep: {task.step}. Machine: {machine(task)}.\n{why}')
     missing = ledger.gates_without_state(task)
     if missing:
         text += f'\nState comment missing at the {", ".join(missing)} gate.'
