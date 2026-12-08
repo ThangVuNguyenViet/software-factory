@@ -9,9 +9,10 @@ from typing import Optional, Tuple
 
 import yaml
 
-from . import fmt, stale
+from . import fmt, selfrun, stale
 
 DESIGN_ROLES = ('grill', 'prototype')     # the design session's roles (ADR 0024)
+SELF_GRILL = 'self-grill'      # the message that tells a software-factory design session to answer its own grill (owner, 8 Dec 2026)
 
 GATES = ('grill', 'prototype', 'merge')          # the three owner gates (ADR 0001)
 REQUIRES = ('issue-spec', 'pr', 'preview-link', 'review-page', 'grill-page')
@@ -300,6 +301,12 @@ def next_action(task, config: Config, now: float = 0.0):
             if step.gate == 'merge':
                 return Wait('merge needs pr') if not met(task, 'pr') else Merge('approved:merge')
             return Move(resolve_next(config, step, task.ui), f'{step.gate} approved')
+        if selfrun.factory(task.repo):        # owner, 8 Dec 2026: software-factory work never opens an owner page
+            if step.gate == 'grill' and task.design is None:
+                return StartWorker('grill', step.name)
+            if step.gate == 'grill' and met(task, 'grill-page') and SELF_GRILL not in task.design.sent:
+                return ResumeWorker(task.design, SELF_GRILL, 'grill')     # a session that opened a page answers it itself
+            return Wait(selfrun.gate_wait(task, step.gate))
         if missing:
             return Wait(f'{step.name} needs {", ".join(missing)}')
         if step.gate == 'grill' and task.design is None:

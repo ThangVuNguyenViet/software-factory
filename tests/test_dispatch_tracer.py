@@ -50,7 +50,9 @@ elif args[:2] == ['issue', 'comment']:
     if db.get('fail_api_patch_and_new_block') and 'ctx_' in (flag('--body') or ''):
         sys.stderr.write('HTTP 502'); sys.exit(1)
     cid = len(i['comments']) + 100
-    i['comments'].append({'body': flag('--body'), 'url': f'https://x/issues/{i["number"]}#issuecomment-{cid}'})
+    import datetime   # GitHub stamps each comment with its time (the signal cap reads it)
+    i['comments'].append({'body': flag('--body'), 'url': f'https://x/issues/{i["number"]}#issuecomment-{cid}',
+                          'createdAt': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')})
     out = i['comments'][-1]['url'] + '\n'
 elif args[:2] == ['issue', 'view']:
     out = json.dumps({**issue(args[2]), 'body': issue(args[2]).get('body', ''), 'state': 'CLOSED' if issue(args[2]).get('closed') else 'OPEN'})
@@ -62,7 +64,8 @@ elif args[:2] == ['pr', 'view']:
     pr = db['prs'][args[2]]
     out = json.dumps({'headRefOid': pr['head'], 'files': [{'path': p} for p in pr['files']], 'headRefName': pr.get('branch', 'feature'),
                       'state': pr.get('state', 'OPEN'), 'body': pr.get('body', ''), 'baseRefName': pr.get('base', 'main'),
-                      'mergeCommit': pr.get('mergeCommit'), 'mergeable': pr.get('mergeable', 'MERGEABLE')})
+                      'mergeCommit': pr.get('mergeCommit'), 'mergeable': pr.get('mergeable', 'MERGEABLE'),
+                      'statusCheckRollup': pr.get('checks', [])})
 elif args[:2] == ['pr', 'diff']:
     out = db['prs'][args[2]]['diff']
 elif args[:2] == ['pr', 'list']:
