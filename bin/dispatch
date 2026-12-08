@@ -1981,7 +1981,7 @@ def event_one(config, state: Path, text: str) -> tuple:
         task, ref = frontdesk.owning(ledger.load(config.repos, config), mail['dispatch'])
         if askrelay.waits_for_owner(task, config):    # #605: the task already waits on an owner page; a stopped worker is no news
             return {'action': 'event', 'type': 'escalation', 'handled': True, 'dropped': True}, False
-        if verdict in ('ask', 'file') and askrelay.finished(ref):     # sf#918: Orca shows its worker_done went out
+        if verdict in ('ask', 'file') and askrelay.finished(ref, mail['dispatch']):     # sf#918: Orca shows its worker_done went out
             return {'action': 'event', 'type': 'escalation', 'handled': True, 'dropped': True, 'why': 'the worker finished'}, False
         if verdict == 'ask' and askrelay.ask_stopped(state, task, ref, mail['dispatch']):
             # sf#656: a first silent stop asks the worker once; a second one, or an ask that could not be sent, files below.

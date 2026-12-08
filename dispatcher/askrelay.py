@@ -75,12 +75,12 @@ def stop_verdict(state: Path, dispatch: Optional[str], text: str, now: Optional[
     return 'file' if _asked(state, dispatch, now) else 'ask'
 
 
-def finished(ref) -> bool:
+def finished(ref, dispatch: Optional[str] = None) -> bool:
     """The worker's worker_done went out: Orca shows its newest dispatch succeeded. Orca's "ended without worker_done" notice alone is not
     a failure (sf#918, the cause of #655): its real state decides before a worker is asked or a fix is filed. An Orca that cannot say
-    leaves today's path."""
+    leaves today's path. A worker no task owns (GOD's own, sf#877) is read by its dispatch id."""
     if ref is None:
-        return False
+        return bool(dispatch) and worker_show(dispatch).get('state') == 'succeeded'
     try:
         return workers.status(ref).state == 'succeeded'
     except workers.OrcaError:
@@ -207,7 +207,7 @@ def relay(config, state: Path, mail: Optional[list] = None, argv: Optional[list]
             continue
         if str(msg.get('type') or '') == 'escalation':
             verdict = stop_verdict(state, ctx.group(0) if ctx else None, text)
-            if verdict == 'quiet' or (verdict in ('ask', 'file') and finished(ref)):
+            if verdict == 'quiet' or (verdict in ('ask', 'file') and finished(ref, ctx.group(0) if ctx else None)):
                 continue
             if verdict == 'ask' and not waits_for_owner(task, config) and ask_stopped(state, task, ref, ctx.group(0) if ctx else None):
                 continue
