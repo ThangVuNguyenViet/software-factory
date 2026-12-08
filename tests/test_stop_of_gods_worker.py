@@ -57,7 +57,7 @@ class StopOfGodsWorker(Dispatch):
         """The worker's progress note as Orca keeps it on this Mac (worker-show: progress, progressUpdatedAt), never mailed."""
         db = self.db()
         at = datetime.fromtimestamp(time.time() - minutes_ago * 60, timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
-        db['orca']['workers'].setdefault(ctx, {'dispatchId': ctx, 'liveness': 'live'}).update(progress=note, progressUpdatedAt=at)
+        db['orca']['workers'].setdefault(ctx, {'dispatchId': ctx, 'runId': 'run_2546ab3e7fc5', 'liveness': 'live'}).update(progress=note, progressUpdatedAt=at)
         self.state_file.write_text(json.dumps(db))
 
     def test_a_waiting_progress_note_in_orca_makes_a_stop_no_news_for_6_hours(self):
