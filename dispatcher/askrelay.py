@@ -78,9 +78,37 @@ ASK_STOPPED = ('Orca reports that your turn ended without worker_done. If you ar
                'your turn. If you are done, send worker_done. If you are stuck, say why with `bin/dispatch ask` or an escalation.\n')
 
 
-def ask_stopped(state: Path, task, ref) -> bool:
+SHOW_TIMEOUT = 20
+
+
+def worker_show(dispatch: Optional[str]) -> dict:
+    """Orca's record of one worker (`orca orchestration worker-show --dispatch <ctx> --json`); {} when it cannot be read."""
+    if not dispatch:
+        return {}
+    try:
+        done = subprocess.run(['orca', 'orchestration', 'worker-show', '--dispatch', dispatch, '--json'], capture_output=True, text=True,
+                              check=False, timeout=SHOW_TIMEOUT)
+        data = json.loads(done.stdout) if done.returncode == 0 else {}
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return {}
+    found = data.get('result', data) if isinstance(data, dict) else {}
+    return found if isinstance(found, dict) else {}
+
+
+def unowned_ref(dispatch: str) -> 'ledger.WorkerRef':
+    """A worker no task owns (GOD's own worker, sf#877): its Run and machine from Orca, so workers.send binds the Run first (ADR 0004)."""
+    found = worker_show(dispatch)
+    return ledger.WorkerRef(dispatch=dispatch, run=found.get('runId'), machine=found.get('server') or 'local', role='', step='')
+
+
+def ask_stopped(state: Path, task, ref=None, dispatch: Optional[str] = None) -> bool:
     """Ask a worker whose turn ended with no Waiting note whether it waits, is done or is stuck; its answer is a fact, a guess is not.
-    False when the message could not be sent (its machine unreachable): the caller files the stop as before, so it is never lost."""
+    A worker no task owns is named by its dispatch id (sf#877). False when the message could not be sent (its machine unreachable) or
+    there is no worker to ask: the caller files the stop as before, so it is never lost."""
+    if ref is None:
+        if not dispatch:
+            return False
+        ref = unowned_ref(dispatch)
     body = Path(state) / 'bounced' / f'{ref.dispatch}-stopped.md'
     body.parent.mkdir(parents=True, exist_ok=True)
     body.write_text(ASK_STOPPED)
