@@ -106,5 +106,21 @@ class TestsChanged(Fixture):
                          ['tests/test_ledger.py', 'tests/test_ledger_join.py'])
 
 
+class NotCode(unittest.TestCase):
+    def test_a_conflict_only_in_a_lockfile_a_migration_journal_or_docs_is_no_join_in_code(self):
+        # owner, 8 Dec 2026, spec round: "non-code conflicts are not joins" (kept)
+        for path in ('pnpm-lock.yaml', 'drizzle/meta/_journal.json', 'docs/notes.md', 'README.md', 'plans/next.txt'):
+            with self.subTest(path=path), tempfile.TemporaryDirectory(prefix='joins-') as tmp:
+                repo = Repo(Path(tmp), path=path, base='a\nb\nc\n', main='a\nmain\nc\n', branch='a\nbranch\nc\n')
+                found = joins.before_merge(str(repo.dir), repo.head, 'main')
+                self.assertEqual([j.path for j in found], [path])
+                self.assertFalse(joins.is_code(path))
+
+    def test_source_files_are_code(self):
+        for path in ('dispatcher/ledger.py', 'src/app/page.tsx', 'lib/main.dart', 'bin/dispatch'):
+            with self.subTest(path=path):
+                self.assertTrue(joins.is_code(path))
+
+
 if __name__ == '__main__':
     unittest.main()
