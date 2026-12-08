@@ -2,8 +2,8 @@
 
 A stacked PR takes main only through its base, so its diff is always its own change; a PR merged into another branch never closes its task; two
 git-fact checks catch scope bleed, refused at `worker-done` and warned at the merge check and `critic-decide`. The flow is model-checked in
-`models/stack/Stack.tla` (Today breaks both rules, the proposal holds them, each rule has a red twin); the checked chart is
-[docs/stacked-pr-own-change-visual.html](stacked-pr-own-change-visual.html). Decided by the owner on the grill page, 8 Dec 2026 (ADR 0044).
+`docs/stacked-pr-own-change-model/Stack.tla` (the implementor moves it to `models/stack/`) (Today breaks both rules, the proposal holds them, each rule has a red twin); the checked chart is
+[docs/stacked-pr-own-change-visual.html](stacked-pr-own-change-visual.html). Decided by the owner on the grill page, 8 Dec 2026 (ADR 0044). Spec approved by the owner on the grill page, 8 Dec 2026 ("Approve spec"; the proposed limit kept).
 
 Size: medium, one ticket (this issue, sf#873), one implementor: about five touch points in code the dispatcher already has (stack upkeep,
 the merged read, worker-done, critic-decide, sdlc-check) plus two doc lines.
@@ -100,7 +100,7 @@ a `bleed` line (advisory, exit 0).
 
 ## Verification
 
-- **Formal model: yes.** `models/stack/Stack.tla` (Mode today/proposed, MaxMain = 2) with rules OwnChangeOnly ("the PR the owner and the
+- **Formal model: yes.** `docs/stacked-pr-own-change-model/Stack.tla`, moved by the implementor to `models/stack/` (Mode today/proposed, MaxMain = 2) with rules OwnChangeOnly ("the PR the owner and the
   critic read shows only the task's own change") and DoneMeansOnMain ("a task is done only when its change is on main"). Today breaks both,
   the proposal holds both, `red-*.cfg` break each. The implementor keeps the `handler:` lines true to the code, runs the statechart handler
   check, and replays `paths.json` through `stack.upkeep`, `prs.merged` + `adopt_hand_merge` and the worker-done refusal in
@@ -128,7 +128,7 @@ a `bleed` line (advisory, exit 0).
 - A PR merged into a branch other than main does not close its task; the task closes when the change is on main (owner, 8 Dec 2026, Q2 A).
 - `dispatch worker-done` refuses a build PR with scope bleed, naming the files and the fix (owner, 8 Dec 2026, Q4 A).
 - The bleed check never blocks a merge; the merge check and critic-decide only warn (owner, 8 Dec 2026, Q4 A; 3 Dec: nothing blocks a merge).
-- The dispatcher updates a stacked PR's base with main at most once per main head per base (proposed).
+- The dispatcher updates a stacked PR's base with main at most once per main head per base (owner, 8 Dec 2026: "Keep the limit").
 
 ## Out of scope
 
