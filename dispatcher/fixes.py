@@ -20,6 +20,11 @@ FIX = 'fix'
 MARK = '<!-- dispatch:fix-signature '
 TAIL_LINES = 40
 
+# sf#881 (ADR 0043): the AI provider refused the model call for the machine's account (8 Dec 2026, brother-vm: Anthropic's 403
+# oauth_not_allowed_for_organization), or the model plugin has every account resting. The worker and its work are intact: it is waited
+# out and resumed (dispatcher/refusal.py), never asked and never filed. Tested before NO_DONE, which the same stop report also matches.
+REFUSED = re.compile(r'\b40[13]\b[^\n]*(?:permission_error|authentication_error)|oauth_not_allowed|OAuth authentication is currently '
+                     r'not allowed|has no account available until|every account is cooling down', re.I)
 NETWORK = re.compile(r'\b(?:ENOTFOUND|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN)\b(?:[^\n]*?\b((?:[a-z0-9-]+\.)+[a-z]{2,}))?', re.I)
 PROVIDER = re.compile(r'\b(?:HTTP |status |error )?(5\d\d)\b[^\n]*(?:overloaded|unavailable|bad gateway|internal server|gateway)|'
                       r'(?:overloaded|service unavailable|bad gateway)[^\n]*', re.I)
@@ -32,7 +37,7 @@ TICK = re.compile(r'tick (?:raised|crashed|failed)|Traceback \(most recent call 
 
 @dataclass(frozen=True)
 class Failure:
-    kind: str           # network | provider | no-worker-done | not-ready | start-refused | setup | tick-error
+    kind: str           # account | network | provider | no-worker-done | not-ready | start-refused | setup | tick-error
     key: str            # what tells two failures of the same kind apart (a host, a role, a message)
     transient: bool     # one automatic resume before it files
     factory: bool       # the cause is in the factory, so a fix worker may attempt it
@@ -54,7 +59,10 @@ def _plain(text: str) -> str:
 
 
 def classify(text: str, role: str = '') -> Optional[Failure]:
-    """The failure a piece of mail or an error message reports, else None (GOD's judgement decides what it is)."""
+    """The failure a piece of mail or an error message reports, else None (GOD's judgement decides what it is). An account refusal
+    comes first: the stop report that carries one also says the worker ended without worker_done."""
+    if REFUSED.search(text):
+        return Failure('account', '', False, False, 'the AI account refused the worker')
     net = NETWORK.search(text)
     if net:
         host = (net.group(1) or '').lower()
