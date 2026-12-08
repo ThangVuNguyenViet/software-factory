@@ -207,6 +207,31 @@ class CriticDecide(FakeGod):
         self.assertEqual(code, 0, err)
         self.assertIn('.github/workflows/ci.yml', err)
 
+    def test_a_stacked_pr_with_scope_bleed_is_warned_and_sized_from_its_own_change(self):
+        """sf#873, ADR 0044: #688 showed 4513 + 4593 lines for a 156-line change. critic-decide warns on the bleed and records the own
+        change's size beside GitHub's. Real git (tests/test_scope_bleed.py's fixture), a stub gh answering for that repository."""
+        from tests.test_scope_bleed import Repo
+        r = Repo(self.tmp / 'git')
+        r.branch('base', 'origin/main')
+        r.commit('base.py')
+        r.push('base')
+        r.main_moves(680, 'week.py', 'week_test.py')
+        r.branch('top', 'origin/base')
+        r.commit('page.py')
+        r.merge('origin/main')
+        r.push('top')
+        stub = self.tmp / 'stubs' / 'gh-stacked'
+        view = json.dumps({'headRefOid': r.head(), 'headRefName': 'top', 'baseRefName': 'base', 'additions': 40, 'deletions': 0,
+                           'changedFiles': 3, 'url': 'u'})
+        write_exe(stub, f"#!/bin/sh\ncase \"$*\" in\n  *'pr view 21 '*) echo '{view}' ;;\n  *'pr list'*) echo '[]' ;;\n"
+                        "  *) echo no >&2; exit 1 ;;\nesac\n")
+        code, _out, err = self.decide('--pr', 'acme/app#21', '--decision', 'small', '--why', 'one page change', '--repo-dir', str(r.dir),
+                                      GH_CLI_COMMAND=str(stub))
+        self.assertEqual(code, 0, err)
+        self.assertIn('bleed', err)
+        self.assertIn('week.py', err)
+        self.assertEqual(self.ledger()[f'acme/app#21@{r.head()}']['facts']['ownLines'], 1)     # page.py: one line
+
     def test_big_on_a_dispatcher_task_starts_no_critic_of_its_own(self):
         code, out, err = self.decide('--pr', 'o/app#14', '--decision', 'big', '--why', 'new module')
         self.assertEqual(code, 0, err)
