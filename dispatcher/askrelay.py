@@ -70,6 +70,8 @@ def stop_verdict(state: Path, dispatch: Optional[str], text: str, now: Optional[
     failure = fixes.classify(text or '')
     if failure is None or failure.kind != 'no-worker-done':
         return 'other'
+    if progress_waiting(dispatch, now):
+        return 'quiet'
     return 'file' if _asked(state, dispatch, now) else 'ask'
 
 
@@ -93,6 +95,14 @@ def worker_show(dispatch: Optional[str]) -> dict:
         return {}
     found = data.get('result', data) if isinstance(data, dict) else {}
     return found if isinstance(found, dict) else {}
+
+
+def progress_waiting(dispatch: Optional[str], now: Optional[float] = None) -> bool:
+    """The worker's progress note in Orca (worker-show: progress, progressUpdatedAt) starts with "Waiting" and was written in the last
+    WAIT_HOURS. On this Mac a worker's status send is kept there, never mailed (sf#877, owner Q4); a failed read counts as no note."""
+    found = worker_show(dispatch)
+    at = workers._epoch(found.get('progressUpdatedAt'))
+    return at is not None and bool(WAITING.match(str(found.get('progress') or ''))) and (now or time.time()) - at < WAIT_HOURS * 3600
 
 
 def unowned_ref(dispatch: str) -> 'ledger.WorkerRef':
