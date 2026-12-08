@@ -24,7 +24,7 @@ Init == /\ main = 0 /\ baseHas = 0 /\ topHas = 0
 MainMoves == /\ main < MaxMain /\ main' = main + 1
              /\ UNCHANGED <<baseHas, topHas, base, top, retargeted, done, onMain>>
 
-\* handler: bin/dispatch#stack_upkeep, dispatcher/stack.py#upkeep, dispatcher/stack.py#base_takes_main
+\* handler: bin/dispatch#stack_upkeep, dispatcher/stack.py#upkeep, dispatcher/stack.py#base_takes_main, dispatcher/stack.py#fresh
 BaseTakesMain == /\ base = "open" /\ baseHas < main /\ baseHas' = main
                  /\ UNCHANGED <<main, topHas, base, top, retargeted, done, onMain>>
 

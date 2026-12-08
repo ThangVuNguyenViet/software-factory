@@ -207,7 +207,7 @@ def automation_items() -> List[Item]:
 
 GOD_FILES = {'SOUL.md': 'SOUL.md', 'SYSTEM.md': '.pi/SYSTEM.md', 'settings.json': '.pi/settings.json',
              'extensions/god-router.ts': '.pi/extensions/god-router.ts', 'router/core.mjs': '.pi/router/core.mjs',
-             'router/tools.mjs': '.pi/router/tools.mjs'}     # libexec/god-install's FILES
+             'router/tools.mjs': '.pi/router/tools.mjs', 'router/wait-rule.md': '.pi/router/wait-rule.md'}     # libexec/god-install's FILES
 
 
 def god_items(sf: Path) -> List[Item]:

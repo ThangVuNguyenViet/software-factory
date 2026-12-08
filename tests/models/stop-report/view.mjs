@@ -1,0 +1,6 @@
+export const title = "A worker's turn ends: what the dispatcher does (sf#877)";
+export const state = (v) => ({working: v.asked ? "Working (asked)" : "Working", waiting: "Waiting note sent", stopped: v.asked ? "Silent again" : "Stopped, silent", done: "Reported done", ended: ({fixfiled: "Factory fix issue", togod: "GOD's chat judges", dropped: "Dropped"})[v.outcome]})[v.phase];
+export const step = (a) => ({SendsWaitingNote: "sends a Waiting note, ends its turn", EndsTurnSilently: "ends its turn with no note", StopAfterNote: "the stop report is no news", AskOnce: "the dispatcher asks it once", FileFix: "files a fix issue", ToGod: "hands it to GOD", DropIt: "drops it", SendsWorkerDone: "sends worker_done", Finished: null})[a];
+export const group = (v) => v.outcome === "fixfiled" ? "bad" : v.phase === "done" || v.outcome === "togod" ? "good" : "flow";
+export const colors = { good: "teal", bad: "orange", flow: "blue" };
+export const short = {"sends a Waiting note, ends its turn": "Waiting note", "ends its turn with no note": "silent stop", "the stop report is no news": "no news", "the dispatcher asks it once": "ask once", "files a fix issue": "file fix", "hands it to GOD": "to GOD", "drops it": "drop", "sends worker_done": "done"};
