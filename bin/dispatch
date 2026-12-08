@@ -30,6 +30,8 @@
                                                                a fresh session after a lost primary thread is briefed from it, the PR and git
   dispatch event [--file F]                                    one piece of mail or a nudge from the router (text on stdin): worker_done is recorded and a tick runs;
                                                                prints {"handled": true|false}; false = needs GOD's judgement (ask, escalation, decision_gate, owner text)
+  dispatch item-reply                                          the owner's comments in Orca's items mail (stdin): each one on a task's item goes to the task's
+                                                               live worker, or a review-page comment at the merge gate (sf#818); prints {handled, replies}
   dispatch page-event <session>                                handle a review or ask page's saved clicks (run by the page server on each click; the tick handles any left)
   dispatch review-answer <owner/repo#n> --head SHA --choice merge|send-back|hold [--note T]
                                                                what a button does: merge records approved:merge and merges at that head (a moved head is refused),
@@ -108,6 +110,7 @@ from dispatcher import contain  # noqa: E402
 from dispatcher import hotfiles  # noqa: E402
 from dispatcher import resume  # noqa: E402
 from dispatcher import selfrun  # noqa: E402
+from dispatcher import itemthread  # noqa: E402
 
 
 TASK_ACTIONS = {}    # task id -> [(action, why)] said this tick, for the change gate
@@ -1422,6 +1425,26 @@ def comment_on_review(config, state: Path, task_id: str, anchor: str, text: str)
     return {'ok': True}
 
 
+def item_reply(config, state: Path, task, text: str) -> dict:
+    """What the owner typed in the task's Needs-you item (sf#818): at the merge gate a comment on the review page, which the worker answers
+    on the page's thread; else a message to the task's primary thread. Never a decision: the gates stay buttons on the pages."""
+    if (task.step == 'merge-gate' or updating_with_main(task)) and any(p.get('task') == task.id for p in reviewsession.current(state)):
+        return comment_on_review(config, state, task.id, '', text)
+    ref = primary_ref(task)
+    if ref is None:
+        return {'ok': False}
+    body = state / 'bounced' / f'{task.repo.replace("/", "__")}-{task.number}-item-{int(time.time() * 1000)}.md'
+    body.parent.mkdir(parents=True, exist_ok=True)
+    body.write_text(f'The owner wrote this in the Needs-you item of {task.id}:\n\n{text}\n\n'
+                    'Take it as his words on the task, the same as an answer or comment on its page. It decides no gate: '
+                    'Approve spec and Merge stay the buttons on the pages.\n')
+    try:
+        workers.send(ref, f'The owner on the item: {task.title}'[:140], body, task_id=task.id)
+    except workers.OrcaError as err:
+        return {'ok': False, 'error': str(err)[:300]}
+    return {'ok': True}
+
+
 def open_worker(config, task_id: str) -> dict:
     repo, _, _ = task_id.partition('#')
     task = next((t for t in ledger.load([repo], config) if t.id == task_id), None)
@@ -2154,6 +2177,7 @@ def main(argv=None) -> int:
     ap_event = sub.add_parser('event')
     ap_event.add_argument('--file')
     sub.add_parser('page-event').add_argument('session')
+    sub.add_parser('item-reply')
     ap_ans = sub.add_parser('review-answer')
     ap_ans.add_argument('task')
     ap_ans.add_argument('--head', required=True)
@@ -2260,6 +2284,11 @@ def main(argv=None) -> int:
             return 0
         if args.cmd == 'event':
             return event(config, Path(args.state), Path(args.file).read_text() if args.file else sys.stdin.read())
+        if args.cmd == 'item-reply':
+            state = Path(args.state)
+            tasks = ledger.load(config.repos, config, cache=state / 'state' / 'issue-cache')
+            print(json.dumps(itemthread.relay(state, sys.stdin.read(), tasks, lambda task, text: item_reply(config, state, task, text))))
+            return 0
         if args.cmd == 'page-event':
             for name in ('GRILL_HOME', 'GRILL_SESSION'):    # the page server's own; a tick this click starts serves pages in the usual home
                 os.environ.pop(name, None)
