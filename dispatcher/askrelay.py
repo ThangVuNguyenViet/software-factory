@@ -73,6 +73,18 @@ def stop_verdict(state: Path, dispatch: Optional[str], text: str, now: Optional[
     return 'file' if _asked(state, dispatch, now) else 'ask'
 
 
+def finished(ref) -> bool:
+    """The worker's worker_done went out: Orca shows its newest dispatch succeeded. Orca's "ended without worker_done" notice alone is not
+    a failure (sf#918, the cause of #655): its real state decides before a worker is asked or a fix is filed. An Orca that cannot say
+    leaves today's path."""
+    if ref is None:
+        return False
+    try:
+        return workers.status(ref).state == 'succeeded'
+    except workers.OrcaError:
+        return False
+
+
 ASK_STOPPED = ('Orca reports that your turn ended without worker_done. If you are waiting on a long run, send your Waiting note '
                '(`orca orchestration send --type status --subject "Waiting: <what runs>" --body "<what you do when it ends>"`) and end '
                'your turn. If you are done, send worker_done. If you are stuck, say why with `bin/dispatch ask` or an escalation.\n')
@@ -144,7 +156,7 @@ def relay(config, state: Path, mail: Optional[list] = None, argv: Optional[list]
             continue
         if str(msg.get('type') or '') == 'escalation':
             verdict = stop_verdict(state, ctx.group(0) if ctx else None, text)
-            if verdict == 'quiet':
+            if verdict == 'quiet' or (verdict in ('ask', 'file') and finished(ref)):
                 continue
             if verdict == 'ask' and ref is not None and not waits_for_owner(task, config) and ask_stopped(state, task, ref):
                 continue

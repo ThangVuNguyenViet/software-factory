@@ -1901,6 +1901,8 @@ def event_one(config, state: Path, text: str) -> tuple:
         task, ref = frontdesk.owning(ledger.load(config.repos, config), mail['dispatch'])
         if askrelay.waits_for_owner(task, config):    # #605: the task already waits on an owner page; a stopped worker is no news
             return {'action': 'event', 'type': 'escalation', 'handled': True, 'dropped': True}, False
+        if verdict in ('ask', 'file') and askrelay.finished(ref):     # sf#918: Orca shows its worker_done went out
+            return {'action': 'event', 'type': 'escalation', 'handled': True, 'dropped': True, 'why': 'the worker finished'}, False
         if verdict == 'ask' and ref is not None and askrelay.ask_stopped(state, task, ref):
             # sf#656: a first silent stop asks the worker once; a second one, or an ask that could not be sent, files below
             return {'action': 'event', 'type': 'escalation', 'handled': True, 'asked': True}, False
@@ -2130,10 +2132,11 @@ def should_fix(task, args) -> int:
     try:
         items = shouldfix.from_manifest(args.manifest) if args.manifest else []
         items += [shouldfix.parse_item(x) for x in args.item]
+        must_fix = shouldfix.must_fix_count(args.manifest) if args.manifest else 0     # the retro's friction (sf#918)
     except (OSError, ValueError) as err:
         print(f'dispatch: should-fix refused: {err}', file=sys.stderr)
         return 2
-    if not items:
+    if not items and not must_fix:
         print('dispatch: should-fix refused: no Should-Fix given (--manifest with a shouldFix list, or --item "P2 | what | where")',
               file=sys.stderr)
         return 2
@@ -2142,8 +2145,8 @@ def should_fix(task, args) -> int:
         print('dispatch: should-fix refused: no PR: pass --pr', file=sys.stderr)
         return 2
     head = prs.facts(task.repo, pr).get('headRefOid')
-    wrote = shouldfix.record(task, str(pr), head, items)
-    print(json.dumps({'task': task.id, 'action': 'should-fix', 'items': len(items), 'recorded': wrote,
+    wrote = shouldfix.record(task, str(pr), head, items, must_fix)
+    print(json.dumps({'task': task.id, 'action': 'should-fix', 'items': len(items), 'must_fix': must_fix, 'recorded': wrote,
                       'next': 'the dispatcher files each as an issue after the merge'}))
     return 0
 

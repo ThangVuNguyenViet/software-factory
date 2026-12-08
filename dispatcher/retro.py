@@ -22,8 +22,9 @@ def friction(comments, labelled: bool = False) -> List[str]:
         why.append('failed verify')
     if len(REWORK.findall(text)) > 1:
         why.append('more than one rework')
-    if re.search(r'must-fix', text, re.I):
-        why.append('critic Must-Fix')
+    from . import shouldfix
+    if any((got or {}).get('must_fix') for got in shouldfix.parse_all(comments)):
+        why.append('critic Must-Fix')       # the critic's own count, recorded from its manifest (sf#918: never words in a comment)
     return why
 
 
