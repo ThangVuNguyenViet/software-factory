@@ -63,8 +63,10 @@ class Case:
         stubs.mkdir()
         write_exe(stubs / 'gh', GH)
         write_exe(stubs / 'orca', ORCA)
+        pi = self.root / 'pi-settings.json'     # sf#755: the implementor's Pi has pi-subagents, so a big decision's critic is its child
+        pi.write_text(json.dumps({'packages': ['npm:pi-subagents']}))
         self.env = {**os.environ, 'STUB_LOG': str(self.log), 'GH_CLI_COMMAND': str(stubs / 'gh'), 'ORCA_CLI_COMMAND': str(stubs / 'orca'),
-                    'GOD_HOME': str(self.god), 'GOD_STATE_DIR': str(self.state), 'PR_11_HEAD': SMALL_HEAD}
+                    'GOD_HOME': str(self.god), 'GOD_STATE_DIR': str(self.state), 'PR_11_HEAD': SMALL_HEAD, 'PI_SETTINGS': str(pi)}
         present = TOOLS if v['tools'] == 'present' else TOOLS[:1] if v['tools'] == 'critic-only' else ()
         for rel in present:
             (self.god / rel).parent.mkdir(parents=True, exist_ok=True)
