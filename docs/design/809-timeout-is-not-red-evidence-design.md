@@ -7,7 +7,9 @@ never sends the PR back, and every run is stopped as a whole process group. Pict
 `docs/design/809-timeout-is-not-red-evidence-visual.html` (proposed; all three rules hold) and its Today twin (three rules break). Model:
 `docs/design/809-red-check-model/RedCheck.tla`.
 
-Size: small, one ticket (this issue). It waits for sf#798 (PR #808), which builds the re-run on a quieter machine.
+Size: medium, one ticket and one PR (this issue), two parts: Part 1 the time-out (below) and Part 2 the retro signals and the mail loop,
+folded in from #872 and #871 because they change the same files (owner, 5 Dec 2026: one task, one PR). Part 1 needed sf#798 (PR #808),
+merged 8 Dec 2026.
 
 ## Terms
 
@@ -157,3 +159,128 @@ None.
 ## Open threads
 
 None.
+
+
+# Part 2: retro signals that fire on clean tasks, and a failed send in the mail loop (#872, #871)
+
+Folded in on 8 Dec 2026. Retros run on clean tasks because four signals read free text or file overlap, and a send that fails while
+the dispatcher reads its mail ends the reading of the whole delivery. Today: `docs/design/809-retro-signals-today.html` (the four
+false signals marked). Decided by the owner on 8 Dec 2026 on the design page (round 3), accepting every recommendation.
+
+## Why
+
+#872 (retro of #660, merged clean): "Retro friction signals give false positives, so retros run on clean tasks." #871 (retro of #656):
+the trigger blamed PR #666 for a cancelled sync job and named PR #624, merged 12 hours earlier, as the later fix; and "a new external
+call (orca send, gh, ssh) in the mail path without a failing-call test" ended the reading of a delivery.
+
+## Locked decisions
+
+### Q6. When a later PR counts as "fixed it later"
+
+| Option | User experience | Correctness | Risk | Cost |
+| --- | --- | --- | --- | --- |
+| **A. Only a fix PR that names the task (#n) or the merge commit, and merged after the task's merge; shared files no longer count** | good | good | mixed | good |
+| B. Keep shared files minus a hub-file list, require the later merge | mixed | mixed | mixed | mixed |
+
+**A.** Factory fix PRs name their task. A fix that forgets to name it is missed; the one-in-five sample still sees some.
+
+### Q7. Where "critic Must-Fix" comes from
+
+| Option | User experience | Correctness | Risk | Cost |
+| --- | --- | --- | --- | --- |
+| **A. The critic's recorded verdict: a findings file for the task's PR with at least one item; no text reading** | good | good | good | good |
+| B. Drop the signal | good | good | good | good |
+| C. Comments with a Must-Fix count above zero | mixed | mixed | mixed | good |
+
+**A.** The record exists and is exact (`review-gate.mjs verify` writes `<GOD state>/findings/<pr key>_<head>.json` only on a must-fix
+verdict, with its `mustFix` list).
+
+### Q8. What counts as "sent back at the merge gate"
+
+| Option | User experience | Correctness | Risk | Cost |
+| --- | --- | --- | --- | --- |
+| **A. Only the owner's Send back and a failed verify, read the way the rework counter reads them; a merge conflict or a moved head never counts** | good | good | good | good |
+| B. Keep counting conflict hand-backs | poor | poor | good | good |
+
+**A.** One reading of "sent back" for the counter and the retro (owner, 6 Dec 2026: conflict hand-backs are not rework).
+
+### Q9. When CI on the merge counts as failed
+
+| Option | User experience | Correctness | Risk | Cost |
+| --- | --- | --- | --- | --- |
+| **A. Only a completed run that ended failure or timed out; cancelled, skipped and running runs say nothing** | good | good | good | good |
+| B. A, plus a list of ignored jobs in dispatcher.yaml | good | good | mixed | mixed |
+
+**A.** A cancelled run was replaced, not failed; the 7-day check reads again.
+
+### Q10. A send that fails while the dispatcher reads its mail
+
+| Option | User experience | Correctness | Risk | Cost |
+| --- | --- | --- | --- | --- |
+| **A. One guard per mail in each mail loop (the event loop and the question relay): a failed mail is a line and unhandled, so it reaches GOD; the next mail is read. One test per loop, shared failing Orca and GitHub fixture** | good | good | good | good |
+| B. A test and a catch per call site | good | good | mixed | poor |
+| C. A and B | good | good | good | poor |
+
+**A.** The loop guard covers call sites added later.
+
+## Verified facts
+
+- `retro.friction()` on #660's comments returns `['sent back at the merge gate', 'critic Must-Fix']`; `ledger.returns_of()` on the same
+  comments returns `()`. The text that matched: "critic ... no Must-Fix" and "dispatch: merge-gate -> build: merge conflict with main".
+- PR #624 ("Fix: tick error ... (#623)") merged 2026-12-06T04:42Z; #660's PR #680 merged 16:19Z and #656's PR #666 16:25Z the same day.
+  `later_fix` searches `merged:>=<day>`, so a PR merged earlier that day passes, and `mine & touched` matched on `bin/dispatch`.
+- The only check run on 92ca019 (#666's merge) is `sync`, status completed, conclusion cancelled; `ci_failed` counts `cancelled`.
+- `bin/dispatch event()` calls `event_one()` for each mail with no guard; `askrelay.relay()` loops over mails with no guard around
+  `askpage.create`, `on_escalation` or `ask_stopped`'s send (which itself catches `OrcaError`).
+
+## Interfaces and seams
+
+```python
+# dispatcher/outcome.py
+def later_fix(repo, task_number, pr, merge_sha, since, gh=_gh) -> Optional[str]:
+    """A merged PR with 'fix' in its title whose title or body names '#<task_number>' or the merge sha (full or 7+ chars), merged after
+    `since` (mergedAt compared, not the day). `files` is no longer an input."""
+
+def ci_failed(repo, sha, gh=_gh) -> Optional[str]:
+    """Only runs with status 'completed' and conclusion 'failure' or 'timed_out'."""
+
+# dispatcher/retro.py
+def friction(comments, labelled=False, must_fix=0, returns=()) -> List[str]:
+    """'sent back at the merge gate' and 'failed verify' / 'more than one rework' from `returns` (ledger.returns_of, the counter's own
+    reading); 'critic Must-Fix' only when must_fix > 0. No regex over comment text."""
+
+def must_fix_count(state, repo, pr) -> int:
+    """Items in the newest findings file for the PR (<state>/findings/<owner>_<repo>_<pr>_<head>.json); 0 when none."""
+```
+
+`ledger.parse_task` passes `returns=returns_of(...)`; the Must-Fix count is read where the retro is decided (`bin/dispatch
+start_retro`, on this Mac, which has GOD's state) and folded into `task.friction` there, since `parse_task` has no state folder.
+
+```python
+# bin/dispatch event(): each mail guarded
+try:
+    line, tick_after = event_one(config, state, piece)
+except Exception as err:      # one mail's failure never ends the delivery (#871)
+    line, tick_after = {'action': 'event', 'handled': False, 'error': str(err)[:300]}, False
+# dispatcher/askrelay.relay(): the same guard around each mail's body; a failed mail is returned as a line on stderr
+```
+
+## Test plan
+
+Evidence kind (a), red-then-green, in `tests/test_dispatch_outcome_trust.py`, `tests/test_dispatch_retro.py` and
+`tests/test_dispatch_delivery.py`:
+
+1. Clean-task fixture: a fix PR touching `bin/dispatch` and not naming the task is not a later fix; one naming `#n` and merged after is;
+   one naming `#n` merged before the task's merge is not.
+2. `ci_failed` with a completed cancelled run says nothing; a completed failure does; an in-progress run says nothing.
+3. `friction` on #660-like comments ("no Must-Fix", a conflict hand-back) is empty; with a findings file of one item it names
+   'critic Must-Fix'; with an owner Send back it names 'sent back at the merge gate'.
+4. A delivery of three mails whose second raises (a fake Orca and GitHub that fail): the first and third are handled, the second is
+   `handled: false` with its error, and the event-block hands it to GOD. The same for `askrelay.relay`.
+
+No formal model and no user-level verification run: these are single decisions on facts, not a flow; the retro page is unchanged.
+
+## Out of scope
+
+- The reviewer not loaded in the implementor's Pi session, and the full disk on #660's run (environment, noted in #872).
+- `weekly.py`'s check-run reading (a report, never a retro trigger).
