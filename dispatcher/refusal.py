@@ -6,6 +6,7 @@ where "at" is the refusal or the last resume. Plain code, no model call."""
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 from typing import Optional
@@ -38,7 +39,9 @@ def _save(state: Path, machine: str, record: dict) -> None:
             pass
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(record))
+    part = path.with_name(f'.{path.name}.{os.getpid()}')
+    part.write_text(json.dumps(record))
+    os.replace(part, path)          # the router's event and the tick both write it: a reader never sees half a record
 
 
 def note(state: Path, machine: str, dispatch: str, task: Optional[str] = None, now: Optional[float] = None) -> None:

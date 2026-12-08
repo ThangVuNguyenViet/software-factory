@@ -124,7 +124,7 @@ def tick(...): ...              # refusal.due -> workers.send(ref, 'Resume: the 
 - Dispatcher event tests: a refusal stop files nothing and calls no `fixes.file`; a second refusal stop keeps the first-refused time;
   a resume is sent at 15 minutes and not before; a waiting-list line appears at 30 minutes, names the machine and task count, and goes
   when a non-refusal mail arrives from the worker.
-- Formal model: `models/accountstop/StopHandling.tla` moves to `models/accountstop/` with its handler lines updated to the real
+- Formal model: the sketch in `docs/models/accountstop/` moves to `models/accountstop/StopHandling.tla` with its handler lines updated to the real
   functions; `statechart handlers` passes on the PR head; each path of `paths.json` (proposed config) is replayed against
   `classify`/`stop_verdict`/`event_one` in the test suite, with a mutation (drop the `REFUSED` test) turning a replay red; the today
   config keeps breaking both rules (the red twin).

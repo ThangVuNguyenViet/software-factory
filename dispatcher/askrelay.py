@@ -65,6 +65,8 @@ def stop_verdict(state: Path, dispatch: Optional[str], text: str, now: Optional[
     path), or 'other' (not a stop report, or a stop with another failure in it: today's path)."""
     if not (STOPPED.search(text or '') or fixes.NO_DONE.search(text or '')):
         return 'other'
+    if fixes.REFUSED.search(text or ''):
+        return 'other'      # sf#881: an account refusal is waited out and resumed, Waiting note or not (critic on #887)
     if waiting(state, dispatch, now):
         return 'quiet'
     failure = fixes.classify(text or '')

@@ -378,7 +378,7 @@ def refusal_lines(state: Path) -> list:
         since = time.strftime('%H:%M on %d %b', time.localtime(r['since']))
         lines.append({'key': f'refused:{r["machine"]}', 'task': None, 'url': '',
                       'title': f"The AI provider has refused {r['machine']}'s account since {since}",
-                      'what': f'{n} task{"" if n == 1 else "s"} wait{"s" if n == 1 else ""} there and are resumed every 15 minutes. Check '
+                      'what': f'{n} task{"" if n == 1 else "s"} wait{"s" if n == 1 else ""} there and {"is" if n == 1 else "are"} resumed every 15 minutes. Check '
                               f'the account\'s plan and sign-in on {r["machine"]}; the line goes when a resume works'})
     return lines
 
