@@ -97,7 +97,9 @@ def before_merge(repo_dir: str, head: str, main_ref: str) -> List[Join]:
 
 
 def of_merge(repo_dir: str, merge_sha: str) -> List[Join]:
-    return []
+    """The joins a merge commit resolved (its own branch is the first parent, main the second); [] for a merge with no conflict."""
+    parents = _git(repo_dir, 'rev-list', '--parents', '-n', '1', merge_sha).split()[1:]
+    return before_merge(repo_dir, parents[0], parents[1]) if len(parents) == 2 else []
 
 
 def is_code(path: str) -> bool:
