@@ -388,9 +388,8 @@ EVIDENCE_BRIEF = ('Build this one ticket the way /implement-spec\'s implementer 
                   'the head) and writes red.json for the review page, which also shows a verification or formal run when there is one. When it fails, fix and run it again.\n')
 
 
-WAIT_BRIEF = ('Before you end a turn to wait on a long run (a test suite or build in bg_run), send one status first: `orca orchestration send '
-              '--type status --subject "Waiting: <what runs>" --body "<what you do when it ends>"`; then end your turn. Without it the '
-              'dispatcher reads the ended turn as a stopped worker.\n')
+# The Waiting rule, one text for task briefs and for the workers GOD starts (god/router/tools.mjs appends it to theirs; sf#877)
+WAIT_BRIEF = (ROOT / 'god' / 'router' / 'wait-rule.md').read_text()
 
 
 STATE_BRIEF = ('At every owner gate and at worker_done, write the state comment on the issue (ADR 0023): `bin/dispatch state <task> --at '

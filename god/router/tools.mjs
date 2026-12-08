@@ -3,6 +3,7 @@
 // are carried over unchanged from the old router (~/.orca/bots/god/.pi/router/core.mjs, 3 Dec), without its leases.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 export const FRONT_DESK_TOOLS = ['orca', 'gh', 'dispatch', 'shell', 'relay_report', 'wiki', 'router_log']
 
@@ -120,6 +121,12 @@ export const NO_OPTIONS = 'The worker\'s question names no options, so nothing w
   + 'Send it back to the worker with the orca tool (orchestration send --to dispatch:<id>): "Re-ask with orca orchestration ask --question \'<one line ending in ?>\' --options \'<recommended choice> (recommended),<choice>,<choice>\' (comma-separated, no commas inside a choice, the recommended one first)." '
   + 'If the worker has exited, post it yourself with orca bot item set <n> --status needs-you --comment-file <the worker\'s text> --ask "<question?>" --option "<recommended>" --option "<other>" --recommended 1.'
 
+// sf#877 (owner Q2): every worker GOD starts carries the Waiting note and worker_done rules, added here in code: a rule GOD's model
+// must remember to write into each brief is what failed (8 Dec 2026, ctx_f12c60bf0848). The Waiting rule is the dispatcher's own
+// (wait-rule.md, also read by dispatcher/workers.py for task briefs); GOD's workers have no other line saying when they are done.
+const WAIT_RULE = readFileSync(fileURLToPath(new URL('./wait-rule.md', import.meta.url)), 'utf8')
+export const WORKER_RULES = `\n\n${WAIT_RULE}When the job is done, send worker_done once.\n`
+
 // run(cmd, args, { cwd, stdin }) -> { code, stdout, stderr }. home: GOD's bot home (state, wiki, router.log). sf: the
 // software-factory checkout (bin/dispatch, libexec/god-wiki). python: the interpreter for both (GOD's venv on the Mac).
 export function createTools({ home, sf, python, run, now = () => Date.now(), env = process.env }) {
@@ -133,7 +140,17 @@ export function createTools({ home, sf, python, run, now = () => Date.now(), env
     if (deny) return { status: 'denied', error: deny }
     const w = args.filter((a) => !String(a).startsWith('-'))
     const full = w[0] === 'bot' && w[1] === 'item' && w[2] === 'set' ? markRecommended(args) : [...args]
-    for (const { flag, content } of files) full.push(flag, writeFile(content, 'orca-file'))
+    const starts = w[0] === 'orchestration' && w[1] === 'worker-start'
+    if (starts) {
+      // the brief gets the rules; a --spec-file of GOD's own is copied, never edited
+      const at = full.indexOf('--spec')
+      if (at >= 0 && at + 1 < full.length) full[at + 1] = String(full[at + 1]) + WORKER_RULES
+      const fileAt = full.indexOf('--spec-file')
+      if (fileAt >= 0 && fileAt + 1 < full.length && existsSync(String(full[fileAt + 1]))) {
+        full[fileAt + 1] = writeFile(readFileSync(String(full[fileAt + 1]), 'utf8') + WORKER_RULES, 'spec')
+      }
+    }
+    for (const { flag, content } of files) full.push(flag, writeFile(starts && flag === '--spec-file' ? content + WORKER_RULES : content, 'orca-file'))
     return out(await run(ORCA, full, { cwd: home }))
   }
   async function gh({ args }) {
