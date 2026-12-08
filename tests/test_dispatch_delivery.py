@@ -122,11 +122,13 @@ class Delivery(Dispatch):
         self.assertEqual(self.sends_to(CTX), [])
         self.assertTrue(self.actions(done)[-1].get('dropped'), done.stdout)
 
-    def test_a_stop_of_a_worker_no_task_has_files_as_before(self):
+    def test_a_stop_of_a_worker_no_task_has_is_asked_and_files_nothing(self):
+        # was "files as before" (sf#656); the owner's sf#877 decision (8 Dec 2026, Q1: "Ask it once like any worker", never a fix issue)
+        # replaces it: tests/test_stop_of_gods_worker.py holds the rest of that rule
         self.started()
         self.run_stdin(STOP.replace(CTX, 'ctx_999999999999') + NOTE)
-        self.assertEqual(len(self.fixes()), 1)
-        self.assertEqual(self.sends_to('ctx_999999999999'), [])
+        self.assertEqual(self.fixes(), [])
+        self.assertEqual(len(self.sends_to('ctx_999999999999')), 1)
 
     def test_the_loops_mail_path_asks_a_silent_worker_too(self):
         from dispatcher import askrelay, steps
