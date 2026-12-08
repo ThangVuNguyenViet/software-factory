@@ -233,3 +233,15 @@ _Avoid_: tick error, factory bug
 **Account refusal**:
 A worker's turn ended because the AI provider refused the model call for that machine's account (a 401 or 403 permission or authentication error, such as "OAuth authentication is currently not allowed for this organization", or the model plugin reporting every account cooling down). The worker and its work are intact; it cannot think until the account works again. It is waited out and resumed, never asked "are you waiting?" and never filed (owner, 8 Dec 2026, sf#881; ADR 0043).
 _Avoid_: crash, factory bug, worker ended without worker_done
+
+**Required check**:
+The one CI check a repo names as its merge condition (`dispatcher.yaml` `required_checks`; carehub: "CareHub required checks", which sums up Typecheck and changed tests, Lint and Browser journey). The dispatcher merges a PR of that repo (docs-only PRs aside) only when the check is green on the head that merges, or on the owner's word after 4 hours of CI down (owner, 7 Dec 2026, sf#805; 8 Dec 2026, sf#878; ADR 0044).
+_Avoid_: status, build, CI passing
+
+**CI down**:
+The required check cannot go green because nothing runs it: it (or the jobs it sums up) sat queued 30 minutes with no runner, or the jobs were cancelled or timed out without a step running. Said once per head; the merge waits for a runner or the CI fallback (sf#787), and after 4 hours the owner is asked whether to merge without the check; never a build round (owner, 8 Dec 2026, sf#878; ADR 0044).
+_Avoid_: failed check, red
+
+**Baseline commit**:
+The commit that makes a UI PR's reviewed after-screens the screen baseline, pushed on the PR branch after the owner's Merge. It is a new head, so the merge waits for its own required check (owner, 8 Dec 2026, sf#878).
+_Avoid_: golden update
