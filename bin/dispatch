@@ -1815,6 +1815,7 @@ def answer_rework(config, state: Path, task, label: str) -> int:
     elif label == 'Close':
         ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', 'Owner answered "Close".')
         ledger.gh('issue', 'close', str(task.number), '-R', task.repo)
+        needsyou.note(state, task.id, 'closed', 'Closed.')     # sf#818: the closed issue is read no more
     else:
         ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'Owner answered "{label}".')
     print(json.dumps({'task': task.id, 'action': 'rework-answer', 'label': label, 'handled': True}))
