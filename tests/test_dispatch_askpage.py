@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tests'))
-from dispatcher import askpage, askrelay, frontdesk, host, ledger, steps  # noqa: E402
+from dispatcher import askpage, askrelay, host, ledger, steps  # noqa: E402
 from test_dispatch_frontdesk import ORCA_WITH_ITEMS  # noqa: E402
 from test_dispatch_merge import block, issue, pr, worker  # noqa: E402
 from test_dispatch_rework import fail  # noqa: E402
@@ -46,11 +46,20 @@ class Pages(unittest.TestCase):
         self.assertIsNone(self.ask())
 
     def test_every_answer_but_hold_lets_the_key_be_asked_again(self):
-        for n, label in enumerate(('Change', 'Answered elsewhere', 'Go', 'Text', 'Seen')):
+        for n, label in enumerate(('Change', 'Go', 'Text', 'Seen')):
             made = self.ask(now=1000 + n * 10)
             self.assertIsNotNone(made, label)
             askpage.mark_answered(self.state, made['id'], label)
-        self.assertEqual(len({a['id'] for a in askpage.all_asks(self.state)}), 5)       # ids never collide
+        self.assertEqual(len({a['id'] for a in askpage.all_asks(self.state)}), 4)       # ids never collide
+
+    def test_a_gate_the_dispatcher_closed_comes_back_as_the_same_ask(self):
+        # carehub#1158, 5 Dec 2026: the prototype gate was closed "Answered elsewhere" 38 s after it opened and asked again as a second page
+        first = self.ask(now=1000)
+        askpage.mark_answered(self.state, first['id'], 'Answered elsewhere')
+        again = self.ask(now=1150)
+        self.assertEqual(again['id'], first['id'])
+        self.assertEqual([a['id'] for a in askpage.open_asks(self.state)], [first['id']])
+        self.assertEqual(len(askpage.all_asks(self.state)), 1)
 
     def test_an_ask_is_carried_out_once(self):
         self.assertTrue(askpage.claim('x'))
@@ -59,17 +68,33 @@ class Pages(unittest.TestCase):
         self.assertTrue(askpage.claim('x'))
         askpage.release('x')
 
+    def test_an_answer_on_the_grill_page_reaches_the_dispatcher_once(self):
+        from dispatcher import askgrill
+        ask = self.ask(task='a/b#1')
+        session = askgrill.create(self.state, ask)
+        got = []
+        send = {'seq': 1, 'type': 'send', 'actions': [{'type': 'thread', 'q': 'q1', 'text': 'why now?'},
+                                                      {'type': 'answer', 'q': 'q1', 'kind': 'option', 'option': 'B'}]}
+        (session / 'events.jsonl').write_text(json.dumps(send) + '\n')
+        on = lambda i, label, text: got.append((i, label)) or {'ok': True, 'message': 'Done: No.'}
+        self.assertTrue(askgrill.pump(self.state, ask, on))
+        self.assertFalse(askgrill.pump(self.state, ask, on))
+        self.assertEqual(got, [(ask['id'], 'No')])
+        st = json.loads((session / 'state.json').read_text())
+        self.assertEqual(st['questions'][0]['status'], 'answered')
+        self.assertEqual([m['text'] for m in st['questions'][0]['thread']], ['why now?', 'Done: No.'])
+
     def test_a_send_back_may_be_asked_again_when_the_task_stops_again(self):
         first = self.ask(now=1000)
         askpage.mark_answered(self.state, first['id'], 'Send back')
         self.assertIsNotNone(self.ask(now=2000))
 
     def test_the_page_shows_the_recommended_option_first_and_a_text_box_for_questions(self):
-        page = askpage.render_ask(self.ask(free_text=True, task='a/b#1'))
-        self.assertIn('Yes (recommended)', page)
-        self.assertIn('id="free"', page)
-        self.assertIn('Open in Orca', page)
-        self.assertLess(page.index('Yes'), page.index('No'))
+        from dispatcher import askgrill
+        q = json.loads((askgrill.create(self.state, self.ask(free_text=True, task='a/b#1')) / 'state.json').read_text())['questions'][0]
+        self.assertEqual([o['k'] for o in q['options']], ['A', 'B'])
+        self.assertTrue(q['options'][0]['text'].startswith('**Yes**'))
+        self.assertEqual(q['rec']['option'], 'A')
 
     def test_waiting_list_names_what_has_waited_over_an_hour(self):
         a = self.ask()
@@ -170,7 +195,6 @@ class Relay(unittest.TestCase):
         self.assertTrue(ask['free_text'])
         self.assertEqual(ask['reply_to'], 'msg_1')
         self.assertEqual(askrelay.relay(self.config, self.state, mail), [])       # the same mail again opens no second page
-        self.assertEqual(list((self.state / 'outbox').glob('*')) if (self.state / 'outbox').exists() else [], [])    # no Needs-you card
 
     def test_an_escalation_is_not_a_question_it_goes_to_the_fix_path(self):
         seen = []
@@ -195,7 +219,6 @@ class Cli(Dispatch):
         asks = self.asks()
         self.assertEqual([a['kind'] for a in asks], ['stopped'])
         self.assertEqual([o['label'] for o in asks[0]['options']], ['Send back', 'Hold', 'Close'])
-        self.run_cli('post-cards')
         self.assertEqual(self.calls('orca', 'bot', 'item', 'set'), [])       # nothing reaches Orca's Needs-you
         self.assertTrue(any('ask/' in ' '.join(c) for c in self.calls('open')))      # the page opened in Chrome
 
@@ -211,8 +234,9 @@ class Cli(Dispatch):
         ref = {**worker('build', 'build'), 'sent': ['build']}
         self.seed(issue(step='build', labels=['approved:grill'], comments=[block([ref], {'pr': '12'}), *[fail(n) for n in range(3)]]), prs={'12': pr()})
         self.run_cli('tick')
-        page = askpage.render_ask(self.asks()[0])
-        self.assertIn('What this task is', page)
+        from dispatcher import askgrill
+        body = json.loads((askgrill.create(self.home, self.asks()[0]) / 'state.json').read_text())['questions'][0]['body']
+        self.assertIn(f'Refs: [{REPO}#7', body)
 
     def test_a_worker_question_on_the_issue_opens_a_page_and_the_answer_comes_back(self):
         marker = f'{ledger.ASK_MARK}abc123 -->\n' + json.dumps({'question': 'Use port 80?', 'options': ['Yes (recommended)', 'No'], 'worker': 'ctx_abc123def456'})
@@ -230,6 +254,40 @@ class Cli(Dispatch):
         body = [c for c in self.db()['issues'][0]['comments'] if c['body'].startswith(ledger.ASK_MARK)][0]['body']
         self.assertIn('Which colour?', body)
 
+    def test_choices_with_commas_inside_stay_whole(self):
+        # owner, 6 Dec 2026: the page showed a fragment of a choice as an option of its own
+        self.seed(issue(step='grill'))
+        done = self.run_cli('ask', f'{REPO}#7', '--question', 'Where does it go?',
+                            '--option', 'Route to the worker (recommended) | messages the PR\'s build worker, with the conflicting files',
+                            '--option', 'Hold | nothing moves, the PR waits', '--context', CONTEXT, '--worker', 'ctx_abc123def456')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.run_cli('tick')
+        ask = next(a for a in self.asks() if a['kind'] == 'ask')
+        self.assertEqual([o['label'] for o in ask['options']], ['Route to the worker', 'Hold'])
+        old = self.run_cli('ask', f'{REPO}#7', '--question', 'Which?', '--options', 'A (recommended) | one, two and three,B | four',
+                           '--context', CONTEXT, '--worker', 'ctx_abc123def456')
+        self.assertEqual(old.returncode, 0, old.stderr)
+
+    def test_an_ask_whose_choices_do_not_parse_is_refused(self):
+        self.seed(issue(step='grill'))
+        done = self.run_cli('ask', f'{REPO}#7', '--question', 'Which?', '--option', 'A (recommended) | x', '--context', CONTEXT,
+                            '--worker', 'ctx_abc123def456')
+        self.assertEqual(done.returncode, 2)
+        self.assertIn('2 to 4 choices', done.stderr)
+        done = self.run_cli('ask', f'{REPO}#7', '--question', 'Which?', '--option', 'A (recommended) | x', '--option', 'B',
+                            '--context', CONTEXT, '--worker', 'ctx_abc123def456')
+        self.assertIn('not: B', done.stderr)
+
+    def test_a_question_about_a_merge_conflict_is_the_agents_job(self):
+        # owner, 6 Dec 2026: ctx_e16b9e88d623 asked him about a drizzle conflict on carehub PR #1185
+        self.seed(issue(step='grill'))
+        done = self.run_cli('ask', f'{REPO}#7', '--question', 'How should I resolve the merge conflict in schema.ts?',
+                            '--option', 'Take main (recommended) | x', '--option', 'Take mine | y', '--context', CONTEXT,
+                            '--worker', 'ctx_abc123def456')
+        self.assertEqual(done.returncode, 2)
+        self.assertIn('yours to handle', done.stderr)
+        self.assertEqual([c for c in self.db()['issues'][0]['comments'] if c['body'].startswith(ledger.ASK_MARK)], [])
+
     def test_an_ask_without_context_is_refused(self):
         # owner, 5 Dec 2026: a question with no context must not happen again
         self.seed(issue(step='grill'))
@@ -245,18 +303,18 @@ class Cli(Dispatch):
         self.run_cli('ask', f'{REPO}#7', '--question', 'Which colour?', '--options', 'Blue (recommended) | logo,Red | louder',
                      '--context', CONTEXT, '--visual', str(vis), '--worker', 'ctx_abc123def456')
         self.run_cli('tick')
-        page = askpage.render_ask(next(a for a in self.asks() if a['kind'] == 'ask'))
-        self.assertIn('The header uses the brand colour', page)
-        self.assertIn('class="visual"', page)
-        self.assertIn('What this task is', page)
+        from dispatcher import askgrill
+        session = askgrill.create(self.home, next(a for a in self.asks() if a['kind'] == 'ask'))
+        self.assertIn('The header uses the brand colour', (session / 'state.json').read_text())
+        self.assertIn('<svg id="graph">', (session / 'review' / 'index.html').read_text())
 
     def test_an_escalation_for_a_task_waiting_on_an_owner_page_is_dropped(self):
         ref = worker('grill', 'grill')
         self.seed(issue(step='grill', comments=[block([ref], {'grill-page': 'http://localhost:1/x'})]))
         mail = f'──── From: x (escalation) ────\nBlocked: no report {ref["dispatch"]}'
         env_done = self.run_event(mail)
-        self.assertTrue(json.loads(env_done.stdout.splitlines()[-1])['handled'])
-        self.assertTrue(json.loads(env_done.stdout.splitlines()[-1]).get('dropped'))
+        self.assertTrue(json.loads(env_done.stdout.splitlines()[0])['handled'])          # the mail's line; an event-block summary follows (sf#655)
+        self.assertTrue(json.loads(env_done.stdout.splitlines()[0]).get('dropped'))
         self.assertEqual(self.calls('gh', 'issue', 'create'), [])      # not a fix task either
 
     def run_event(self, text):
@@ -264,14 +322,17 @@ class Cli(Dispatch):
         f.write_text(text)
         return self.run_cli('event', '--file', str(f))
 
-    def test_a_leftover_gate_card_is_never_posted_to_orca(self):
+    def test_the_card_folders_left_before_646_are_removed_once(self):
+        # owner, 6 Dec 2026 (#646, Q2): the first tick after the cards went deletes outbox/ and posted/ and says so; the next says nothing
         self.seed()
-        self.home.mkdir(parents=True, exist_ok=True)
-        (self.home / 'outbox').mkdir()
-        (self.home / 'outbox' / 'a__b-1.json').write_text(json.dumps({'task': 'a/b#1', 'title': 't', 'gate': 'merge', 'context': 'c', 'asks': [], 'files': [], 'refs': []}))
-        errors = []
-        self.assertEqual(frontdesk.post(self.home, errors, notes_only=True), [])
-        self.assertEqual(self.calls('orca', 'bot', 'item', 'add'), [])
+        for name in ('outbox', 'posted'):
+            (self.home / name).mkdir(parents=True)
+            (self.home / name / 'a__b-1.json').write_text('{}')
+        first = self.run_cli('tick')
+        self.assertEqual([a for a in self.actions(first) if a['action'] == 'cleanup'], [{'action': 'cleanup', 'removed': ['outbox', 'posted']}])
+        self.assertFalse((self.home / 'outbox').exists())
+        self.assertFalse((self.home / 'posted').exists())
+        self.assertEqual([a for a in self.actions(self.run_cli('tick')) if a['action'] == 'cleanup'], [])
 
 
 if __name__ == '__main__':

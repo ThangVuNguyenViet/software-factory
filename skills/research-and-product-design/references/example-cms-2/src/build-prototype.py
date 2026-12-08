@@ -1,4 +1,3 @@
-import json
 css=open('page.css').read(); js=open('app.js').read().replace('__DATA__',open('data.json').read())
 html=f'''<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">

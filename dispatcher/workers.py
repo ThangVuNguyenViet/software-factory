@@ -8,39 +8,161 @@ import os
 import re
 import subprocess
 import sys
-import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+from . import contain, feedback  # noqa: E402
 from typing import Optional
 
-from .ledger import Task, WorkerRef
+from .ledger import CONFLICT_NOTE, Task, WorkerRef
 
 
 class OrcaError(Exception):
     pass
 
 
-PRIMARY_BRIEF = ('You are this task\'s primary thread (ADR 0019): you run the design session, the build, the fixes and the review '
-                 'page, in that order, and the owner may open this session any time.\n'
+class MachineDown(OrcaError):
+    """The machine's Orca runtime does not answer the Mac (sf#731, ADR 0034): raised by _orca for a call with --environment <machine>."""
+
+    def __init__(self, machine: str, message: str):
+        super().__init__(message)
+        self.machine = machine
+
+
+LOG_STATE = None        # the dispatcher's state dir (bin/dispatch sets it): every wake-up is logged there (dispatcher/gate.py)
+
+
+def _wake(kind: str, task_id, **row) -> None:
+    if LOG_STATE is not None:
+        from . import gate
+        gate.log(LOG_STATE, kind, task=task_id, **row)
+
+
+# The skills a brief may name. Most of Matt Pocock's step skills set disable-model-invocation, so Pi never lists them and a worker told
+# "the `triage` skill" has no path to it (paino#165's design session, 6 Dec 2026, searched the disk for batch-grill-me and loaded no other
+# step skill). Every brief therefore ends with the SKILL.md path of each skill it names; sf-install checks each path on every machine.
+SKILL_NAMES = ('triage', 'batch-grill-me', 'grilling', 'grill-with-ui', 'domain-modeling', 'research', 'prototype', 'codebase-design',
+               'to-tickets', 'wayfinder', 'diagnosing-bugs', 'retro', 'correct', 'implement-spec', 'implement', 'tdd', 'pr', 'code-review',
+               'review-artifact', 'impeccable', 'design-os-designer', 'statechart', 'create-verification-skill',
+               'maintain-verification-skill', 'create-formal-verification-skill', 'be-ambitious')
+SKILLS_HOME = '~/.agents/skills'
+
+
+def named_skills(text: str) -> list:
+    """The skills a brief names, by `name`, /name or "the name skill", in SKILL_NAMES order."""
+    return [n for n in SKILL_NAMES if re.search(rf'(?<![\w/-])(?:`{re.escape(n)}`|/{re.escape(n)}(?![\w-])|{re.escape(n)} skill)', text)]
+
+
+def with_skill_paths(text: str) -> str:
+    """The brief plus one line giving the SKILL.md of every skill it names; read each before the step it serves."""
+    names = named_skills(text)
+    if not names:
+        return text
+    return text + ('Skills named above (read the SKILL.md before the step it serves; Pi does not list most of them): '
+                   + '; '.join(f'{n}: {SKILLS_HOME}/{n}/SKILL.md' for n in names) + '.\n')
+
+
+# Matt Pocock's skill for each step, with our additions on top (owner, 6 Dec 2026); a local stricter fork wins where one exists
+SKILLS_BRIEF = ('Each part of the design runs through its skill: start an issue filed by hand or by code with the `triage` skill\'s categorise '
+                'and verify steps (is it a bug or a change, does it reproduce), never its labels or comments; grill with `batch-grill-me` (our '
+                'fork of `grilling` and `grill-with-docs`); settle the words with `domain-modeling` (the repo\'s glossary and ADRs); research '
+                'with `research`; draw screens with `prototype`; shape modules with `codebase-design`; split big work with `to-tickets`. A ticket '
+                'that states a time budget ("a 4-bar window under 50 ms") says it is a perf-tagged measurement run alone after the other suites, '
+                'never an assertion in the default test tier (sf#747). When '
+                'the issue belongs to a wayfinder map (a `wayfinder:` label, or a parent issue labelled `wayfinder:map`: '
+                '`gh api repos/<repo>/issues/<n>/parent`), read the map first (Destination, Notes, Decisions so far) and treat it as the '
+                'plan: a wayfinder decision ticket ends in a decision on the map, per the `wayfinder` skill.\n')
+FIX_BRIEF = ('This is a failure issue: diagnose it with the `diagnosing-bugs` skill (reproduce, minimise, hypothesise, instrument, fix, '
+             'regression test) before you propose a fix.\n')
+
+
+PRIMARY_BRIEF = ('You are this idea\'s design session (ADR 0024, 0026): you grill, research, prototype, approve the spec and, for big work, run '
+                 '/to-tickets. File the approved issue (or each ticket) with its state comment: the spec, the design doc link and the '
+                 'owner\'s decisions in his words. Then stay open: the idea keeps evolving, the owner may chat with you directly and the '
+                 'dispatcher sends you related ideas as new rounds. File each later approved addition as a new child ticket with '
+                 '`bin/dispatch file-change "<the ticket>" --repo <repo> --from <your dispatch id> --parent <this issue> --blocked-by <#N|none>`, with its state '
+                 'comment and the design doc link (a ticket that must wait for another names it with --blocked-by, never only in words or in the design doc\'s order; one that waits for none says --blocked-by none: ADR 0030, sf#778); it arrives approved (no second grill) and its implementor starts. You end when the owner closes you or every ticket is merged or closed. You never build: '
+                 'the build starts each ticket\'s implementor, a fresh session briefed only from its issue.\n'
+                 + SKILLS_BRIEF +
                  'The design session is batch-grill-me\'s browser mode (ADR 0020, 0021, 0022): grill on a grill-with-ui page in wait '
-                 'mode (this harness has no Monitor), then Visualize, then a last round that shows the design doc and asks Approve '
+                 'mode (this harness has no Monitor), with a picture from round 1 that the owner never has to ask for: the Today view (how it works now, the parts in '
+                 'question marked) and, when a picture fits, the visual drawn in the background and redrawn when a settled answer changes it '
+                 '(a prototype in the real app for UI, a graph or a checked statechart otherwise); when the topic moves between states (a user flow, a lifecycle, retries, a queue, a sync), model it with /statechart from round 1: Today is the current flow, checked, the proposed flow follows the settled answers, a rule that breaks (a red state) becomes a grill question, and the checked chart is the picture (beside the prototype for a UI flow); then a last round that shows the design doc and asks Approve '
                  'spec / Change / Hold. Every task is grilled (ADR 0013): a small one is one round, and you never ask whether to skip the grill. '
                  'As soon as round 1 is on the page, run `bin/dispatch grill-ready <task> --url <url> --session <the grill-with-ui session folder>`: '
                  'that opens the page in the owner\'s Chrome (through a tunnel from brother-vm). Never wait for the last round to call him. '
                  'When the owner approves the spec on the last round, run `bin/dispatch approve <task> grill --answer "Approve spec"`; it is '
                  'refused until that round is on the page, and it records the grill, prototype and spec approvals at once.\n'
+                 'Constraints (ADR 0040): the design doc and every ticket body carry a `## Constraints` section, one line per limit, '
+                 'filter, cap, expiry, redaction or staff-managed control the spec adds, each marked with the owner\'s words that decided '
+                 'it or `proposed`, or `None` when there are none. The Approve spec round shows each proposed line as its own yes/no '
+                 'question; a no is removed before filing. What counts as a constraint is your judgement; approve refuses a design doc '
+                 'without the section.\n'
                  'Ask the owner on the page, never by mail: nobody reads the loop terminal\'s mail, and a question sent there reaches the owner late as a card.\n'
-                 'Research and the independent review are your children (a subagent or a child worker), never separate tasks.\n'
-                 'Later steps arrive here as messages from the dispatcher.\n')
+                 '{research}'
+                 'The prototype step and its Change answers arrive here as messages from the dispatcher.\n'
+                 'For each ticket decide, with judgement (no rule), whether it needs a user-level verification run (when it changes a flow the user sees: '
+                 'the repo\'s verify skill, or /create-verification-skill when the repo has none) or a formal model (state machines, concurrency, retries, '
+                 'parsers, where a bug is costly: /create-formal-verification-skill or /statechart), and write which and why in the design doc; the '
+                 'implementor runs what the doc names and the review page shows it.\n')
 
 
-RETRO_BRIEF = ('You are the retro worker for this merged task (#561). Run the `retro` skill on it: read the issue and its comments, '
-               'the PR and its reviews, the primary thread\'s Pi session and the logs, in that order, and look for what made the work '
-               'slow or wrong.\nThe output is one PR against software-factory\'s own instructions (skills, AGENTS blocks, steps YAML, '
-               'worker brief templates) that fixes the cause. Open it ready, never as a draft, and say "Closes" nothing: the owner merges as '
-               'usual, and a docs-only PR merges by itself (ADR 0018). If nothing in the session calls for a change, say so in worker_done '
-               'and open no PR. You start no helpers, and no retro is ever run on a retro.\n')
+IMPLEMENTOR_BRIEF = ('You are this ticket\'s one implementor (ADR 0024), started fresh at build. Everything you know comes from the issue: '
+                     'the spec, the design doc it links, the state comments (the owner\'s decisions in his words) and, later, the PR. '
+                     'Every later message for this ticket comes to you, warm or cold: fixes, Send backs, CI failures, folded scope, '
+                     'verify. The independent critic is the pi-subagents reviewer on the frozen head, your fresh child (critic-decide decides; one round). You build the review page, '
+                     'then the merge gate opens it for the owner. The owner may open this session any time.\n'
+                     'Before critic-decide, check two things the critic\'s rubric makes Must-Fix (ADR 0034): a change that stops writing a '
+                     'file format or stops starting a process ships a fixture of the old on-disk files and a tick test over them; a change '
+                     'that adds or moves a path a message takes between actors (a click, an answer, a reply) has one test from the sender '
+                     'to what the owner sees.\n'
+                     'Constraints (ADR 0040): before you build a limit, filter, cap, expiry, redaction or staff-managed control the issue '
+                     'does not mark with the owner\'s words (a `proposed` line, or one you would add), raise all of them in one batched '
+                     '`bin/dispatch ask` of yes/no lines, once per task, and build the rest meanwhile.\n'
+                     'Read first: gh issue view {n} -R {repo} --comments\n')
+
+
+RETRO_BRIEF = ('You are the retro for this merged task (ADR 0025, the chief-of-staff rule: after friction, fix the cause, not the '
+               'workaround), run with the `retro` skill\'s method. One short session: read the issue and its comments, the PR and its reviews, then the design session and the '
+               'implementor session files named above, and look for what made the work slow or wrong. You open no PR and start no helpers.\n'
+               'Results go to two places:\n'
+               '1. GOD\'s wiki: each lesson as one dated claim on its topic page with the commit or PR it rests on, through '
+               '`{root}/libexec/god-wiki add <page> "<claim> (<repo>@<sha> or PR #n)" --date <YYYY-MM-DD>` (it refreshes the index; layout '
+               'in {root}/god/wiki/README.md). A claim that replaces an older one uses --supersedes eNN.\n'
+               '2. The cause behind any friction: file it with `{root}/bin/dispatch file-change "<the cause and the fix>" --repo <the repo the '
+               'cause lives in> --from retro:{task}`; it becomes a step:grill issue. Never fix it here.\n'
+               '3. Look wider (owner, 6 Dec 2026): for each friction cause, search the code and the briefs for the same pattern elsewhere '
+               'and put every place you find in that one issue.\n'               '4. A mistake in product code that has happened before becomes a deterministic check in that repo, never more prose in '
+               'AGENTS.md (owner, 6 Dec 2026): name the mistake class and the highest level that stops it (architecture, types, a lint '
+               'or CI rule, a test, docs last), per the `correct` skill, in the issue you file.\n'
+               'Then worker_done: first line says what happened, at most 5 bullets, ids and paths on a last Refs: line. No retro is ever '
+               'run on a retro.\n')
+
+
+JUDGE_BRIEF = ('You are the judge for this merged task (#660, Warp\'s scorers): a grader, not a reviewer. Read the implementor session '
+               'transcript (its path is on the Implementor session line above) turn by turn (its tool calls, reads, test runs and waits), the spec and the owner\'s decisions on the '
+               'issue, and the PR diff; not the implementor\'s own summary. Give two labels, each with one line of reason that names what you saw '
+               '(a turn, a command, a file):\n'
+               '- efficiency: efficient | some-waste | wasteful. Wasteful: loops, the same files read again and again, many tool calls or '
+               'screenshots for a small change, work done twice, a wait on something it could have checked.\n'
+               '- spec-fit: fit | partial | off-spec, against the spec and the owner\'s decisions. Off-spec: it built something he did not '
+               'decide, or left out what he did.\n'
+               'Record them with `{root}/bin/dispatch judge-record {task} --efficiency <label> --spec-fit <label> --efficiency-why "<line>" '
+               '--spec-fit-why "<line>" --worker <your dispatch id>`. A wasteful or off-spec label starts a retro by itself. You file '
+               'nothing, edit nothing, open no PR and start no helpers.\n'
+               'Then worker_done: the two labels and their reasons on the first lines.\n')
+
+
+def judge_brief(task: Task, why: str = '') -> str:
+    pr = task.artifacts.get('pr')
+    return (f'Task {task.id}: {task.title}\nStep: judge. Role: judge.\n'
+            f'Why this task: {why or "picked for the judge"}.\n'
+            f'Issue: gh issue view {task.number} -R {task.repo} --comments\n'
+            f'PR: #{pr}: gh pr diff {pr} -R {task.repo}\n'
+            f'{session_hint(task)}{JUDGE_BRIEF.format(root=ROOT, task=task.id)}')
 
 
 def session_dir(cwd: str) -> Path:
@@ -49,10 +171,17 @@ def session_dir(cwd: str) -> Path:
 
 
 def session_hint(task: Task) -> str:
-    """Where the primary thread's session is: the newest file when this Mac can see it, else the directory and how to find it."""
-    ref = task.primary
-    if ref is None or ref.dispatch == 'pending':
-        return 'The task has no primary thread; read the issue and the PR only.'
+    """Where the design session and the implementor sessions are (ADR 0024); the issue and the PR only when there is neither."""
+    refs = [(name, ref) for name, ref in (('Design session', task.design), ('Implementor session', task.implementor))
+            if ref is not None and ref.dispatch != 'pending']
+    if not refs and task.primary is not None and task.primary.dispatch != 'pending':
+        refs = [('Primary thread session', task.primary)]
+    if not refs:
+        return 'The task has no session on record; read the issue and the PR only.\n'
+    return ''.join(_one_session(name, ref) for name, ref in refs)
+
+
+def _one_session(name: str, ref) -> str:
     where = f'on {ref.machine}' if ref.machine != 'local' else 'on this Mac'
     try:
         d = json.loads(_orca(['orchestration', 'worker-show', '--dispatch', ref.dispatch, '--json', *_env(ref.machine)]))
@@ -63,8 +192,9 @@ def session_hint(task: Task) -> str:
     if cwd:
         folder = session_dir(cwd)
         newest = max(folder.glob('*.jsonl'), key=lambda f: f.stat().st_mtime, default=None) if ref.machine == 'local' and folder.is_dir() else None
-        return f'Primary thread session ({ref.dispatch}, {where}): {newest or str(folder) + "/ (newest .jsonl)"}\n'
-    return (f'Primary thread session: dispatch {ref.dispatch} {where}; its worktree is in `orca orchestration worker-show --dispatch '
+        remote = '' if ref.machine == 'local' else f' (read it with `ssh {ref.machine} cat <file>`)'
+        return f'{name} ({ref.dispatch}, {where}): {newest or str(folder) + "/ (newest .jsonl)"}{remote}\n'
+    return (f'{name}: dispatch {ref.dispatch} {where}; its worktree is in `orca orchestration worker-show --dispatch '
             f'{ref.dispatch} --json`, and its Pi session is the newest .jsonl in ~/.pi/agent/sessions/--<worktree path, / as ->--/.\n')
 
 
@@ -74,14 +204,14 @@ def retro_brief(task: Task, why: str = '') -> str:
             f'Why this task: {why or "picked for a retro"}.\n'
             f'Issue: gh issue view {task.number} -R {task.repo}\n'
             f'PR: #{pr}: gh pr view {pr} -R {task.repo} --comments\n'
-            f'{session_hint(task)}{RETRO_BRIEF}')
+            f'{session_hint(task)}{feedback.pointers(task.repo)}{with_skill_paths(RETRO_BRIEF.format(root=ROOT, task=task.id))}')
 
 
 def cold_brief(task: Task, step: str) -> str:
     """ADR 0023: the previous primary thread is gone. Everything this one knows comes from the issue, its state comments, the PR and git."""
     last = task.states[-1]['text'] if task.states else 'none was written; read the issue comments for the owner\'s answers.'
     pr = task.artifacts.get('pr')
-    return ('The previous primary thread is gone. You replace it and know nothing it knew except what is on the issue, its state '
+    return ('The previous session for this role is gone. You replace it and know nothing it knew except what is on the issue, its state '
             'comments, the PR and git (no session file).\n'
             f'Read first: gh issue view {task.number} -R {task.repo} --comments\n'
             f'The latest state comment:\n{last}\n'
@@ -97,6 +227,19 @@ def verifier_line(role: str) -> str:
     return VERIFY_BRIEF if role == 'verifier' else ''
 
 
+DESIGN_BRIEF = ('Screens: when the PR changes UI files (ship.json ui.globs, else the default globs in dispatcher/ui.py; the dispatcher reads '
+                'the PR, not a label), load the repo\'s DESIGN.md when it has one and the impeccable skill, prove the screens with the '
+                'design-os-designer skill (build.mjs, validate.mjs = the ui gate, look.mjs at 375, 768 and 1440 px), then run '
+                '`bin/dispatch design-check <task> --evidence <evidence folder>`; worker-done refuses a UI PR without it, and a UI PR '
+                'with no approved prototype goes back to the prototype step.\n')
+
+
+BENCH_BRIEF = ('When the PR changes dispatcher.yaml, a brief (dispatcher/workers.py, classify.py, route.py, fold.py, sdlc/roles/) or GOD\'s '
+               'SOUL, settings or system prompt, run `bin/dispatch bench compare --task <task>` in the PR checkout before worker_done: it '
+               'asks the fixed past decisions in benchmarks/replay.jsonl again at origin/main and at your head and names what the change '
+               'broke and fixed (#661). Put its line in the PR body and the state comment; a case it broke is yours to fix or explain.\n')
+
+
 REVIEW_PAGE_BRIEF = ('The review page is always built (the review-artifact skill, `bin/ship review-page review`) for a PR that is not '
                      'docs-only; `bin/dispatch worker-done` refuses a build without it. "Review: none" means no critic, never no page.\n')
 
@@ -110,15 +253,114 @@ def with_task_id(task: Task, text: str) -> str:
                    f'`bin/dispatch worker-done {task.id} --role build --pr <PR number> --review-page <page path>`.\n')
 
 
-def brief(task: Task, role: str, step: str, answers: str = '', cold: bool = False) -> str:
+RESEARCH_BRIEF = ('Research and scouting run as Antigravity sessions on the Mac (owner, 6 Dec 2026), never separate tasks: for each question '
+                  'run `orca orchestration worker-start --agent {agent} --model {model}{on} --spec-file <spec>`, with a spec that names the '
+                  'question, the markdown file the answer goes to, and that it ends with worker_done. Several questions may run in parallel; '
+                  'you judge what comes back. A follow-up on the same question goes to that research worker while it is live '
+                  '(`orca orchestration send --to dispatch:<its id>`), not a new one. When `agy` fails (a banned account, no quota: `dispatch doctor` says so), use the '
+                  'pi-subagents researcher instead, so the design session never stalls.\n')
+
+
+SONNET_BRIEF = ('Research and scouting: the Antigravity research agent does not answer right now (`dispatch doctor` says why). Use the '
+                'pi-subagents researcher on Sonnet for each question, several in parallel when they are independent; never start an agy worker.\n')
+
+
+ELSEWHERE_BRIEF = ('Research and scouting: this session runs on {here}, and the Antigravity research agent runs only on {there} (agy is '
+                   'installed there only, and this machine\'s Orca cannot place a worker there). Use the pi-subagents researcher for '
+                   'research and scouting here, and say on the grill page that the research was done without Antigravity.\n')
+
+
+def research_line(config=None, machine: str = 'local') -> str:
+    from . import steps as stepmod
+    try:
+        w = (config or stepmod.load_config()).worker_for('research')
+    except (stepmod.ConfigError, OSError):
+        w = stepmod.Worker(agent='antigravity', model='gemini-4-hydrogen-high', effort=None, machine='local')
+    from . import doctor
+    if w.agent == 'antigravity' and doctor.research_down():
+        return SONNET_BRIEF
+    there = w.machine or 'local'
+    if machine != there:        # brother-vm's Orca knows no server for the Mac (6 Dec 2026): a VM session cannot start an agy worker
+        return ELSEWHERE_BRIEF.format(here=machine, there='the Mac' if there == 'local' else there)
+    return RESEARCH_BRIEF.format(agent=w.agent, model=w.model, on='')
+
+
+ANIMATION_BRIEF = ('Code-heavy animation (2D/2.5D rigs, bones, procedural motion, canvas, CustomPainter, Rive, three.js; not a CSS transition '
+                   'or a stock widget animation) is never yours to build (owner, 6 Dec 2026): you judge when a task has it, and start a Fable '
+                   'worker, `orca orchestration worker-start --agent {agent} --model {model} --worktree current --spec-file <goal brief>`. The goal '
+                   'brief is written with the `be-ambitious` skill: the goal beyond the goal, the raw material a top expert starts from, outside '
+                   'judges with what counts as a pass, the missing access named; never step-by-step guidance (example: '
+                   '~/Workspace/software-factory/sdlc/roles/fable-goal-brief-example.md). It commits on your branch and never pushes; wait for its worker_done before touching '
+                   'its files, judge it against its outside judges, and own the result. When it fails, retry it once with the judges\' findings; '
+                   'if that fails too, build it yourself and say so in the state comment. A refused start (no model, quota, account) skips the retry.\n')
+ANIMATION_FALLBACK = ('pi', 'anthropic/claude-fable-5-2')
+ANIMATION_ROLES = ('grill', 'prototype', 'build')     # the design session and the implementor; never the verifier or the retro
+
+
+def animation_line(config=None) -> str:
+    """The Fable worker line, written from roles.animation; the issue's model when the config has none or cannot load (sf#648)."""
+    from . import steps as stepmod
+    try:
+        roles = (config or stepmod.load_config()).roles or {}
+    except (stepmod.ConfigError, OSError):
+        roles = {}
+    w = roles.get('animation')
+    agent, model = (w.agent, w.model) if w and w.model else ANIMATION_FALLBACK
+    return ANIMATION_BRIEF.format(agent=agent, model=model)
+
+
+def brief(task: Task, role: str, step: str, answers: str = '', cold: bool = False, machine: str = 'local') -> str:
     if role == 'retro':
         return retro_brief(task, answers)
-    return with_task_id(task, f'{PRIMARY_BRIEF + cold_brief(task, step) if cold else ""}'
-            f'{STATE_BRIEF}{ASK_BRIEF}{REVIEW_PAGE_BRIEF if role == "build" else ""}{verifier_line(role)}'
+    if role == 'judge':
+        return judge_brief(task, answers)
+    role_brief = PRIMARY_BRIEF.replace('{research}', research_line(machine=machine)) + (FIX_BRIEF if task.fix else '') if role in ('grill', 'prototype') else IMPLEMENTOR_BRIEF.format(n=task.number, repo=task.repo) \
+        if role in ('build', 'verifier') else ''
+    return with_skill_paths(with_task_id(task, f'{role_brief + cold_brief(task, step) if cold else ""}'
+            f'{STATE_BRIEF}{ASK_BRIEF}{WAIT_BRIEF}{EVIDENCE_BRIEF if role == "build" else ""}{REVIEW_PAGE_BRIEF if role == "build" else ""}{bench_line(task, role)}{DESIGN_BRIEF if role in ("build", "grill") else ""}{verifier_line(role)}'
+            f'{animation_line() if role in ANIMATION_ROLES else ""}'
             f'Task {task.id}: {task.title}\nStep: {step}. Role: {role}.\n'
             f'Read the issue first: gh issue view {task.number} -R {task.repo}\n'
             f'Owner approvals so far: {", ".join(sorted(task.approvals)) or "none"}.\n'
-            f'{PRIMARY_BRIEF if role == "grill" and not cold else ""}{answers}')
+            f'{role_brief if not cold else ""}{stack_line(task, role)}{conflict_message(task) if role == "build" else ""}'
+            f'{feedback.pointers(task.repo)}{answers}'))
+
+
+def bench_line(task: Task, role: str) -> str:
+    return BENCH_BRIEF.replace('<task>', task.id) if role == 'build' and task.repo.endswith('/software-factory') else ''
+
+
+def stack_line(task: Task, role: str) -> str:
+    from . import stack
+    return stack.brief(task) if role == 'build' else ''
+
+
+EVIDENCE_BRIEF = ('Build this one ticket the way /implement-spec\'s implementer steps say, with the evidence rule (ADR 0029, owner, 6 Dec 2026): '
+                  '(1) confirm your branch is based on the base (main, or the stack base) before you start; (2) for a ticket that affects a rendered UI or '
+                  'user flow follow /implement\'s ui-checks before editing; (3) merge the base tip into your branch before worker_done; (4) for every behaviour '
+                  'change choose the evidence and declare it in the PR body. First ask, in this order, and stop at the first yes: is it prompt text, UI copy, '
+                  'config values, styling or layout (kind d: "No test: <which>", the critic judges it); is it a bug fix or logic with an independent oracle (a '
+                  'spec, a worked example, a boundary: kind a, a unit test at a public seam, or an integration test with the real collaborator when the risk is '
+                  'at a boundary); does it only exist when assembled, a user flow (kind b: a verification run with the repo\'s verify skill, created once with '
+                  '/create-verification-skill when the repo has none, kept current with /maintain-verification-skill; the design doc may name it); is a bug '
+                  'costly where tests only sample, a state machine, concurrency, retries or a parser (kind c: a formal check, /statechart or '
+                  '/create-formal-verification-skill, as the design doc names; when the PR changes a modelled flow (a models/ spec, or the design doc\'s model), '
+                  'update the model and run what the statechart skill\'s "Tie the model to the code" says: handlers, path replays, the trace; a rule that breaks is a Must-Fix, '
+                  'and the review page shows the chart before and after with the rules and bounds); else write nothing. Prefer no new test over a bad test: a test that restates '
+                  'the code, text-matches a prompt or doc, mocks the system under test, needs a test-only seam, sleeps, or asserts nothing is a Must-Fix for the critic. '
+                  'A time budget the ticket states ("a 4-bar window under 50 ms") is built as a perf-tagged measurement run alone after the other suites, never as '
+                  'an assertion in the default test tier; a bound of 10 s or more used only to catch a hang is fine anywhere (sf#747). '
+                  'Kind a is /tdd (pstack\'s scope: bug fixes and independent-oracle logic), one slice at a time: commit the test first with a stub so it fails on its '
+                  'assertion (a missing import or name is not red), quote the failure, then the implementation in a later commit; committed tests are never bent. '
+                  'Write the PR body with the pr skill, with the sections the check reads. PR body: a "Red" section with one line per test the PR adds, `path::Class::test_name: <the failing output>`, and/or "Verification run: <what it '
+                  'drove, where the evidence is>", "Formal check: <model and rules>", "No test: <exception>". Before worker_done run `bin/dispatch test-evidence '
+                  '<task> --pr <n> --repo-dir <your checkout>`: it checks each Red test from git (failed at the commit that added it, for the behaviour, passes at '
+                  'the head) and writes red.json for the review page, which also shows a verification or formal run when there is one. When it fails, fix and run it again.\n')
+
+
+WAIT_BRIEF = ('Before you end a turn to wait on a long run (a test suite or build in bg_run), send one status first: `orca orchestration send '
+              '--type status --subject "Waiting: <what runs>" --body "<what you do when it ends>"`; then end your turn. Without it the '
+              'dispatcher reads the ended turn as a stopped worker.\n')
 
 
 STATE_BRIEF = ('At every owner gate and at worker_done, write the state comment on the issue (ADR 0023): `bin/dispatch state <task> --at '
@@ -126,21 +368,102 @@ STATE_BRIEF = ('At every owner gate and at worker_done, write the state comment 
                '[--notes "<what a new session must know>"]`. Nothing a later step needs may live only in this session.\n')
 
 
+PROTOTYPE_MSG = ('The task has screens and no approved prototype, so the prototype comes before the build. Build it as if real in the app '
+                 '(impeccable, the repo\'s DESIGN.md), show it on a grill-with-ui page (its Visualize step), then run `bin/dispatch '
+                 'worker-done <task> --role prototype --preview <that page url>`. The owner gets it in Chrome with Go / Change; the build '
+                 'step comes to you after Go.\n')
+
+
 CRITIC_NUDGE = ('Verify waits on your critic decision and none is recorded for your PR. Judge your own diff by size and risk, then run '
                 '~/Workspace/software-factory/bin/critic-decide --pr {repo}#{pr} --decision big|small --why "<size and risk>".\n')
 
+CRITIC_CHILD = ('Your critic decision was big, so the PR gets one independent review, and you run it (ADR 0024: one implementor per '
+                'ticket; no separate verify session). Use the pi-subagents reviewer on the frozen head of PR {repo}#{pr}: a fresh child '
+                'with no history of this work (its model is pinned in ~/.pi/agent/settings.json), never an Orca worker. When the `subagent` tool is '
+                'not in your session, run `~/Workspace/software-factory/bin/critic-decide --pr {repo}#{pr} --decision big --why "<size and risk>" '
+                '--no-subagent-tool` (and add `--no-subagent-tool` to a later `--fix-of` call) and wait for the queued critic it starts; never improvise a critic with `pi -p` or `claude -p`. Run `bin/dispatch test-evidence {repo}#{n} '
+                '--pr {pr}` first and give the critic the Tests section of ~/Workspace/software-factory/sdlc/roles/review.md as its rubric, with '
+                'the test-evidence.json it wrote (red check, static flags, mutation facts); the code-review skill on both axes (standards, spec) plus that rubric. Fix every Must-Fix it finds in this same session '
+                'and push, then run `~/Workspace/software-factory/bin/critic-decide --pr {repo}#{pr} --fix-of <the head the critic read>`: when '
+                'the fix touches a screen, tenant access or money it says SECOND, and you run one second and last critic the same way on the fix '
+                'diff only (owner, 6 Dec 2026), fix its Must-Fix and push with no third; else no second critic. Record its Should-Fix list with '
+                '`bin/dispatch should-fix {repo}#{n} --pr {pr} --manifest <its review-manifest.json>` (or one `--item "P2 | what | where"` each); '
+                'the dispatcher files each as an issue when the PR merges (#664). Then rebuild the review page and '
+                'run `bin/dispatch worker-done {repo}#{n} --role verifier`. When the critic finds a '
+                'problem you cannot fix, run `bin/dispatch verify-failed {repo}#{n} --why "<what failed>"`.\n')
+
 ASK_BRIEF = ('A question for the owner is never an Orca ask or a Needs-you card: run `bin/dispatch ask <task> --question "<one line ending in ?>" '
-             '--options "<recommended> (recommended) | <what it leads to>,<choice> | <what it leads to>" --context "<what is being decided and why now, what you found>" [--visual <html file>] --worker <your dispatch id>` (comma-separated, recommended first). Never ask without context; show it as a picture (a prototype, an archify graph) when one fits, else in words. It opens a page '
+             '--option "<recommended> (recommended) | <what it leads to>" --option "<choice> | <what it leads to>" --context "<what is being decided and why now, what you found>" [--visual <html file>] --worker <your dispatch id>` (2 to 4 --option flags, recommended first). Conflicts, rebases, lockfiles, CI flakes and docs-only merges are never his: handle them yourself. Write the question and context for the owner in product words (what is being decided and what each choice does to the product); file, function and command names go only on a last Refs line, and only the context of this task goes on the page. Never ask without context; show it as a picture (a prototype, an archify graph) when one fits, else in words. It opens a page '
              'in his Chrome and his answer comes back to you as a message; end your turn and wait for it. `orca orchestration ask` is for agent-to-agent questions only.\n')
 
 
+def changed(task: Task, step: str) -> str:
+    """The one thing that changed, named for a warm thread (owner, 5 Dec 2026: a wake-up carries only what changed)."""
+    pr = task.artifacts.get('pr')
+    if step == 'critic-decide':
+        return f'PR #{pr} is up at head {(getattr(task, "head", None) or "?")[:8]} and no critic decision is recorded for it'
+    if step.startswith('verify:'):
+        return f'PR #{pr} head is {(getattr(task, "head", None) or "?")[:8]} (patch {step[7:]}), not verified yet, and your critic decision was big'
+    move = getattr(task, 'last_move', ())
+    src, to, note = (tuple(move) + ('', '', ''))[:3] if move else ('', '', '')
+    if to == step and src in ('verify',) and note:
+        return f'verify sent it back to {step}: {note}'
+    if to == step and src == 'merge-gate' and note.startswith(CONFLICT_NOTE):
+        if 'merge' in task.approvals:
+            return f'the owner approved the merge of PR #{pr}, but it hit a {note}'
+        return f'PR #{pr} waits at the merge gate and hit a {note}'
+    if to == step and src == 'merge-gate':
+        return f'the owner sent it back from the review page: {note or "see the issue"}'
+    if to == step and note.startswith('the PR changes UI files'):
+        return note
+    if step == 'build':
+        got = [g for g in ('grill', 'prototype') if g in task.approvals]
+        return f'the owner approved the {" and the ".join("spec" if g == "grill" else g for g in got) or "spec"}'
+    if to == step and note:
+        return f'{src} -> {step}: {note}'
+    return f'the task reached step {step}'
+
+
+STEP_TODO = {
+    'build': 'Build the approved spec into one PR on this thread with `/implement` and the evidence rule (the first message has it: Red tests with `bin/dispatch test-evidence`, a verification run, a formal check or a named exception), then run critic-decide and build the review page.',
+    'prototype': None,
+}
+
+
+CONFLICT_MSG = ('PR #{pr} conflicts with main: {why}\n'
+                'Check out the PR branch, merge origin/main, resolve the conflicts (keep both sides\' intent; regenerate generated files such as '
+                'migration snapshots and journals), run the tests and push. Then run `bin/dispatch worker-done {repo}#{n} --role build --pr {pr} '
+                '--review-page <the review page already recorded>`. A conflict fix is no change (owner, 7 Dec 2026): no critic, no critic-decide, '
+                'no test evidence, no new review page. The owner\'s open page, which says "Updating with main" with Merge off, gets Merge back for '
+                'the new head; his Merge, if he gave it, stands and the new head merges with no new owner page. Conflicts are never the owner\'s: '
+                'do not ask him.\n')
+
+
+def conflict_message(task: Task) -> str:
+    """The conflict hand-back (#622): the same instructions for a resumed build worker and a fresh one; '' when the task is not one."""
+    move = tuple(getattr(task, 'last_move', ()) or ())
+    if len(move) != 3 or move[1] != 'build' or not move[2].startswith(CONFLICT_NOTE):
+        return ''
+    return CONFLICT_MSG.format(repo=task.repo, n=task.number, pr=task.artifacts.get('pr', '<n>'), why=move[2][len(CONFLICT_NOTE):].lstrip(': '))
+
+
 def _message(task: Task, step: str, role: str) -> str:
-    if step == 'verify' and role == 'build':
-        return f'Task {task.id}: ' + CRITIC_NUDGE.format(repo=task.repo, pr=task.artifacts.get('pr', '<n>'))
-    return (f'Task {task.id}: the task is now at step {step} (role {role}).\n'
-            f'Read the issue for the owner\'s answers first: gh issue view {task.number} -R {task.repo}\n'
-            f'Owner approvals so far: {", ".join(sorted(task.approvals)) or "none"}.\n'
-            f'{STATE_BRIEF}{REVIEW_PAGE_BRIEF if role == "build" else ""}{verifier_line(role)}')
+    """A warm thread gets what changed and what to do, never the whole brief again (only a cold thread gets the ledger brief)."""
+    head = f'Task {task.id}: {changed(task, step)}.\n'
+    if step == 'build' and conflict_message(task):
+        return head + conflict_message(task)
+    if step == 'critic-decide':
+        return with_skill_paths(head + CRITIC_NUDGE.format(repo=task.repo, pr=task.artifacts.get('pr', '<n>')))
+    if step == 'prototype':
+        return with_skill_paths(head + PROTOTYPE_MSG)
+    if step.startswith('verify:'):
+        return with_skill_paths(head + CRITIC_CHILD.format(repo=task.repo, pr=task.artifacts.get('pr', '<n>'), n=task.number))
+    todo = STEP_TODO.get(step) or f'Do the {role} step; the owner\'s answers are on the issue (gh issue view {task.number} -R {task.repo}).'
+    return head + todo + '\n' + (EVIDENCE_BRIEF + REVIEW_PAGE_BRIEF + bench_line(task, role) + DESIGN_BRIEF if role == 'build' and 'build' not in _told(task) else '') + verifier_line(role)
+
+
+def _told(task: Task) -> tuple:
+    return tuple(s for w in getattr(task, 'workers', ()) for s in w.sent)
 
 
 def message(task: Task, step: str, role: str) -> str:
@@ -161,11 +484,26 @@ def _caller(cmd) -> list:
     return ['--from', os.environ.get('DISPATCH_ORCA_FROM', 'bot:GOD')]
 
 
+# A machine's Orca runtime that does not answer the Mac (sf#731, ADR 0034): Orca's error codes, never the machine's name
+OUTAGE = re.compile(r'remote_runtime_unavailable|runtime_timeout|Could not connect to the remote Orca runtime|'
+                    r'Remote Orca runtime closed the connection', re.I)
+
+
 def _orca(cmd, machine: str = 'local') -> str:
+    """One Orca call. A call with --environment <m> to a machine already down this tick is not made; one that fails with an outage
+    error marks the machine down (reach.mark_down) and raises MachineDown. The Mac's own Orca failing stays an OrcaError."""
+    from . import reach
+    target = cmd[cmd.index('--environment') + 1] if '--environment' in cmd[:-1] else None
+    if target and target != 'local' and target in reach._down:
+        raise MachineDown(target, f'{target}: its Orca did not answer earlier this tick: {reach._down[target]}')
     full = ['orca', *cmd, *_caller(cmd)]
     done = subprocess.run(full, capture_output=True, text=True, check=False)
     if done.returncode:
-        raise OrcaError(f'{" ".join(full)}: {(done.stderr or done.stdout).strip()}')
+        message = f'{" ".join(full)}: {(done.stderr or done.stdout).strip()}'
+        if target and target != 'local' and OUTAGE.search(message):
+            reach.mark_down(target, (done.stderr or done.stdout).strip(), LOG_STATE)
+            raise MachineDown(target, message)
+        raise OrcaError(message)
     return done.stdout
 
 
@@ -173,26 +511,81 @@ def _env(machine: str) -> list:
     return [] if machine == 'local' else ['--environment', machine]
 
 
+FENCED = re.compile(r'consumer_fenced', re.I)
+
+
+OWN_RUN = re.compile(r'worker_cannot_coordinate_own_run')
+
+
+def own_run_refusal(err) -> bool:
+    """True when an Orca error is the own-Run refusal: a worker's command reached a step only the dispatcher may run (sf#703)."""
+    return bool(OWN_RUN.search(str(err)))
+
+
+NO_TERMINAL = re.compile(r'stable_pane_required|no_active_sender_terminal')
+
+
+def cannot_coordinate(err) -> bool:
+    """True when Orca refused because this process may not coordinate the Run: a worker's own Run (sf#703), or a caller with no live
+    Orca terminal (sf#807: the page server's tick sent --from bot:GOD). Never a fault in the task: the loop does the step next."""
+    return own_run_refusal(err) or bool(NO_TERMINAL.search(str(err)))
+
+
+WORKSPACE_REMOVED = re.compile(r"workspace Dispatch ctx_[0-9a-f]+'s worker ran in was removed")
+
+
+class WorkspaceGone(OrcaError):
+    """Orca refused a message: the worker's workspace was removed (sf#832). The task needs a fresh worker, not a fix issue."""
+
+
+def may_coordinate(run: str) -> bool:
+    """One run-use as this caller. False on the own-Run refusal (Orca applies nothing); True when bound; another Orca error raises."""
+    try:
+        _bind(run)
+    except OrcaError as err:
+        if own_run_refusal(err):
+            return False
+        raise
+    return True
+
+
+def _bind(run) -> None:
+    """Bind this caller to the Run on the Mac: a plain run-use, never --environment, which a VM refuses (session_caller_host_boundary,
+    ADR 0004). Orca checks the fence on the Mac for a VM call too (sf#625: worker-start --on brother-vm was fenced)."""
+    _orca(['orchestration', 'run-use', '--id', run])
+
+
+def _fenced_retry(cmd: list, run) -> str:
+    """Run cmd; when Orca answers consumer_fenced (GOD's chat shares the bot:GOD caller and rebound it between the bind and the call),
+    bind again and run it once more. A second fence, or any other error, raises (sf#625)."""
+    try:
+        return _orca(cmd)
+    except OrcaError as err:
+        if not run or not FENCED.search(str(err)):
+            raise
+    _bind(run)
+    return _orca(cmd)
+
+
 def _send(machine: str, run, args: list) -> None:
-    """Bind the Run, then send (ADR 0004). On the Mac that is run-use + send. A VM worker is reached with `send --on <machine>`, which
-    runs on the VM's Orca under the VM's caller: run-use --environment is refused there (session_caller_host_boundary) and
+    """Bind the Run on the Mac, then send (ADR 0004), on every machine (sf#625). A VM worker is reached with `send --on <machine>`:
     send --environment is refused as agent_server_route_refused (acceptance test, 4 Dec 2026), so the Run goes with --run."""
-    if machine == 'local':
-        if run:
-            _orca(['orchestration', 'run-use', '--id', run])
-        _orca(['orchestration', 'send', *args, *(['--run', run] if run else [])])
-    else:
-        _orca(['orchestration', 'send', '--on', machine, *args, *(['--run', run] if run else [])])
+    if run:
+        _bind(run)
+    on = [] if machine == 'local' else ['--on', machine]
+    _fenced_retry(['orchestration', 'send', *on, *args, *(['--run', run] if run else [])], run)
 
 
 def start(task: Task, role: str, step: str, worker, machine: str, run, state: Path, cold: bool = False, why: str = '') -> WorkerRef:
     briefs = Path(state) / 'briefs'
     briefs.mkdir(parents=True, exist_ok=True)
     file = briefs / f'{task.repo.replace("/", "__")}-{task.number}-{role}.md'
-    file.write_text(brief(task, role, step, answers=why, cold=cold))
+    file.write_text(brief(task, role, step, answers=why, cold=cold, machine=machine))
     cmd = ['orchestration', 'worker-start', '--spec-file', str(file), '--agent', worker.agent, '--worktree', 'new-top-level',
            '--name', f'{task.repo.split("/")[1]}-{task.number}-{role}', '--repo', f'name:{task.repo.split("/")[1]}',
            '--task-title', task.title[:80], '--json']
+    if role == 'build' and task.artifacts.get('stack-base') and not task.artifacts.get('stack-retargeted'):
+        cmd += ['--base-branch', f'origin/{task.artifacts["stack-base"]}']     # a stacked ticket starts on its blocker's branch (ADR 0028)
     if worker.model:
         cmd += ['--model', worker.model]
         if worker.effort:
@@ -201,12 +594,33 @@ def start(task: Task, role: str, step: str, worker, machine: str, run, state: Pa
         cmd += ['--on', machine]    # the VM's own Orca; never --item, which is a Mac item number (ADR 0002)
     if run:
         cmd += ['--run', run]
-    out = _orca(cmd)
+    if run:
+        _bind(run)    # the Run first, every time and on every machine (ADR 0004): else consumer_fenced (#618, sf#625)
+    out = _fenced_retry(cmd, run)
     ctx = re.search(r'ctx_[0-9a-f]+', out)
     if not ctx:
         raise OrcaError(f'worker-start printed no dispatch id: {out.strip()[:200]}')
+    _wake('start', task.id, role=role, step=step, why='cold' if cold else (why or 'new'))
     run_id = re.search(r'run_[0-9a-f]+', out)
-    return WorkerRef(dispatch=ctx.group(0), run=run_id.group(0) if run_id else run, machine=machine, role=role, step=step, sent=(step,))
+    ref = WorkerRef(dispatch=ctx.group(0), run=run_id.group(0) if run_id else run, machine=machine, role=role, step=step, sent=(step,))
+    _contain(ref)
+    return ref
+
+
+def _workspace(ref: WorkerRef) -> Optional[str]:
+    """The worker's workspace ('<repo id>::<path>'), or None when Orca does not say."""
+    try:
+        return status(ref).workspace
+    except OrcaError:
+        return None
+
+
+def _contain(ref: WorkerRef) -> None:
+    """ADR 0035 item 4 (sf#796): the new worker's terminals get their 4 GB cap on its machine (Linux; the Mac has the spawn gate).
+    Never fails the start: housekeeping caps it again within 10 minutes."""
+    where = _workspace(ref)
+    if where and not where.startswith('folder:'):
+        contain.cap(ref.machine, workspace=where)
 
 
 @dataclass(frozen=True)
@@ -219,6 +633,7 @@ class Status:
     finished_at: Optional[float]      # epoch seconds
     context_tokens: Optional[int]
     workspace: Optional[str] = None   # '<repo-id>::<path>' or 'folder:<id>'
+    state: Optional[str] = None       # Orca's task state: ready, succeeded, failed, stopped (someone ended it), ...
 
     @property
     def awaiting_agent(self) -> bool:
@@ -255,7 +670,7 @@ def status(ref: WorkerRef) -> Status:
     tokens = d.get('contextTokens')
     return Status(live=d.get('liveness') == 'live', stage=d.get('stage') or '', run=d.get('runId'), terminal=d.get('terminal'),
                   finished_at=_epoch(d.get('finishedAt') or d.get('settledAt')),
-                  context_tokens=tokens if isinstance(tokens, int) else None, workspace=d.get('workspace'))
+                  context_tokens=tokens if isinstance(tokens, int) else None, workspace=d.get('workspace'), state=d.get('state'))
 
 
 GONE = re.compile(r'not found|no such|unknown|does not exist|consumer_fenced|fenced|gone', re.I)
@@ -266,6 +681,8 @@ def status_or_gone(ref: WorkerRef) -> Status:
     session (ADR 0023). Any other Orca error still stops the tick."""
     try:
         return status(ref)
+    except MachineDown:
+        raise                   # an outage is never a gone worker (sf#731)
     except OrcaError as err:
         if GONE.search(str(err)):
             return Status(live=False, stage='gone', run=ref.run, terminal=None, finished_at=0.0, context_tokens=None)
@@ -282,8 +699,11 @@ def warm(st: Status, now: float, warm_minutes: int, small_tokens: int) -> bool:
 
 
 def choose(task: Task, ref: WorkerRef, st: Status, now: float, warm_minutes: int, small_tokens: int) -> str:
-    """'resume' or 'fresh', by the warm rule of ADR 0014 for every worker. A primary thread that is gone is replaced by a session briefed
-    from the issue, its state comments, the PR and git (ADR 0023, which amends ADR 0019)."""
+    """'resume' or 'fresh'. The primary thread is always resumed, warm or cold, and replaced only when Orca says it is gone (ADR 0019;
+    owner, 5 Dec 2026: "a bunch of sessions" per task came from the old 1 h / 50k rule still applied to it). The fresh session is briefed
+    from the issue, its state comments, the PR and git (ADR 0023). Other workers keep the warm rule of ADR 0014."""
+    if ref in (task.primary, task.design, task.implementor):
+        return 'fresh' if st.stage == 'gone' else 'resume'
     if warm(st, now, warm_minutes, small_tokens):
         return 'resume'
     return 'fresh'
@@ -299,8 +719,14 @@ def resume(task: Task, ref: WorkerRef, step: str, role: str, st: Status, state: 
     msgs.mkdir(parents=True, exist_ok=True)
     file = msgs / f'{task.repo.replace("/", "__")}-{task.number}-{ref.role}-{step}-message.md'
     file.write_text(message(task, step, role))
-    _send(ref.machine, run, ['--to', f'dispatch:{ref.dispatch}', '--subject', f'{task.id}: step {step}',
-                             '--body-file', str(file), '--type', 'dispatch'])
+    try:
+        _send(ref.machine, run, ['--to', f'dispatch:{ref.dispatch}', '--subject', f'{task.id}: step {step}',
+                                 '--body-file', str(file), '--type', 'dispatch'])
+    except OrcaError as err:
+        if WORKSPACE_REMOVED.search(str(err)) and not isinstance(err, MachineDown):
+            raise WorkspaceGone(str(err)) from err
+        raise
+    _wake('resume', task.id, role=role, step=step, why=changed(task, step)[:200])
 
 
 PROMPTS = re.compile(r'trust|sign[ -]?in|log[ -]?in|authenticat|permission|allow|approve|\(y/n\)|\[y/n\]|press enter|'
@@ -316,9 +742,28 @@ def stuck_prompt(ref: WorkerRef, st: Status) -> Optional[str]:
     return '\n'.join(lines[-8:]) if PROMPTS.search(out) else None
 
 
-def send(ref: WorkerRef, subject: str, body_file: Path) -> None:
+def send(ref: WorkerRef, subject: str, body_file: Path, task_id=None) -> None:
     """Send the worker a message (the reasons its report was bounced): bind its Run first, every time (ADR 0004)."""
-    _send(ref.machine, ref.run, ['--to', f'dispatch:{ref.dispatch}', '--subject', subject, '--body-file', str(body_file)])
+    # --type handoff: a send without a type is a status note, which never wakes the worker (7 Dec 2026: a bounced report sat unread)
+    _send(ref.machine, ref.run, ['--to', f'dispatch:{ref.dispatch}', '--subject', subject, '--body-file', str(body_file), '--type', 'handoff'])
+    _wake('send', task_id, why=subject[:200])
+
+
+def stop(ref: WorkerRef) -> None:
+    """End a worker: a design session whose tickets are all merged or closed (ADR 0026). A VM worker is stopped by the VM's own Orca:
+    the Mac's --environment call is refused as session_caller_host_boundary (6 Dec 2026, five closed paino and software-factory
+    sessions on brother-vm stayed live). Then everything in its workspace ends at once (ADR 0035 item 1, sf#796): Orca stops the
+    agent's terminal, never the servers and daemons the worker detached from it."""
+    where = _workspace(ref)
+    if ref.machine == 'local':
+        _orca(['orchestration', 'worker-stop', '--dispatch', ref.dispatch])
+    else:
+        done = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', ref.machine,
+                               f'orca orchestration worker-stop --dispatch {ref.dispatch} --json'], capture_output=True, text=True, check=False)
+        if done.returncode:
+            raise OrcaError(f'worker-stop {ref.dispatch} on {ref.machine}: {(done.stderr or done.stdout).strip()[:300]}')
+    if where and not where.startswith('folder:'):
+        contain.end(ref.machine, where)
 
 
 def reply(message_id: str, text: str) -> None:

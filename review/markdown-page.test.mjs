@@ -50,16 +50,21 @@ ${STATES}
 let dir
 let browser
 let release
+let noBrowser
 before(async () => {
   dir = mkdtempSync(join(tmpdir(), 'markdown-page-'))
   execFileSync('mkdir', ['-p', join(dir, 'shots')])
   writeFileSync(join(dir, 'shots', 'panel.png'), PNG)
   // One Chrome for the file; withBrowser closes it when `release` resolves.
+  // With no Chrome that launches, the tests that need one skip with the reason; they must never wait for it.
   await new Promise((ready) => {
     withBrowser((b) => {
       browser = b
       ready()
       return new Promise((done) => { release = done })
+    }).catch((error) => {
+      noBrowser = error.message.split('\n')[0]
+      ready()
     })
   })
 })
@@ -113,7 +118,8 @@ test('a picture that does not exist is left out and named', () => {
   assert.doesNotMatch(written.html, /missing\.png/)
 })
 
-test('in the browser every diagram sits in a zoomable box it fits, the state diagram included, with no errors and no claude: meta', async () => {
+test('in the browser every diagram sits in a zoomable box it fits, the state diagram included, with no errors and no claude: meta', async (t) => {
+  if (!browser) return t.skip(noBrowser)
   const out = join(dir, 'browser.html')
   writeMarkdownPage({ markdown: NOTE, out, base: dir })
   for (const colorScheme of ['light', 'dark']) {
@@ -135,7 +141,8 @@ test('in the browser every diagram sits in a zoomable box it fits, the state dia
   }
 })
 
-test('the wheel zooms, a drag pans, a double-click fits again, and a tap opens a picture full size', async () => {
+test('the wheel zooms, a drag pans, a double-click fits again, and a tap opens a picture full size', async (t) => {
+  if (!browser) return t.skip(noBrowser)
   const out = join(dir, 'interact.html')
   writeMarkdownPage({ markdown: NOTE, out, base: dir })
   const seen = await inspectPage(out, {
@@ -173,7 +180,8 @@ test('the wheel zooms, a drag pans, a double-click fits again, and a tap opens a
   assert.deepEqual(seen.errors, [])
 })
 
-test('the review page builder gives its pages the same zoomable diagrams', async () => {
+test('the review page builder gives its pages the same zoomable diagrams', async (t) => {
+  if (!browser) return t.skip(noBrowser)
   const out = join(dir, 'review.html')
   writeFileSync(out, build({ title: 'Review', body: `<h1>Review</h1>\n<pre class="mermaid">${STATES}</pre>\n` }))
   const seen = await inspectPage(out, { browser })

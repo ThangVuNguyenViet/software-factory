@@ -72,7 +72,6 @@ test('the publish core names no harness, AO and Pi included', () => {
     mkdirSync(join(root, 'libexec'));
     writeFileSync(join(root, 'ship', 'publish-review.mjs'), "if (env.AO_SESSION_ID) run('ao', ['report']);\n");
     writeFileSync(join(root, 'ship', 'review-link.mjs'), '// the link block\n');
-    writeFileSync(join(root, 'libexec', 'ship-publish'), 'exec node ship/publish-review.mjs\n');
     const found = coreFindings(root);
     assert.equal(found.length, 1);
     assert.match(found[0], /^ship\/publish-review\.mjs:1: one harness \(AO\) named in the core/);
@@ -106,23 +105,22 @@ test('the loop calls no harness directly: its one adapter, loop/scripts/harness.
   }
 });
 
-test('the core covers ship/, the ship command and its steps, the merge scripts and loop/, and this checkout\'s core is clean', () => {
-  for (const path of ['ship', 'loop', 'bin/ship', 'libexec/ship-local', 'libexec/shipgate.py']) {
+test('the core covers ship/, the ship command and its steps and loop/, and this checkout\'s core is clean', () => {
+  for (const path of ['ship', 'loop', 'bin/ship', 'libexec/shipgate.py']) {
     assert.ok(CORE.includes(path), `${path} is not in CORE`);
   }
   for (const [path, why] of Object.entries(NOT_YET_NEUTRAL)) assert.ok(why.length > 20, `${path} stays listed without a reason`);
   assert.deepEqual(coreFindings(repo), []);
 });
 
-test('the merge scripts in the core may not call AO directly', () => {
+test('the ship command in the core may not call AO directly', () => {
   const root = tree({
-    'libexec/ship-publish': "AO = os.environ.get('MERGE_BUTTON_AO') or 'ao'\nrun(AO, 'spawn', '--project', p)\n",
-    'libexec/ship-merge': "def sessions():\n    return ao('session', 'ls', '--all', '--json')\n",
+    'libexec/shipgate.py': "def sessions():\n    return ao('session', 'ls', '--all', '--json')\n",
     'bin/ship': "result = ao('pr', 'merge', str(number))\n",
   });
   try {
     const found = coreFindings(root);
-    for (const file of ['libexec/ship-publish:1:', 'libexec/ship-publish:2:', 'libexec/ship-merge:2:', 'bin/ship:1:']) {
+    for (const file of ['libexec/shipgate.py:2:', 'bin/ship:1:']) {
       assert.ok(found.some((line) => line.startsWith(file)), `${file} should fail:\n${found.join('\n')}`);
     }
   } finally {

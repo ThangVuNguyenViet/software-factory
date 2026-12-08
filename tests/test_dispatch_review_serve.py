@@ -1,5 +1,5 @@
-"""#553, #610: the merge decision is a grill-with-ui session in review mode (ADR 0021). A click on the page is an event in the session's
-events.jsonl; the dispatcher's listener (plain code, no model call) records the owner's answer, and Merge goes through the dispatcher's
+"""#553, #610, #717: the merge decision is a grill-with-ui session in review mode (ADR 0021). A click on the page is an event in the session's
+events.jsonl; the page server's on-send hook and the tick (plain code, no model call) record the owner's answer, and Merge goes through the dispatcher's
 own merge at the head the page was built for."""
 import json
 import os
@@ -8,6 +8,7 @@ import signal
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -28,7 +29,7 @@ def post(url, body):
 
 
 class Session(unittest.TestCase):
-    """The listener against a fake events file: no server, no model."""
+    """The click handler against a fake events file: no server, no model."""
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
         self.page = self.dir / 'page'
@@ -130,25 +131,24 @@ class Session(unittest.TestCase):
         self.assertTrue(self.handle(1))
         self.assertEqual(self.answers, [('hold', '')])
 
-    def test_run_handles_each_event_once_and_ends_after_the_answer(self):
+    def test_pending_sends_are_handled_once_each_in_order(self):
         self.event(1, {'q': 'q1', 'type': 'thread', 'text': 'one'})
         self.event(2, {'q': 'q1', 'type': 'answer', 'kind': 'accept', 'option': 'A'})
-        self.assertTrue(reviewsession.run(self.session, self.thread, self.on_answer, self.on_comment, idle=5, grace=0, sleep=lambda s: None))
+        self.assertTrue(reviewsession.handle_pending(self.session, self.thread, self.on_answer, self.on_comment))
         self.assertEqual(self.comments, [('', 'one')])
         self.assertEqual(self.answers, [('merge', '')])
-        self.assertEqual(reviewsession.run(self.session, self.thread, self.on_answer, self.on_comment, idle=5, grace=0, sleep=lambda s: None), True)
+        self.assertTrue(reviewsession.handle_pending(self.session, self.thread, self.on_answer, self.on_comment))
         self.assertEqual(len(self.answers), 1)
-        self.assertTrue((self.session / 'listener.json').exists())       # the page shows the listener as present
 
-    def test_run_gives_up_after_the_idle_time(self):
-        self.assertFalse(reviewsession.run(self.session, self.thread, self.on_answer, self.on_comment, idle=0, grace=0, sleep=lambda s: None))
-
-    def test_a_workers_reply_is_pulled_into_the_thread(self):
-        pulled = []
+    def test_a_session_another_process_is_handling_is_left_to_it(self):
         self.event(1, {'q': 'q1', 'type': 'answer', 'kind': 'accept', 'option': 'A'})
+        with reviewsession.session_lock(self.session):
+            self.assertIsNone(reviewsession.handle_pending(self.session, self.thread, self.on_answer, self.on_comment, wait=False))
+        self.assertEqual(self.answers, [])
+
+    def test_a_workers_reply_reaches_the_thread_on_sync(self):
         reviewsession.thread_add(self.thread, 'worker', 'because of X', '', 1)
-        reviewsession.run(self.session, self.thread, self.on_answer, self.on_comment, on_pull=lambda: pulled.append(1), idle=5, grace=0, sleep=lambda s: None)
-        self.assertEqual(pulled, [1])
+        self.assertTrue(reviewsession.sync_thread(self.session, self.thread))
         self.assertIn('because of X', [m['text'] for m in self.q1()['thread']])
 
     def test_the_open_in_orca_terminal_is_recorded_for_the_page(self):
@@ -168,24 +168,31 @@ class Answer(Dispatch):
         return issue(step='merge-gate', labels=['approved:grill'], comments=[block([worker('build', 'build')], arts)])
 
     def answer(self, choice, head=HEAD1, note=''):
-        return self.run_cli('review-answer', f'{REPO}#7', '--head', head, '--choice', choice, '--note', note)
+        # GOD's chat answers inside Orca on the machine whose loop is up, so the tick runs at once (sf#807: outside Orca it wakes the loop)
+        from tests.test_dispatch_checks import beat
+        beat(self.home)
+        try:
+            with mock.patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'term_chat'}):
+                return self.run_cli('review-answer', f'{REPO}#7', '--head', head, '--choice', choice, '--note', note)
+        finally:
+            (self.home / 'loop.beat').unlink()      # the later one-off ticks of a test run as before, with no loop
 
     def test_merge_records_the_approval_and_merges_at_that_head(self):
         self.seed(self.gate(), prs={'12': pr()})
         done = self.answer('merge')
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(self.calls('ship'), [['ship', 'merge', '12', '--commit', HEAD1, '--repo', REPO]])
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [['gh', 'pr', 'merge', '12', '-R', REPO, '--merge']])
         self.assertIn('approved:merge', self.labels())
         self.assertTrue(any('Approved merge by owner' in c['body'] for c in self.db()['issues'][0]['comments']))
         self.assertTrue(self.db()['issues'][0].get('closed'))
 
-    def test_a_moved_head_is_refused_and_nothing_merges(self):
+    def test_a_moved_head_still_merges_on_the_owners_merge(self):
+        # owner, 7 Dec 2026: "I don't care about match head. NEVER AT ALL": Merge merges the PR as it is now
         self.seed(self.gate(), prs={'12': pr(head=HEAD2)})
         done = self.answer('merge', head=HEAD1)
-        self.assertEqual(done.returncode, 1)
-        self.assertIn('new commit', done.stdout)
-        self.assertEqual(self.calls('ship'), [])
-        self.assertNotIn('approved:merge', self.labels())
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('approved:merge', self.labels())
+        self.assertTrue(self.db()['issues'][0].get('closed'))
 
     def test_send_back_sends_the_note_to_the_primary_thread(self):
         self.seed(self.gate(), prs={'12': pr()})
@@ -194,7 +201,7 @@ class Answer(Dispatch):
         send = self.calls('orca', 'orchestration', 'send')
         self.assertEqual(len(send), 1)
         self.assertIn('dispatch:ctx_aaaaaaaaaaaa', send[0])
-        self.assertEqual(self.calls('ship'), [])
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [])
         self.assertNotIn('approved:merge', self.labels())
 
     def test_send_back_returns_the_task_to_build_and_the_new_head_goes_round_again(self):
@@ -210,6 +217,7 @@ class Answer(Dispatch):
         self.assertEqual([a['action'] for a in self.actions(tick)], ['wait'], tick.stderr)   # the note was this round's message
         self.assertEqual(len(self.calls('orca', 'orchestration', 'send')), 1)
         self.critic_decided()
+        self.evidenced()
         self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', self.built_page())
         again = self.run_cli('tick')
         self.assertEqual(self.actions(again)[0], {'task': f'{REPO}#7', 'action': 'move', 'to': 'verify'})
@@ -223,7 +231,7 @@ class Answer(Dispatch):
         self.seed(self.gate(), prs={'12': pr()})
         self.assertEqual(self.answer('hold').returncode, 0)
         self.assertIn('Hold', self.db()['issues'][0]['comments'][-1]['body'])
-        self.assertEqual(self.calls('ship'), [])
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [])
         self.assertNotIn('approved:merge', self.labels())
 
     def test_a_task_past_the_gate_takes_no_answer(self):
@@ -244,11 +252,11 @@ SERVER = reviewsession.grill_home() / 'server.mjs'
 
 @unittest.skipUnless(SERVER.is_file() and shutil.which('node'), 'grill-with-ui and node are needed to serve a session')
 class Open(Dispatch):
-    """The whole path: the page opens as a grill-with-ui session on localhost, a Send from the page is an event the listener answers."""
+    """The whole path: the page opens as a grill-with-ui session on localhost, a Send from the page is an event its hook answers."""
     def tearDown(self):
         for info in (self.home / 'review-serve').glob('*.json'):
             got = json.loads(info.read_text())
-            for pid in (got.get('pid'), got.get('server_pid')):
+            for pid in (got.get('server_pid'),):
                 try:
                     os.kill(pid, signal.SIGTERM)
                 except (OSError, TypeError):
@@ -283,7 +291,7 @@ class Open(Dispatch):
             if st['agent']['handled'] >= seq:
                 return st
             time.sleep(0.2)
-        self.fail('the listener did not handle the event')
+        self.fail('the page server did not handle the event')
 
     def test_a_page_opens_as_a_grill_session_and_the_page_is_framed_not_squeezed(self):
         url = self.serve()
@@ -306,7 +314,7 @@ class Open(Dispatch):
         seq = self.send(url, {'q': 'q1', 'type': 'answer', 'kind': 'accept', 'option': 'A'})
         st = self.wait_handled(url, seq)
         self.assertEqual(st['questions'][0]['status'], 'answered', st)
-        self.assertEqual(self.calls('ship'), [['ship', 'merge', '12', '--commit', HEAD1, '--repo', REPO]])
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [['gh', 'pr', 'merge', '12', '-R', REPO, '--merge']])
 
     def test_a_comment_is_sent_to_the_primary_thread_and_its_reply_shows_on_the_page(self):
         url = self.serve()

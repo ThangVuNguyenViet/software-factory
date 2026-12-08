@@ -1,16 +1,16 @@
-"""#559: a task stops after max_rework returns to a step, with one card; the owner's Send back resets the count."""
+"""#559: a task stops after max_rework returns to a step, with one ask page (#646: no card); the owner's Send back resets the count."""
 
 import json
-import os
 import sys
+import urllib.request
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tests'))
-from dispatcher import cards, fmt, ledger, steps  # noqa: E402
-from test_dispatch_merge import HEAD1, block, issue, pr, worker  # noqa: E402
+from dispatcher import askpage, ledger, steps  # noqa: E402
+from test_dispatch_merge import block, issue, pr, worker  # noqa: E402
 from test_dispatch_frontdesk import ORCA_WITH_ITEMS  # noqa: E402
 from test_dispatch_tracer import REPO  # noqa: E402
 
@@ -48,31 +48,38 @@ class Stop(__import__('test_dispatch_tracer').Dispatch):
     def setUp(self):
         super().setUp()
         (self.bin / 'orca').write_text(ORCA_WITH_ITEMS)
-        os.environ['DISPATCH_POST_CARDS'] = '1'      # these tests cover the card path itself (#605)
-        self.addCleanup(os.environ.pop, 'DISPATCH_POST_CARDS', None)
 
     def seed_build(self, fails, extra=(), labels=()):
         ref = {**worker('build', 'build'), 'sent': ['build']}
         self.seed(issue(step='build', labels=['approved:grill', *labels], comments=[block([ref], {'pr': '12'}), *[fail(n) for n in range(fails)], *extra]),
                   prs={'12': pr()})
 
-    def test_three_failed_reviews_stop_with_one_card_and_no_fourth_worker(self):
+    def stopped_ask(self):
+        asks = [a for a in askpage.all_asks(self.home) if a['kind'] == 'stopped']
+        self.assertEqual(len(asks), 1)
+        return asks[0]
+
+    def answer(self, label):
+        """The owner's click on the stopped task's page, through the ask server the tick started."""
+        url = json.loads(askpage.info_file(self.home).read_text())['url']
+        req = urllib.request.Request(f'{url}ask/{self.stopped_ask()["id"]}/answer', json.dumps({'label': label, 'text': ''}).encode(),
+                                     {'content-type': 'application/json'})
+        self.assertTrue(json.loads(urllib.request.urlopen(req, timeout=60).read())['ok'])
+
+    def test_three_failed_reviews_stop_with_one_ask_page_and_no_fourth_worker(self):
         self.seed_build(3)
         done = self.run_cli('tick')
         self.assertEqual([a['action'] for a in self.actions(done)], ['stop'])
         self.assertIn('needs:owner', self.labels())
         self.assertEqual(self.starts(), [])
-        card = json.loads((self.home / 'outbox' / f'{REPO.replace("/", "__")}-7-rework.json').read_text())
-        self.assertEqual(fmt.check_card(card, self.config_limits()), [])
-        self.assertEqual([o['label'] for o in card['asks'][0]['options']], ['Send back', 'Hold', 'Close'])
+        ask = self.stopped_ask()
+        self.assertEqual([o['label'] for o in ask['options']], ['Send back', 'Hold', 'Close'])
         for n in range(3):
-            self.assertIn(f'check {n} broke', card['context'])
+            self.assertIn(f'check {n} broke', ask['context'])
+        self.assertFalse((self.home / 'outbox').exists())
         again = self.actions(self.run_cli('tick'))
         self.assertEqual([a['action'] for a in again], ['wait'])
         self.assertEqual(self.starts(), [])
-
-    def config_limits(self):
-        return steps.load_config(self.config).format
 
     def test_two_failed_reviews_keep_going(self):
         self.seed_build(2)
@@ -87,27 +94,20 @@ class Stop(__import__('test_dispatch_tracer').Dispatch):
         self.assertEqual(self.labels(), {'step:build', 'approved:grill'})
         self.assertEqual([a['action'] for a in self.actions(self.run_cli('tick'))], ['stop'])
 
-    def test_send_back_on_the_card_resets_and_the_worker_is_told_again(self):
+    def test_send_back_on_the_page_resets_and_the_worker_is_told_again(self):
         self.seed_build(3)
         self.run_cli('tick')
-        self.run_cli('post-cards')
-        item = '1'
-        done = self.run_cli('reply', '--item', item, '--answer', 'Send back (recommended)')
-        self.assertEqual(done.returncode, 0, done.stderr)
+        self.answer('Send back')
         self.assertNotIn('needs:owner', self.labels())
+        self.run_cli('tick')        # sf#807: the page records and wakes the loop; the loop's tick tells the worker
         self.assertEqual(self.starts(), [])
-        self.assertFalse((self.home / 'outbox' / f'{REPO.replace("/", "__")}-7-rework.json').exists())
-        acts = [a['action'] for a in self.actions(done)]
-        self.assertIn('rework-answer', acts)
-        self.assertIn('resume-worker', acts)
+        self.assertTrue(self.calls('orca', 'orchestration', 'send'))         # the build worker is resumed with the task again
         self.assertEqual(len(ledger.returns_of(self.db()['issues'][0]['comments'], steps.load_config(self.config))), 0)
 
-    def test_close_on_the_card_closes_the_issue(self):
+    def test_close_on_the_page_closes_the_issue(self):
         self.seed_build(3)
         self.run_cli('tick')
-        self.run_cli('post-cards')
-        item = '1'
-        self.run_cli('reply', '--item', item, '--answer', 'Close')
+        self.answer('Close')
         self.assertTrue(self.db()['issues'][0].get('closed'))
 
 

@@ -305,3 +305,26 @@ test('the System part has a clickable node and the slider moves, in the browser'
     assert.doesNotMatch(await tab.locator('body').innerText(), /ship from a terminal|Copy/)
   })
 })
+
+const RED = {
+  slices: [{ test: 'tests/test_calc.py::AddTest::test_adds', file: 'tests/test_calc.py', commit: 'c0ffee1234567890'.padEnd(40, '0'), red: 'AssertionError: 0 != 5', green: 'passes at head' }],
+  evidence: [['verification', 'drove checkout with the repo verify skill']],
+  no_test: ['UI copy'],
+}
+
+test('the owner sees no evidence panel when every test the PR adds passes at head (owner, 7 Dec 2026)', () => {
+  assert.doesNotMatch(reviewPage({ system: SYSTEM, red: RED, draw: () => null }).html, /data-red|red at|AssertionError/)
+})
+
+test('a test that does not pass at head is the one line he sees', () => {
+  const red = { slices: [{ ...RED.slices[0], green: '' }] }
+  const system = reviewPage({ system: SYSTEM, red, draw: () => null }).html
+  assert.match(system, /tests\/test_calc\.py::AddTest::test_adds<\/code> does not pass at head/)
+  assert.doesNotMatch(system, /AssertionError|c0ffee123/)
+})
+
+test('a page with no red evidence has no Red panel, and the panel escapes what a test printed', () => {
+  assert.doesNotMatch(reviewPage({ system: SYSTEM, draw: () => null }).html, /data-red/)
+  const { html } = reviewPage({ system: SYSTEM, red: { slices: [{ test: '<script>x</script>', file: 'a', commit: 'abc', red: 'x', green: '' }] }, draw: () => null })
+  assert.doesNotMatch(html, /<script>x<\/script>/)
+})

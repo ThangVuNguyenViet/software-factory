@@ -25,7 +25,8 @@ class ShippedYaml(unittest.TestCase):
     def test_three_machines_in_the_shipped_yaml(self):
         config = steps.load_config(ROOT / 'dispatcher.yaml')
         self.assertEqual(list(config.machines), ['local', 'brother-vm', 'my-pc'])
-        self.assertEqual(config.machines['my-pc'].max_workers, 4)
+        for name, machine in config.machines.items():
+            self.assertIsNone(machine.max_workers, f'{name} has a worker-count cap; only the spawn gate limits a machine (owner, 6 Dec 2026)')
         self.assertTrue(config.machines['my-pc'].wt_cap)
 
     def test_any_ssh_host_name_is_a_machine_and_a_bad_name_is_refused(self):
@@ -88,6 +89,44 @@ class Unreachable(unittest.TestCase):
             self.assertEqual(err.write.call_count // 2, 2)
 
 
+class Offline(unittest.TestCase):
+    """owner, 5 Dec 2026: my-pc refused ssh and loop.log repeated drift lines for it every round."""
+    def setUp(self):
+        reach.forget()
+        self.addCleanup(reach.forget)
+        self.config = steps.load_config(ROOT / 'dispatcher.yaml')
+
+    def test_a_refused_machine_is_one_offline_line_and_nothing_runs_against_it(self):
+        from dispatcher import install, sync, wtcap
+        ran = []
+
+        def fake(cmd, **kw):
+            ran.append(cmd)
+            if cmd[0] == 'ssh' and 'my-pc' in cmd:
+                return NS(returncode=255, stdout='', stderr='ssh: connect to host 192.168.1.11 port 22: Connection refused')
+            return NS(returncode=0, stdout='', stderr='')
+        with mock.patch('subprocess.run', fake), mock.patch.object(sys, 'stderr') as err:
+            off = reach.offline(self.config)
+            written = ''.join(c.args[0] for c in err.write.call_args_list)
+            self.assertEqual(off, {'my-pc': 'ssh refused'})
+            self.assertEqual(written.count('offline'), 1)
+            self.assertIn('my-pc offline: ssh refused', written)
+            ran.clear()
+            sync.run(self.config, skip=off)
+            install.run(self.config, skip=off)
+            self.assertEqual(sync.drift(self.config, off), [])
+            with tempfile.TemporaryDirectory() as tmp:
+                wtcap.run(self.config, Path(tmp), skip=off)
+        self.assertFalse([c for c in ran if any('my-pc' in str(a) for a in c)])
+
+    def test_it_takes_work_again_once_it_answers(self):
+        answers = iter([255, 0])
+        fake = lambda cmd, **kw: NS(returncode=next(answers) if 'my-pc' in cmd else 0, stdout='', stderr='Connection refused')
+        with mock.patch.object(reach.subprocess, 'run', fake), mock.patch.object(sys, 'stderr'):
+            self.assertIn('my-pc', reach.offline(self.config))
+            self.assertNotIn('my-pc', reach.offline(self.config))
+
+
 class Doctor(unittest.TestCase):
     def run_doctor(self, rc, out):
         config = steps.load_config(ROOT / 'dispatcher.yaml')
@@ -113,3 +152,31 @@ class Doctor(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class Starting(unittest.TestCase):
+    """Owner, 6 Dec 2026: with no worker cap one tick could start many workers before RAM rose; a worker still starting counts."""
+    def test_workers_still_starting_count_against_the_gate(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(place.starting_rows(d), [])
+            for _ in range(3):
+                place.note_start(d, 'local', now=1000)
+            place.note_start(d, 'brother-vm', now=1000)
+            self.assertEqual(len(place.starting_rows(d, now=1100)), 4)
+            self.assertEqual(place.starting_rows(d, now=1000 + place.STARTING_SECONDS + 1), [])
+        mac = 'ALLOW target=local mem_used=14.0GB (max 18GB) cpu_idle=50%'
+        self.assertTrue(place.with_starting(True, mac, 2)[0])
+        self.assertFalse(place.with_starting(True, mac, 3)[0])
+        vm = 'ALLOW target=brother-vm mem_free=30% (min 10%) cpu_idle=80%'
+        self.assertTrue(place.with_starting(True, vm, 4)[0])
+        self.assertFalse(place.with_starting(True, vm, 5)[0])
+        self.assertEqual(place.with_starting(False, 'HOLD x', 0), (False, 'HOLD x'))
+
+
+class NoCap(unittest.TestCase):
+    def test_no_max_workers_means_open_while_the_gate_allows_and_prefers_the_less_busy_machine(self):
+        readings = {'local': cap(40, None), 'brother-vm': cap(3, None)}
+        self.assertTrue(readings['local'].open)
+        self.assertEqual(place.place(task(), readings), 'brother-vm')
+        self.assertEqual(place.place(task(), {'local': cap(40, None, allowed=False)}), place.HOLD)

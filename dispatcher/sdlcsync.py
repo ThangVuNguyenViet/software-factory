@@ -10,7 +10,7 @@ import subprocess
 from pathlib import Path
 from typing import List
 
-from . import merge, prs
+from . import merge
 from .ledger import gh
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -30,8 +30,8 @@ def clone_url(repo: str) -> str:
     return (os.environ.get('DISPATCH_CLONE_BASE') or 'https://github.com').rstrip('/') + f'/{repo}.git'
 
 
-def _git(cwd, *args) -> str:
-    done = subprocess.run(['git', '-C', str(cwd), *args], capture_output=True, text=True, check=False)
+def _git(cwd, *args, env=None) -> str:
+    done = subprocess.run(['git', '-C', str(cwd), *args], capture_output=True, text=True, check=False, env=env)
     if done.returncode:
         raise SdlcSyncError(f'git {" ".join(args)}: {(done.stderr or done.stdout).strip()[:300]}')
     return done.stdout
@@ -62,13 +62,12 @@ def sync_repo(repo: str, work: Path) -> dict:
         return {'repo': repo, 'result': 'current'}
     _git(dest, 'add', '-A')
     _git(dest, 'commit', '--quiet', '-m', 'Update the managed SDLC block from software-factory')
-    _git(dest, 'push', '--quiet', 'origin', branch)
+    _git(dest, 'push', '--quiet', 'origin', branch, env={**os.environ, 'DISPATCH_PUSH_OK': 'sdlc-sync'})   # the dispatcher's own PR (libexec/push-guard)
     url = gh('pr', 'create', '-R', repo, '--base', base, '--head', branch, '--title', 'Update the managed SDLC block',
              '--body', 'Written by `sdlc-sync write` after a software-factory change to sdlc/merge-checks.json. Docs only (ADR 0018).').strip()
     number = url.rstrip('/').rsplit('/', 1)[-1]
-    head = prs.facts(repo, number).get('headRefOid')
     try:
-        merge.run(repo, number, head, True)
+        merge.run(repo, number)         # docs only: no screens, no baseline
     except merge.MergeError as err:
         return {'repo': repo, 'result': 'pr-open', 'pr': number, 'why': str(err)[:200]}
     return {'repo': repo, 'result': 'merged', 'pr': number}
@@ -76,8 +75,9 @@ def sync_repo(repo: str, work: Path) -> dict:
 
 def run(repos, work: Path, pull: bool = True) -> List[dict]:
     """Bring the dispatcher's own checkout up to the merged main, then every repo. A repo that fails is a row with `error`."""
-    pulled = subprocess.run(['git', '-C', str(ROOT), 'pull', '--ff-only', '--quiet'], capture_output=True, text=True, check=False) if pull else None
-    out = [] if not pulled or not pulled.returncode else [{'repo': 'software-factory', 'result': 'pull-failed', 'error': pulled.stderr.strip()[:200]}]
+    from dispatcher import host
+    error = host.pull_main(ROOT) if pull else ''      # the same lock as the loop's own pull (#766)
+    out = [{'repo': 'software-factory', 'result': 'pull-failed', 'error': error}] if error else []
     for repo in repos:
         try:
             out.append(sync_repo(repo, work))

@@ -1,7 +1,5 @@
 """#594: god-install puts the front desk into GOD's real Pi config (<home>/.pi/), backs up what was there once, undoes it with
 --restore, and migrates MEMORY.md into the wiki. The extension itself is tested as Pi loads it in tests/test_god_frontdesk.mjs."""
-import json
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -96,16 +94,9 @@ class GodInstall(unittest.TestCase):
             subprocess.run([sys.executable, str(CLI), '--dest', tmp, '--restore'], capture_output=True, check=True)
             self.assertFalse((Path(tmp) / 'SOUL.md').exists())
 
-    def test_settings_name_only_front_desk_tools(self):
-        settings = json.loads((ROOT / 'god/settings.json').read_text())
-        self.assertEqual(sorted(settings['defaultTools']), sorted(['orca', 'gh', 'dispatch', 'relay_report', 'wiki', 'router_log']))
-        self.assertIn('-builtin:codemode', settings['extensions'])
-
-
-@unittest.skipUnless(shutil.which('node'), 'node is not installed')
 class FrontDeskAsPiLoadsIt(unittest.TestCase):
     def test_node_suites(self):
-        out = subprocess.run(['node', '--test', 'tests/test_god_frontdesk.mjs', 'tests/test_god_router.mjs', 'tests/test_god_tools.mjs'],
+        out = subprocess.run(['node', '--test', 'tests/test_god_frontdesk.mjs', 'tests/test_god_router.mjs', 'tests/test_god_tools.mjs', 'tests/test_god_watch.mjs'],
                              cwd=ROOT, capture_output=True, text=True, check=False)
         self.assertEqual(out.returncode, 0, out.stdout[-4000:] + out.stderr[-2000:])
 

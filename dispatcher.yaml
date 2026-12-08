@@ -3,29 +3,35 @@
 repos:
   - ThangVuNguyenViet/software-factory
   - ThangVuNguyenViet/baron
-  - ThangVuNguyenViet/braise
+  # ThangVuNguyenViet/braise (Flutter kiosk): paused and being sunset (owner, 7 Dec 2026); no work starts there. Its wt_cap entries stay so old worktrees are still cleaned.
   - Braise-Lab/carehub
   - Braise-Lab/kfc
   - Braise-Lab/recsys
   - Braise-Lab/paino
   - Braise-Lab/nestle-vn
-  - Braise-Lab/belluni
-  - ThangVuNguyenViet/god-acceptance   # throwaway repo for acceptance tests of the dispatcher (4 Dec 2026)
+  - Braise-Lab/braise-ai
 machines:
-  # run: the dispatcher Run for this machine (run_...), passed to worker-start --run when set; max_workers: parallel workers on it;
+  # run: the dispatcher Run for this machine (run_...), passed to worker-start --run when set; no max_workers: only the spawn gate (RAM, CPU, disk) limits a machine (owner, 6 Dec 2026);
   # gate: its spawn gate script (default $GOD_SPAWN_GATE, else ~/.orca/bots/god/bin/spawn-gate.sh), run as `sh <gate> <machine>`.
   # my-pc is a Windows PC whose ssh lands in WSL Ubuntu (#606); any number of machines may be listed, placement picks by headroom across all of them.
   # wt_cap: repo checkouts on that machine; every tick runs libexec/wt-cap on each (the VM over ssh), so merged worktrees are deleted (sf#521).
-  local:      { run: run_9846c507a3d5, max_workers: 3, wt_cap: ["~/Workspace/software-factory", "~/Workspace/god-acceptance", "~/Workspace/baron", "~/Workspace/braise", "~/Workspace/carehub", "~/Workspace/kfc", "~/Workspace/recsys", "~/Workspace/paino", "~/Workspace/nestle-vn", "~/Workspace/belluni"] }
-  brother-vm: { run: run_9846c507a3d5, max_workers: 6, wt_cap: ["~/Workspace/software-factory", "~/Workspace/god-acceptance", "~/Workspace/baron", "~/Workspace/braise", "~/Workspace/carehub", "~/Workspace/kfc", "~/Workspace/recsys", "~/Workspace/paino", "~/Workspace/nestle-vn", "~/Workspace/belluni"] }
-  my-pc:      { run: run_9846c507a3d5, max_workers: 4, wt_cap: ["~/Workspace/software-factory", "~/Workspace/god-acceptance", "~/Workspace/baron", "~/Workspace/braise", "~/Workspace/carehub", "~/Workspace/kfc", "~/Workspace/recsys", "~/Workspace/paino", "~/Workspace/nestle-vn", "~/Workspace/belluni"] }
-# Workers are Pi in Orca (owner, 4 Dec): Sonnet 5.5 at medium effort; a role may override agent, model or effort (worker-start --agent --model --effort).
+  local:      { run: run_9846c507a3d5, wt_cap: ["~/Workspace/software-factory", "~/Workspace/baron", "~/Workspace/braise", "~/Workspace/carehub", "~/Workspace/kfc", "~/Workspace/recsys", "~/Workspace/paino", "~/Workspace/nestle-vn", "~/Workspace/braise-ai"] }
+  brother-vm: { run: run_9846c507a3d5, wt_cap: ["~/Workspace/software-factory", "~/Workspace/baron", "~/Workspace/braise", "~/Workspace/carehub", "~/Workspace/kfc", "~/Workspace/recsys", "~/Workspace/paino", "~/Workspace/nestle-vn", "~/Workspace/braise-ai"] }
+  my-pc:      { run: run_9846c507a3d5, wt_cap: ["~/Workspace/software-factory", "~/Workspace/baron", "~/Workspace/braise", "~/Workspace/carehub", "~/Workspace/kfc", "~/Workspace/recsys", "~/Workspace/paino", "~/Workspace/nestle-vn", "~/Workspace/braise-ai"] }
+# Workers are Pi in Orca. The design session and the implementor run on Opus 5.5 at medium effort (owner, 5 Dec 2026: one-shot builds);
+# the retro on Sonnet (ADR 0024, 0025). A role may override agent, model, effort or machine. Research and scouting are Antigravity Orca
+# workers (roles.research); the implementor's critic is the pi-subagents reviewer, pinned to Opus in ~/.pi/agent/settings.json (bin/sf-install).
 worker:
   agent: pi
-  model: anthropic/claude-sonnet-5-5
+  model: anthropic/claude-opus-5-5
   effort: medium
   roles:
-    critic: { model: anthropic/claude-opus-5-5, effort: medium }
+    retro: { model: anthropic/claude-sonnet-5-5, effort: medium }
+    judge: { model: anthropic/claude-sonnet-5-5, effort: medium }   # #660: a grader, never Opus
+    # research and scouting (owner, 6 Dec 2026): Antigravity sessions the design session starts; agy is on the Mac only
+    research: { agent: antigravity, model: gemini-4-hydrogen-high, effort: null, machine: local }
+    # code-heavy animation (owner, 6 Dec 2026, sf#648): the Fable worker a design session or implementor starts; dispatcher/workers.py animation_line
+    animation: { agent: pi, model: anthropic/claude-fable-5-2, effort: null }
 format: { max_paragraph_words: 60, max_card_words: 120, max_bullets: 5 }   # ADR 0016; dispatcher/fmt.py
 steps:
   # label step:<name>. The grill step is its own owner gate: the card is the grill round, the owner's answer is approved:grill.
@@ -35,9 +41,19 @@ steps:
   - { name: build,          kind: worker, role: build, requires: [issue-spec], next: verify }
   - { name: verify,         kind: worker, role: verifier, requires: [pr], on_fail: build, max_rounds: 3, escalate_to: merge-gate, next: merge-gate }
   - { name: merge-gate,     kind: owner-gate, gate: merge, requires: [pr, review-page], next: done, rework: build }
+critic:   # the size guide: bin/critic-decide notes --decision small at or over this size or on a risky path, and records it (rule audit, owner 6 Dec 2026)
+  small_max_lines: 150       # additions + deletions
+  small_max_files: 4         # changed files
+  risky: ['**/migrations/**', '**/migration/**', '**/*.sql', '**/schema.*', '**/*schema*.{json,yaml,yml,prisma,graphql,dart,ts,py}', '**/*.prisma',
+          '**/auth/**', '**/*auth*.{py,ts,tsx,js,dart,go}', '**/*oauth*', '**/payment*/**', '**/*payment*', '**/billing/**', '**/*billing*',
+          '.github/workflows/**', 'infra/**', '**/terraform/**', '**/*.tf', '**/Dockerfile', '**/docker-compose*.yml', '**/k8s/**',
+          '**/openapi*.{json,yaml,yml}', '**/*.proto', '**/*.graphql', '**/api-contract*/**']
+  # second: {tenant: [globs], money: [globs]}   # optional: what a Must-Fix push must touch, besides screens, to get a second critic (critic-decide --fix-of; a repo's ship.json critic.tenant/money wins)
 max_rework: 3   # returns to a step (failed verify, Send back) before the task stops with needs:owner and a card (#559)
+max_spend_usd: 60   # #652: USD a task's sessions may spend (their Spend lines) since the owner's last reset before it stops for him with needs:owner; 0 = no cap
 resume: { warm_minutes: 60, small_context_tokens: 50000 }   # ADR 0014, for non-primary workers; the primary thread always resumes (ADR 0019)
 sync:   # git checkouts (software-factory itself) are never synced: each machine pulls them, and rsync -L turned their symlinks into folders. #578: the Mac is the source; each tick copies these to every other machine (rsync, by content), doctor reports what differs
   - ~/AGENTS.md
   - ~/.agents/skills
 retro: { sample: 5 }   # #561: on merge about one task in five gets a retro worker (friction always); 0 turns it off; dispatcher/retro.py
+judge: { sample: 5 }   # #660 (Warp's scorers, 10-25%): on merge about one task in five gets the judge; its outliers start a retro; 0 turns it off; dispatcher/judge.py

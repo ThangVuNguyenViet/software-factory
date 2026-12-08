@@ -23,7 +23,7 @@ Group them into classes. A class counts once it has happened twice. Then ask of 
 ## Fix each class at the highest layer that works
 
 1. **Architecture.** Give each piece of state one owner and each task one supported way. Hide internals so the wrong import fails. Replace hand-synced lists with one source of truth. Delete old ways and dead code an agent would copy.
-2. **Types**, so the bad state cannot be written. If bad code still compiles, add a lint, hook or gate step whose error names the file, type or function to use instead. If the pattern is already common, fail only on new instances: run the linter through `bin/ship ratchet` with a committed baseline.
+2. **Types**, so the bad state cannot be written. If bad code still compiles, add a lint, hook or gate step whose error names the file, type or function to use instead. If the pattern is already common, fail only on new instances: scope the lint step to the files the change touches (see the ruff check step in `ship.json`).
 3. **A test of the behaviour.** Fix or delete any test that still passes when its behaviour breaks, or that fails when only the internals change.
 4. **A rule in AGENTS.md, last,** and only for judgement calls. Nothing fails when an agent skips it.
 

@@ -19,6 +19,34 @@ RESTARTS = 3                 # ensure-loop restarts within RESTART_WINDOW before
 RESTART_WINDOW = 3600
 WORKSPACE = 'folder:015bac1d-df1b-44e9-9c82-979fdabe88fc'   # GOD's home folder workspace in Orca (DISPATCH_LOOP_WORKSPACE)
 TITLE = 'GOD dispatcher'
+WAKE = 'loop.wake'           # sf#807: written by a process outside Orca; the sleeping loop ticks at once
+
+
+def wake(state: Path) -> None:
+    """sf#807: the loop ticks at once (see nap). Written by a process outside Orca that recorded something the tick carries out."""
+    Path(state).mkdir(parents=True, exist_ok=True)
+    (Path(state) / WAKE).write_text(f'{time.time()} {os.getpid()}\n')
+
+
+def in_orca() -> bool:
+    """Inside an Orca terminal or agent session: Orca lets this process coordinate a Run. Outside (the page server's hook, a shell,
+    launchd) Orca refuses run-use (stable_pane_required), so only the loop ticks (sf#807)."""
+    return bool(os.environ.get('ORCA_TERMINAL_HANDLE') or os.environ.get('ORCA_AGENT_SESSION_ID'))
+
+
+def nap(state: Path, every: int, sleep=time.sleep, clock=time.time, since: float = None) -> None:
+    """Sleep up to `every` seconds in 1-second steps; return early when loop.wake was written after `since` (the round's start, so a
+    click handled while the round's tick ran counts; default: the nap's start) (sf#807)."""
+    start = clock()
+    since = start if since is None else since
+    path = Path(state) / WAKE
+    while clock() - start < every:
+        try:
+            if path.stat().st_mtime >= since:
+                return
+        except OSError:
+            pass
+        sleep(min(1, every - (clock() - start)))
 
 
 def beat_file(state: Path) -> Path:
@@ -38,7 +66,7 @@ def bind_runs(config) -> list:
     errors = []
     for run in sorted({m.run for m in config.machines.values() if m.run}):
         done = subprocess.run(['orca', 'orchestration', 'run-use', '--id', run, '--json'], capture_output=True, text=True, check=False)
-        if done.returncode:
+        if done.returncode and 'worker_cannot_coordinate_own_run' not in (done.stderr or done.stdout):    # #623
             errors.append(f'run-use {run}: {(done.stderr or done.stdout).strip()[:200]}')
     return errors
 
@@ -51,20 +79,49 @@ def _head(root: Path) -> str:
     return done.stdout.strip()
 
 
+LOADED = {}     # checkout -> the HEAD whose code this process runs (set at the first update_code)
+
+
+def code_root() -> Path:
+    return Path(os.environ.get('DISPATCH_CODE_ROOT') or ROOT)
+
+
+def running_code(root: Path = None) -> str:
+    """The commit whose code this process runs: what it loaded (LOADED), else HEAD of the checkout."""
+    root = root or code_root()
+    return LOADED.get(str(root)) or _head(root)
+
+
 def update_code(root: Path = None) -> bool:
     """Pull main into the checkout the loop runs from (only on main, only fast-forward, only when clean). True when the code moved.
     The loop is one long-lived process: without this, merged dispatcher changes and dispatcher.yaml edits never took effect
     (4 Dec 2026). A pull that fails is said and the loop goes on with the code it has."""
     root = root or Path(os.environ.get('DISPATCH_CODE_ROOT') or ROOT)
-    before = _head(root)
-    branch = subprocess.run(['git', '-C', str(root), 'branch', '--show-current'], capture_output=True, text=True, check=False).stdout.strip()
-    dirty = subprocess.run(['git', '-C', str(root), 'status', '--porcelain', '--untracked-files=no'], capture_output=True, text=True,
-                           check=False).stdout.strip()
-    if branch in ('main', 'master') and not dirty:
-        done = subprocess.run(['git', '-C', str(root), 'pull', '-q', '--ff-only'], capture_output=True, text=True, check=False)
-        if done.returncode:
-            print(f'dispatch loop: git pull failed: {(done.stderr or done.stdout).strip()[:200]}', file=sys.stderr, flush=True)
+    before = LOADED.setdefault(str(root), _head(root))     # what this process loaded, not the head before this pull: someone else's
+    # pull in the same checkout (the coordinator works there) left the loop on old code for an hour (5 Dec 2026)
+    error = pull_main(root)
+    if error:
+        print(f'dispatch loop: git pull failed: {error}', file=sys.stderr, flush=True)
     return bool(before) and _head(root) != before
+
+
+def pull_main(root: Path) -> str:
+    """Fast-forward the checkout to origin's main, one pull at a time (#766): two `git pull` in the shared checkout at once failed with
+    'Cannot fast-forward to multiple branches'. Holds an flock on <git-dir>/dispatch-pull.lock, then fetch origin <branch> and
+    merge --ff-only origin/<branch>. Only on main (or master) and only when clean; anything else is left alone. Returns the error, '' when fine."""
+    import fcntl
+    git = lambda *a: subprocess.run(['git', '-C', str(root), *a], capture_output=True, text=True, check=False)
+    branch = git('branch', '--show-current').stdout.strip()
+    if branch not in ('main', 'master') or git('status', '--porcelain', '--untracked-files=no').stdout.strip():
+        return ''
+    gitdir = Path(git('rev-parse', '--absolute-git-dir').stdout.strip() or Path(root) / '.git')
+    with open(gitdir / 'dispatch-pull.lock', 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)          # released when the file closes, also when this process dies
+        for step in (('fetch', '-q', 'origin', branch), ('merge', '-q', '--ff-only', f'origin/{branch}')):
+            done = git(*step)
+            if done.returncode:
+                return (done.stderr or done.stdout).strip()[:200]
+    return ''
 
 
 def loop(config, state: Path, tick, every: int = EVERY, rounds: int = 0, mail=None, housekeeping=None, housekeeping_every: int = HOUSEKEEPING_EVERY,
@@ -74,13 +131,16 @@ def loop(config, state: Path, tick, every: int = EVERY, rounds: int = 0, mail=No
     own mail (`mail`: a worker's question becomes a page in Chrome, #597), then beats. `failing(text)` is called once when the tick raised
     RAISES times in a row (the loop itself failing is a page, #605)."""
 
-    if not (os.environ.get('ORCA_TERMINAL_HANDLE') or os.environ.get('ORCA_AGENT_SESSION_ID')):
+    if not in_orca():
         print('dispatch loop: not inside an Orca terminal; worker-start would be refused. Use `dispatch ensure-loop`.', file=sys.stderr)
         return 2
+    code_root = Path(os.environ.get('DISPATCH_CODE_ROOT') or ROOT)
+    LOADED.setdefault(str(code_root), _head(code_root))
     n = 0
     raised = 0
     last_housekeeping = None
     while True:
+        round_start = time.time()
         for err in bind_runs(config):
             print(f'dispatch loop: {err}', file=sys.stderr, flush=True)
         try:
@@ -101,7 +161,7 @@ def loop(config, state: Path, tick, every: int = EVERY, rounds: int = 0, mail=No
         n += 1
         if rounds and n >= rounds:
             return 0
-        time.sleep(every)
+        nap(state, every, since=round_start)
         if update_code():         # new code or config on main: start again with it (same process id, same Orca terminal)
             print('dispatch loop: main moved; restarting with the new code', file=sys.stderr, flush=True)
             (restart or _reexec)()

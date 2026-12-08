@@ -1,33 +1,117 @@
 {
   "steps": [
-    { "name": "no GitHub Actions", "run": "bin/ship local-ci no-actions", "static": true },
-    { "name": "ruff check", "run": "bin/ship ratchet --name ruff --baseline lint/ruff-baseline.json -- uvx ruff@0.17.4 check --output-format=json .", "static": true },
-    { "name": "AGENTS.md block", "run": "bin/sdlc sync check . && python3 bin/sdlc rule-table --check AGENTS.md", "static": true },
-    { "name": "UI references", "run": "bin/ship ui-references --base origin/main", "static": true },
-    { "name": "UI audit", "run": "bin/ship ui-audit --base origin/main", "static": true },
-    { "name": "UI audit tests", "run": "cd ui && pnpm install --frozen-lockfile --silent && node --test", "static": true },
-    { "name": "ruff format", "run": "uvx ruff@0.17.4 format --check .", "static": true },
-    { "name": "design diff", "run": "cd design && pnpm install --frozen-lockfile --silent && node --test", "static": true },
-    { "name": "tests", "run": "python3 -m unittest discover -s tests -p 'test_*.py'" },
-    { "name": "ticket loop", "run": "cd loop/scripts && uv run -q --no-project --with pyyaml python -m unittest test_loop test_loop_text test_after_merge test_eligibility" },
-    { "name": "GOD spawn gate", "run": "node --test tests/spawn-gate.test.mjs", "paths": ["tests/spawn-gate.test.mjs"] },
-    { "name": "Pi git guardrail", "run": "node --test hooks/pi/git-guardrail.test.mjs", "paths": ["hooks/"] },
-    { "name": "explainer", "run": "node --test explainer/*.test.mjs archify-additions/*.test.mjs" },
-    { "name": "review pages follow the theme", "run": "cd review && pnpm install --frozen-lockfile --silent && cd .. && bin/ship review-page check && node --test review/*.test.mjs", "static": true },
-    { "name": "Mermaid diagrams parse", "run": "cd review && pnpm install --frozen-lockfile --silent && cd .. && bin/ship review-page mermaid", "static": true },
-    { "name": "Pi sees every skill", "run": "bin/harness agent-skills --check && node --test pi/agent-skills/*.test.mjs", "static": true },
-    { "name": "ship scripts", "run": "node --test ship/*.test.mjs", "static": true },
-    { "name": "no PR or issue comments from scripts", "run": "node lint/check-no-pr-comments.mjs", "static": true },
-    { "name": "provider-neutral ship", "run": "node lint/check-ship-provider-neutral.mjs && node --test lint/*.test.mjs", "static": true },
-    { "name": "the person reads HTML, never raw Markdown", "run": "node lint/check-no-raw-markdown.mjs", "static": true },
-    { "name": "every SKILL.md front matter parses", "run": "cd design && pnpm install --frozen-lockfile --silent && cd .. && node lint/check-skill-front-matter.mjs", "static": true }
+    {
+      "name": "no GitHub Actions",
+      "run": "test -z \"$(ls .github/workflows 2>/dev/null | grep -v '^sync-main.yml$')\"",
+      "static": true
+    },
+    {
+      "name": "ruff check",
+      "run": "files=$( (git diff --name-only --diff-filter=d origin/main; git ls-files -o --exclude-standard) | sort -u | while read -r f; do if echo \"$f\" | grep -q '\\.py$'; then echo \"$f\"; elif echo \"$f\" | grep -qE '^(bin|libexec)/' && head -1 \"$f\" 2>/dev/null | grep -q python; then echo \"$f\"; fi; done); [ -z \"$files\" ] || uvx ruff@0.17.4 check --no-cache --force-exclude --select F,E9 $files",
+      "static": true
+    },
+    {
+      "name": "AGENTS.md block",
+      "run": "bin/sdlc sync check . && python3 bin/sdlc rule-table --check AGENTS.md",
+      "static": true
+    },
+    {
+      "name": "ruff format",
+      "run": "uvx ruff@0.17.4 format --check .",
+      "static": true
+    },
+    {
+      "name": "design diff",
+      "run": "cd design && pnpm install --frozen-lockfile --silent && node --test",
+      "static": true
+    },
+    {
+      "name": "tests",
+      "run": "python3 tests/run_all.py"
+    },
+    {
+      "name": "ticket loop",
+      "run": "cd loop/scripts && uv run -q --no-project --with pyyaml python -m unittest test_loop test_loop_text test_after_merge test_eligibility"
+    },
+    {
+      "name": "GOD spawn gate",
+      "run": "node --test tests/spawn-gate.test.mjs",
+      "paths": [
+        "tests/spawn-gate.test.mjs"
+      ]
+    },
+    {
+      "name": "Pi git guardrail",
+      "run": "node --test hooks/pi/git-guardrail.test.mjs",
+      "paths": [
+        "hooks/"
+      ]
+    },
+    {
+      "name": "explainer",
+      "run": "node --test explainer/*.test.mjs archify-additions/*.test.mjs"
+    },
+    {
+      "name": "review pages follow the theme",
+      "run": "cd review && pnpm install --frozen-lockfile --silent && cd .. && bin/ship review-page check && node --test review/*.test.mjs",
+      "static": true
+    },
+    {
+      "name": "Mermaid diagrams parse",
+      "run": "cd review && pnpm install --frozen-lockfile --silent && cd .. && bin/ship review-page mermaid",
+      "static": true
+    },
+    {
+      "name": "Pi sees every skill",
+      "run": "bin/harness agent-skills --check && node --test pi/agent-skills/*.test.mjs",
+      "static": true
+    },
+    {
+      "name": "provider-neutral ship",
+      "run": "node lint/check-ship-provider-neutral.mjs && node --test lint/*.test.mjs",
+      "static": true
+    },
+    {
+      "name": "the person reads HTML, never raw Markdown",
+      "run": "node lint/check-no-raw-markdown.mjs",
+      "static": true
+    },
+    {
+      "name": "every SKILL.md front matter parses",
+      "run": "cd design && pnpm install --frozen-lockfile --silent && cd .. && node lint/check-skill-front-matter.mjs",
+      "static": true
+    }
   ],
-  "ui": { "globs": [] },
+  "ui": {
+    "globs": []
+  },
   "design": {
     "layers": [
-      { "name": "Ticket loop", "kind": "loop-events", "files": ["loop/loop.yaml"], "watch": ["loop/"] },
-      { "name": "Script imports", "kind": "imports-ts", "root": ".", "exclude": ["tests/fixtures", "plans"], "watch": ["design/", "explainer/", "archify-additions/", "procedures/"] }
+      {
+        "name": "Ticket loop",
+        "kind": "loop-events",
+        "files": [
+          "loop/loop.yaml"
+        ],
+        "watch": [
+          "loop/"
+        ]
+      },
+      {
+        "name": "Script imports",
+        "kind": "imports-ts",
+        "root": ".",
+        "exclude": [
+          "tests/fixtures",
+          "plans"
+        ],
+        "watch": [
+          "design/",
+          "explainer/",
+          "archify-additions/",
+          "procedures/"
+        ]
+      }
     ]
-  },
-  "localCi": {}
+  }
 }

@@ -1,6 +1,7 @@
 #!/bin/sh
-# git pre-push hook (sf#336), for every agent whatever its harness. It blocks nothing: a push to main from an agent session is
-# allowed again (owner, 4 Dec 2026: "remove this guard. I never wanted this").
+# git pre-push hook (sf#336), for every agent whatever its harness. A push to main from an agent session is allowed again (owner, 4 Dec
+# 2026). One guard: in a product repo a push must come from a dispatcher task's branch (libexec/push-guard; owner, 5 Dec 2026: every
+# product change goes through a step:grill issue; `bin/dispatch file-change` files one).
 #  - the repo's fast checks (libexec/fast-checks) run on the commit being pushed, unless that commit's tree already passed them.
 #    Advisory since 2026-12-03 (owner): a failing check is printed as a warning and the push goes ahead.
 # Install per clone with a one-line .git/hooks/pre-push that runs this file with "$@" and stdin.
@@ -8,10 +9,17 @@
 sf="${SOFTWARE_FACTORY:-$(cd "$(dirname "$0")/.." && pwd)}"
 head_sha=$(git rev-parse HEAD 2>/dev/null)
 check=0
+lines=$(cat)
+
+if [ -x "$sf/libexec/push-guard" ]; then
+  printf '%s\n' "$lines" | "$sf/libexec/push-guard" "$@" || exit 1
+fi
 
 while read -r local_ref local_sha remote_ref remote_sha; do
   [ "$local_sha" = "$head_sha" ] && check=1
-done
+done <<EOF
+$lines
+EOF
 
 [ "$check" = 1 ] || exit 0
 "$sf/libexec/fast-checks" --repo "$(git rev-parse --show-toplevel)" --if-needed >&2 || true

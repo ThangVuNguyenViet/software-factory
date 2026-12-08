@@ -14,7 +14,7 @@ Both parts show the change **in place, against how it works today** (owner, 5 De
 
 A part with nothing to show is not drawn. A docs-only or tiny PR still shows System: when system.md draws no graph the builder draws one node, "N files changed", claiming every non-UI file.
 
-The page carries one small title line (PR number, title, short head SHA) and an invisible `<meta name="pr-head">` the gate reads. It has **no** verdict banner, "Review: none", merge command or Copy button, checks or stats tables, steps, intro or summary prose, "what changed" text or reviewer prose. That information goes elsewhere: the verdict line, the merge command, the head SHA and the review state go on the Needs-you card and in `worker_done`.
+The page carries one small title line (PR number, title, short head SHA) and an invisible `<meta name="pr-head">` the gate reads. It has **no** verdict banner, "Review: none", merge line or Copy button, checks or stats tables, steps, intro or summary prose, "what changed" text or reviewer prose. That information goes elsewhere: the verdict line, the head SHA and the review state go on the Needs-you card and in `worker_done`; the dispatcher merges with `gh pr merge <n> --merge` on the owner's Merge, never pinned to a head.
 
 ## What never counts as visual
 
@@ -88,6 +88,8 @@ bin/ship review-page review --dir ~/review-staging/<repo>-pr-<n> --git <checkout
 
 (`node <software-factory>/review/review-page.mjs review ...` from another repository.) It reads the diff `base..head` from the checkout (read-only), draws each Mermaid graph with Archify (`libexec/archify_graph.py`, whose `finalize` validates layout, routes and both themes), and writes `index.html` in the folder. A click on a node, or on its chip under the graph, shows its hunks file by file with their line ranges; a second click clears the panel. It works from `file://` with no network, in light and dark.
 
+When the PR changes a state machine or a multi-step flow, add its checked statechart to System: model it with the `statechart` skill on the PR's head (and on its base when the flow existed before), run archify `finalize` on each `chart.lifecycle.json`, and name in system.md the rules TLC checked, the model's bounds (such as at most 2 send backs) and the results of the skill's "Tie the model to the code" checks (handlers, path replays, the trace of real logs). A rule that breaks is a Must-Fix before the page is built, never something the owner finds on the page.
+
 It prints the coverage line and warnings (a `nodes` line naming a node not in the graph, a claim that matches no hunk, a graph Archify could not draw, which keeps its Mermaid box). Nothing refuses; fix what the warnings name and build again.
 
 Where GOD's gate exists (`~/.orca/bots/god/bin/review-gate.mjs`), it verifies the reviewer's manifest, not the page.
@@ -108,7 +110,7 @@ The decision happens in Orca. Name the page's path (`~/review-staging/<repo>-pr-
 
 **Nothing goes to GitHub.** Do not commit the page or its pictures, do not link or embed them in the PR body, and never upload them to a public host. Never put private URLs, tokens or customer data in the page.
 
-In `worker_done`, report the PR head SHA, the review verdict line (or "Review: none"), the merge command, the page's path and size, and the coverage line: this is where the information the page no longer carries lives.
+In `worker_done`, report the PR head SHA, the review verdict line (or "Review: none"), the page's path and size, and the coverage line: this is where the information the page no longer carries lives.
 
 ## Opening the page
 

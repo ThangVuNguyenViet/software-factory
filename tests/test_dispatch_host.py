@@ -1,6 +1,5 @@
 """The tick runs inside an Orca terminal (acceptance test, 4 Dec 2026): launchd had no Orca caller, so worker-start was refused.
 `dispatch loop` binds the Runs and ticks; `dispatch ensure-loop` (what launchd runs) opens that terminal only when the heartbeat is stale."""
-import json
 import os
 import time
 
@@ -8,7 +7,7 @@ from dispatcher import host, launchd
 from tests.test_dispatch_tracer import Dispatch
 
 
-class Host(Dispatch):
+class HostLoop(Dispatch):
     def setUp(self):
         super().setUp()
         self.seed()
@@ -20,6 +19,8 @@ class Host(Dispatch):
         for k in extra:
             self.addCleanup(os.environ.pop, k, None)
 
+
+class Host(HostLoop):
     def test_ensure_loop_opens_one_orca_terminal_running_the_loop(self):
         done = self.run_cli('ensure-loop')
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -62,7 +63,7 @@ class Host(Dispatch):
         self.assertEqual(launchd.build(dry_run=True)['ProgramArguments'][-2:], ['tick', '--dry-run'])
 
 
-class UpdateCode(Host):
+class UpdateCode(HostLoop):
     """4 Dec 2026: the loop is one long-lived process, so merged code and dispatcher.yaml edits never took effect."""
     def repo(self):
         import subprocess
@@ -87,6 +88,33 @@ class UpdateCode(Host):
         self.assertTrue(host.update_code(work))
         self.assertEqual((work / 'a').read_text(), '2')
 
+    def test_a_pull_by_someone_else_in_the_checkout_still_restarts_the_loop(self):
+        # 5 Dec 2026: the coordinator pulled main in the loop's checkout; the loop's own pull found nothing and ran old code for an hour
+        work, other, g = self.repo()
+        self.assertFalse(host.update_code(work))
+        (other / 'a').write_text('2')
+        g(other, 'commit', '-qam', 'two'); g(other, 'push', '-q')
+        g(work, 'pull', '-q')
+        self.assertTrue(host.update_code(work))
+
+    def test_two_updates_at_once_both_end_at_the_new_head(self):
+        # 7 Dec 2026 (#766): two `git pull` in the shared checkout at once failed with 'Cannot fast-forward to multiple branches'
+        import contextlib, io, threading
+        work, other, g = self.repo()
+        for n in range(5):
+            (other / 'a').write_text(str(n + 2))
+            g(other, 'commit', '-qam', f'c{n}'); g(other, 'push', '-q')
+            new = g(other, 'rev-parse', 'HEAD').stdout.decode().strip()
+            start, said = threading.Barrier(2), io.StringIO()
+            def update():
+                start.wait()
+                host.update_code(work)
+            with contextlib.redirect_stderr(said):
+                both = [threading.Thread(target=update) for _ in range(2)]
+                [t.start() for t in both]; [t.join() for t in both]
+            self.assertEqual(said.getvalue(), '')
+            self.assertEqual(g(work, 'rev-parse', 'HEAD').stdout.decode().strip(), new)
+
     def test_a_dirty_checkout_is_left_alone(self):
         work, other, g = self.repo()
         (other / 'a').write_text('2')
@@ -94,6 +122,17 @@ class UpdateCode(Host):
         (work / 'a').write_text('local')
         self.assertFalse(host.update_code(work))
         self.assertEqual((work / 'a').read_text(), 'local')
+
+    def test_bind_runs_ignores_a_worker_that_cannot_coordinate_its_own_run(self):
+        import types
+        from unittest import mock
+        cfg = types.SimpleNamespace(machines={'m': types.SimpleNamespace(run='run_1')})
+        bad = types.SimpleNamespace(returncode=1, stderr='error: worker_cannot_coordinate_own_run', stdout='')
+        with mock.patch.object(host.subprocess, 'run', return_value=bad):
+            self.assertEqual(host.bind_runs(cfg), [])
+        other = types.SimpleNamespace(returncode=1, stderr='boom', stdout='')
+        with mock.patch.object(host.subprocess, 'run', return_value=other):
+            self.assertEqual(len(host.bind_runs(cfg)), 1)
 
     def test_the_loop_restarts_when_main_moved(self):
         self.orca_env(ORCA_TERMINAL_HANDLE='term_1')

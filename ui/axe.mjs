@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The browser half of bin/ship ui-audit: renders each page in headless Chrome and runs axe-core on it (WCAG 2 A/AA rules).
+// Renders each page in headless Chrome and runs axe-core on it (WCAG 2 A/AA rules).
 //
 //   node ui/axe.mjs <url-or-html-file>...
 //
@@ -61,7 +61,7 @@ export async function audit(targets, env = process.env) {
   return { pages, errors };
 }
 
-/** The rendered HTML of one page, after its scripts ran: design-os reads a file, so bin/ship ui-audit gives it this for a URL. */
+/** The rendered HTML of one page, after its scripts ran: design-os reads a file, so a caller gives it this for a URL. */
 export async function snapshot(target, env = process.env) {
   const executablePath = browserPath(env);
   const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });

@@ -5,7 +5,6 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from . import workers
 
 WEEK = 7 * 24 * 3600
 ROOT = Path(__file__).resolve().parent.parent
@@ -28,19 +27,19 @@ def due(state: Path, now: float) -> bool:
 
 
 def run(config, state: Path, now: float = None) -> bool:
-    """True when a worker was started."""
+    """Once a week, `god-wiki lint` as plain code (owner, 5 Dec 2026: lint is code, not an agent run). Its findings are said on stderr
+    for the loop log and kept in <state>/wiki-lint.txt; the nightly dream and the retro fix them when they add claims. True when it ran."""
+    import subprocess
+    import sys
     state, now = Path(state), now or time.time()
     wiki = state / 'wiki'
     if not wiki.is_dir() or not due(state, now):
         return False
-    briefs = state / 'briefs'
-    briefs.mkdir(parents=True, exist_ok=True)
-    repo = config.home_repo
-    name = f'{repo.split("/")[1]}-wiki-lint'
-    file = briefs / f'{name}.md'
-    file.write_text(brief(wiki))
-    workers._orca(['orchestration', 'worker-start', '--spec-file', str(file), '--agent', config.agent, '--worktree', 'new-top-level',
-                   '--name', name, '--repo', f'name:{repo.split("/")[1]}', '--task-title', 'Weekly lint of GOD memory wiki', '--json',
-                   *(['--model', config.worker.model] + (['--effort', config.worker.effort] if config.worker.effort else []) if config.worker.model else [])])
+    done = subprocess.run([sys.executable, str(ROOT / 'libexec' / 'god-wiki'), 'lint', '--wiki', str(wiki), '--repo', str(ROOT)],
+                          capture_output=True, text=True, check=False, timeout=300)
+    (state / 'wiki-lint.txt').write_text(done.stdout + done.stderr)
+    findings = [l for l in done.stdout.splitlines() if l.strip()]
+    print(f'dispatch: wiki lint: {len(findings)} line(s) of findings; see {state / "wiki-lint.txt"}' if done.returncode
+          else 'dispatch: wiki lint: clean', file=sys.stderr, flush=True)
     (state / 'wiki-lint.stamp').write_text(str(now))
     return True

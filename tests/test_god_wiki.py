@@ -1,5 +1,4 @@
 """#562: GOD's memory as a dated wiki: migration of a flat MEMORY.md, the lint, and the weekly lint worker."""
-import json
 import subprocess
 import sys
 import tempfile
@@ -109,20 +108,21 @@ class Wiki(unittest.TestCase):
 
 
 class WeeklyLint(Dispatch):
-    def test_a_tick_starts_the_wiki_lint_worker_once_a_week(self):
+    def test_a_tick_lints_the_wiki_once_a_week_as_code_and_starts_no_worker(self):
         self.seed()
         env_home = self.home
         (env_home / 'wiki').mkdir(parents=True)
+        (env_home / 'wiki' / 'index.md').write_text('# index\n')
         for _ in range(2):
             self.assertEqual(self.run_cli('tick').returncode, 0)
-        names = self.started_names()
-        self.assertEqual([n for n in names if n.endswith('wiki-lint')].__len__(), 1)
-        brief = next((env_home / 'briefs').glob('*wiki-lint*.md')).read_text()
-        self.assertIn('god-wiki lint', brief)
-        stamp = env_home / 'wiki-lint.stamp'
-        stamp.write_text('0')        # a week and more ago
+        self.assertEqual(self.starts(), [])                      # owner, 5 Dec 2026: lint is code, not an agent run
+        self.assertTrue((env_home / 'wiki-lint.txt').exists())
+        first = (env_home / 'wiki-lint.stamp').read_text()
         self.run_cli('tick')
-        self.assertEqual(len([n for n in self.started_names() if n.endswith('wiki-lint')]), 2)
+        self.assertEqual((env_home / 'wiki-lint.stamp').read_text(), first)   # not again inside the week
+        (env_home / 'wiki-lint.stamp').write_text('0')        # a week and more ago
+        self.run_cli('tick')
+        self.assertNotEqual((env_home / 'wiki-lint.stamp').read_text(), '0')
 
 
 if __name__ == '__main__':

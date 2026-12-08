@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted (build part superseded by ADR 0024)
 date: 2026-12-04
 decided-by: owner (GOD redesign grill, round 5)
 ---

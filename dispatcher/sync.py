@@ -18,23 +18,23 @@ def _argv(machine: str, path: str, dry_run: bool, itemize: bool) -> list:
     return ['rsync', flags, *(['--itemize-changes'] if itemize else []), src + slash, f'{machine}:{path}{slash}']
 
 
-def remotes(config) -> list:
-    return [m for m in config.machines if m != 'local']
+def remotes(config, skip=()) -> list:
+    return [m for m in config.machines if m != 'local' and m not in skip]
 
 
-def push(config, dry_run: bool = False) -> List[Tuple[str, str, int, str]]:
-    """Copy every sync path to every other machine. (machine, path, exit code, rsync's lines), one row per pair."""
+def push(config, dry_run: bool = False, skip=()) -> List[Tuple[str, str, int, str]]:
+    """Copy every sync path to every other machine (an offline one is skipped). (machine, path, exit code, rsync's lines), one row per pair."""
     rows = []
-    for machine in remotes(config):
+    for machine in remotes(config, skip):
         for path in config.sync:
             rows.append((machine, path, *_run(_argv(machine, path, dry_run, True))))
     return rows
 
 
-def drift(config) -> List[str]:
+def drift(config, skip=()) -> List[str]:
     """One line per path that differs on a machine, or cannot be compared; empty when every machine matches."""
     lines = []
-    for machine, path, code, text in push(config, dry_run=True):
+    for machine, path, code, text in push(config, dry_run=True, skip=skip):
         if code:
             lines.append(f'{machine}: {path}: cannot compare ({text[:120] or "exit " + str(code)})')
         elif text.strip():
@@ -42,8 +42,8 @@ def drift(config) -> List[str]:
     return lines
 
 
-def run(config, dry_run: bool = False) -> None:
-    for machine, path, code, text in push(config, dry_run):
+def run(config, dry_run: bool = False, skip=()) -> None:
+    for machine, path, code, text in push(config, dry_run, skip):
         if code:
             print(f'dispatch: sync {machine} {path}: {text[:200] or "exit " + str(code)}', file=sys.stderr, flush=True)
 

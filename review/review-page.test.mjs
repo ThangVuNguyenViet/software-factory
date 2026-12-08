@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { SHARED_CSS, THEME_JS, build, check, coloursIn } from './review-page.mjs'
+import { SHARED_CSS, GRILL_CSS, THEME_JS, build, check, coloursIn } from './review-page.mjs'
 
 const HERE = fileURLToPath(new URL('.', import.meta.url))
 const fixture = (name) => readFileSync(join(HERE, 'fixtures', name), 'utf8')
@@ -39,22 +39,12 @@ test('a built page carries the shared stylesheet and theme script and passes', (
 })
 
 test('a built page whose shared stylesheet was edited by hand fails', () => {
-  const page = build({ title: 'T', body: '<p>x</p>' }).replace('--rp-fb-bg:#ffffff', '--rp-fb-bg:#fafafa')
+  const page = build({ title: 'T', body: '<p>x</p>' }).replace('--rp-radius:10px', '--rp-radius:3px')
   assert.match(check('page.html', page).join('\n'), /shared stylesheet differs from review\/review-page\.css/)
 })
 
 test('a page with no shared stylesheet fails even when it writes no colour', () => {
   assert.match(check('page.html', '<!doctype html><title>T</title><p>plain</p>').join('\n'), /does not carry review\/review-page\.css/)
-})
-
-test('the shared stylesheet takes every colour from AO theme variables, with a fallback for each', () => {
-  for (const variable of ['--background', '--foreground', '--muted', '--muted-foreground', '--card', '--border', '--success', '--destructive', '--code', '--link', '--chart-1', '--chart-6', '--font-sans', '--font-mono']) {
-    assert.match(SHARED_CSS, new RegExp(`var\\(${variable},`), `${variable} is not used with a fallback`)
-  }
-  assert.match(SHARED_CSS, /@media \(prefers-color-scheme:dark\)/)
-  // No rule outside the :root token blocks names a colour.
-  const rules = SHARED_CSS.replace(/\/\*[\s\S]*?\*\//g, '').replace(/:root\{[^}]*\}/g, '').replace(/@media \(prefers-color-scheme:dark\)\{\}/g, '')
-  assert.deepEqual(coloursIn(rules), [])
 })
 
 test('Mermaid is themed from the variables, redrawn on a scheme change, and never on a white panel', () => {

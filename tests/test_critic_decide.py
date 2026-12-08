@@ -27,6 +27,10 @@ echo "gh $*" >> "$STUB_LOG"
 case "$*" in
   *"pr view 11 "*) echo '{"headRefOid":"'"${PR_11_HEAD}"'","headRefName":"fix/copy","additions":2,"deletions":1,"changedFiles":1,"url":"https://github.com/o/app/pull/11"}' ;;
   *"pr view 12 "*) echo '{"headRefOid":"'"${PR_12_HEAD}"'","headRefName":"feat/queue","additions":640,"deletions":90,"changedFiles":14,"url":"https://github.com/o/app/pull/12"}' ;;
+  *"pr view 13 "*) echo '{"headRefOid":"'"${PR_11_HEAD}"'","headRefName":"ci","additions":3,"deletions":1,"changedFiles":1,"files":[{"path":".github/workflows/ci.yml"}],"url":"u"}' ;;
+  *"pr view 14 "*) echo '{"headRefOid":"'"${PR_11_HEAD}"'","headRefName":"feat/x","additions":300,"deletions":1,"changedFiles":5,"files":[{"path":"a.py"}],"closingIssuesReferences":[{"number":5}],"url":"u"}' ;;
+  *"issue view 5 "*) echo '{"labels":[{"name":"step:build"}]}' ;;
+  *"api repos/o/app/compare/"*) printf '{"files":['; sep=''; for f in $(echo "$FIX_FILES" | tr ',' ' '); do printf '%s{"filename":"%s"}' "$sep" "$f"; sep=','; done; echo ']}' ;;
   *) echo "no such pr" >&2; exit 1 ;;
 esac
 """
@@ -86,7 +90,13 @@ class Base(unittest.TestCase):
             'PR_11_HEAD': SMALL_HEAD,
             'PR_12_HEAD': BIG_HEAD,
             'ORCA_AGENT_SESSION_ID': 'impl-session',
+            'PI_SETTINGS': str(self.pi_settings(['npm:pi-memory', 'npm:pi-subagents'])),
         }
+
+    def pi_settings(self, packages):
+        path = self.tmp / f'pi-settings-{len(packages)}.json'
+        path.write_text(json.dumps({'packages': packages}))
+        return path
 
     def decide(self, *args, **env):
         done = subprocess.run([str(DECIDE), *args], capture_output=True, text=True, env={**self.env, **env}, check=False)
@@ -99,7 +109,9 @@ class Base(unittest.TestCase):
         return [line for line in self.log.read_text().splitlines() if line.startswith(prefix)]
 
 
-class CriticDecide(Base):
+class FakeGod(Base):
+    """A fake GOD home (stub review-gate.mjs and queue.mjs); no tests of its own."""
+
     def setUp(self):
         super().setUp()
         self.god = self.tmp / 'god'
@@ -111,6 +123,8 @@ class CriticDecide(Base):
     def enqueue_args(self):
         return [json.loads(line[len('queue ') :]) for line in self.calls('queue ')]
 
+
+class CriticDecide(FakeGod):
     def test_small_is_recorded_with_its_reason_and_starts_nothing(self):
         code, out, err = self.decide('--pr', 'o/app#11', '--decision', 'small', '--why', 'two-line copy fix, no logic')
         self.assertEqual(code, 0, err)
@@ -158,7 +172,7 @@ class CriticDecide(Base):
         self.assertEqual(entry['critic']['status'], 'started')
         self.assertEqual(entry['critic']['dispatch'], 'ctx_00000000beef')
 
-    def test_the_same_head_again_starts_no_second_critic_and_a_new_head_is_a_new_decision(self):
+    def test_the_same_head_again_starts_no_second_critic(self):
         self.decide('--pr', 'o/app#12', '--decision', 'big', '--why', 'risky')
         code, out, err = self.decide('--pr', 'o/app#12', '--decision', 'small', '--why', 'changed my mind')
         self.assertEqual(code, 0, err)
@@ -166,10 +180,69 @@ class CriticDecide(Base):
         self.assertIn('already running', err)
         self.assertEqual(len(self.enqueue_args()), 1)
         self.assertEqual(self.ledger()[f'o/app#12@{BIG_HEAD}']['decision'], 'big')
-        code, out, _ = self.decide('--pr', 'o/app#12', '--decision', 'big', '--why', 'fixes moved the head', PR_12_HEAD=NEW_HEAD)
-        self.assertEqual(code, 0)
+
+    def test_a_new_head_keeps_the_prs_one_decision_and_starts_no_critic(self):
+        # sf#736 (owner, 7 Dec 2026: "the cap IS PER PR"): PR #669 got a fresh critic for each of three conflict-fix heads
+        self.decide('--pr', 'o/app#12', '--decision', 'big', '--why', 'risky')
+        code, out, err = self.decide('--pr', 'o/app#12', '--decision', 'big', '--why', 'merged main', PR_12_HEAD=NEW_HEAD)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(self.enqueue_args()), 1)
+        self.assertIn('one critic per PR', out)
+        entry = self.ledger()[f'o/app#12@{NEW_HEAD}']
+        self.assertEqual((entry['decision'], entry['reuse'], entry['critic']), ('big', BIG_HEAD, None))
+        code, out, err = self.decide('--pr', 'o/app#12', '--decision', 'small', '--why', 'now small', PR_12_HEAD='4' * 40)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.ledger()[f'o/app#12@{"4" * 40}']['decision'], 'big')
+        code, out, err = self.decide('--pr', 'o/app#11', '--decision', 'big', '--why', 'another PR')
+        self.assertEqual(code, 0, err)
         self.assertEqual(len(self.enqueue_args()), 2)
-        self.assertEqual(set(self.ledger()), {f'o/app#12@{BIG_HEAD}', f'o/app#12@{NEW_HEAD}'})
+
+    def test_small_over_the_size_guide_is_recorded_with_a_note(self):
+        code, _out, err = self.decide('--pr', 'o/app#12', '--decision', 'small', '--why', 'looks small to me')
+        self.assertEqual(code, 0, err)
+        self.assertIn('730 changed lines', err)
+        self.assertIn('14 files', err)
+        self.assertEqual(self.ledger()[f'o/app#12@{BIG_HEAD}']['decision'], 'small')
+        code, _out, err = self.decide('--pr', 'o/app#13', '--decision', 'small', '--why', 'a one-line CI tweak')
+        self.assertEqual(code, 0, err)
+        self.assertIn('.github/workflows/ci.yml', err)
+
+    def test_big_on_a_dispatcher_task_starts_no_critic_of_its_own(self):
+        code, out, err = self.decide('--pr', 'o/app#14', '--decision', 'big', '--why', 'new module')
+        self.assertEqual(code, 0, err)
+        self.assertIn('your own child', out)
+        self.assertEqual(self.enqueue_args(), [])
+        self.assertEqual(self.ledger()[f'o/app#14@{SMALL_HEAD}']['critic']['status'], 'child')
+
+    def test_big_on_a_dispatcher_task_without_the_reviewer_tool_queues_gods_reviewer(self):
+        # sf#755: on #717 the worker had no subagent tool and its critic ran as an improvised pi -p
+        for how, args, env in (('flag', ['--no-subagent-tool'], {}),
+                               ('not installed', [], {'PI_SETTINGS': str(self.pi_settings(['npm:pi-memory']))})):
+            with self.subTest(how=how):
+                shutil.rmtree(self.state, ignore_errors=True)
+                self.log.write_text('')
+                code, out, err = self.decide('--pr', 'o/app#14', '--decision', 'big', '--why', 'new module', *args, **env)
+                self.assertEqual(code, 0, err)
+                self.assertIn(f"QUEUED o/app#14 at {SMALL_HEAD[:8]}: no reviewer tool here; GOD's reviewer reads this head", out)
+                [enq] = self.enqueue_args()
+                at = lambda flag: enq[enq.index(flag) + 1]
+                self.assertEqual((at('--head'), at('--base-branch'), at('--model'), at('--effort')),
+                                 (SMALL_HEAD, 'origin/feat/x', 'anthropic/claude-opus-5-5', 'medium'))
+                critic = self.ledger()[f'o/app#14@{SMALL_HEAD}']['critic']
+                self.assertEqual((critic['status'], critic['task']), ('started', 'o/app#5'))   # the issue PR 14 closes
+
+    def test_a_child_critic_without_the_tool_in_the_session_becomes_gods_queued_reviewer(self):
+        # critic of #788: the verify brief's fallback runs after critic-decide recorded a child critic for the head
+        code, out, err = self.decide('--pr', 'o/app#14', '--decision', 'big', '--why', 'new module')
+        self.assertIn('your own child', out)
+        code, out, err = self.decide('--pr', 'o/app#14', '--decision', 'big', '--why', 'new module', '--no-subagent-tool')
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"QUEUED o/app#14 at {SMALL_HEAD[:8]}: no reviewer tool here; GOD's reviewer reads this head", out)
+        self.assertEqual(len(self.enqueue_args()), 1)
+        self.assertEqual(self.ledger()[f'o/app#14@{SMALL_HEAD}']['critic']['status'], 'started')
+        code, out, err = self.decide('--pr', 'o/app#14', '--decision', 'big', '--why', 'new module', '--no-subagent-tool')
+        self.assertIn('EXISTS', out)
+        self.assertEqual(len(self.enqueue_args()), 1)
 
     def test_a_small_head_can_still_be_judged_big(self):
         self.decide('--pr', 'o/app#11', '--decision', 'small', '--why', 'looked small')
@@ -193,16 +266,15 @@ class CriticDecide(Base):
         self.assertEqual(self.ledger()[f'o/app#12@{BIG_HEAD}']['critic']['dispatch'], 'ctx_0000000000aa')
         code, _out, _ = self.decide(
             '--pr',
-            'o/app#12',
+            'o/app#11',
             '--decision',
             'big',
             '--why',
             'risky',
-            PR_12_HEAD=NEW_HEAD,
             FAKE_QUEUE_OUT='Enqueued enqueue (reviewer) item null job 0123456789ab effort=medium (queue length: 1).\nHOLD item null job 0123456789ab: HOLD target=local mem_used=17.5GB',
         )
         self.assertEqual(code, 0)
-        critic = self.ledger()[f'o/app#12@{NEW_HEAD}']['critic']
+        critic = self.ledger()[f'o/app#11@{SMALL_HEAD}']['critic']
         self.assertEqual((critic['status'], critic['job']), ('queued', '0123456789ab'))
         self.assertIn('HOLD', critic['why'])
 
@@ -248,6 +320,88 @@ class CriticDecide(Base):
         self.assertEqual(code, 0, 'a refused critic does not block a retry')
         self.assertEqual(self.decide('--pr', 'app#12', '--decision', 'big', '--why', 'x')[0], 2)
         self.assertEqual(self.decide('--pr', 'o/app#99', '--decision', 'big', '--why', 'x')[0], 2, 'no head: gh knows no such PR')
+
+
+class SecondCritic(FakeGod):
+    """Owner, 6 Dec 2026 (carehub#1190 decision 3): a Must-Fix push gets one second and last critic, reading only the fix diff, when the
+    fix touches tenant access, money or a screen; any other Must-Fix push gets none. The first critic read BIG_HEAD; the fix is NEW_HEAD."""
+
+    def fix(self, files, *extra, **env):
+        env = {'PR_12_HEAD': NEW_HEAD, 'FIX_FILES': files, **env}
+        return self.decide('--pr', env.pop('pr', 'o/app#12'), '--fix-of', env.pop('base', BIG_HEAD), *extra, **env)
+
+    def test_a_fix_touching_a_screen_tenant_access_or_money_gets_one_second_critic_on_the_fix_diff(self):
+        for files, kind in (
+            ('web/src/Panel.tsx', 'screen'),
+            ('services/inbox/src/api-access.ts', 'tenant access'),
+            ('services/billing/invoice.py,README.md', 'money'),
+        ):
+            with self.subTest(kind=kind):
+                shutil.rmtree(self.state, ignore_errors=True)
+                self.log.write_text('')
+                code, out, err = self.fix(files)
+                self.assertEqual(code, 0, err)
+                self.assertIn(f'SECOND o/app#12 at 33333333: the fix touches {kind}', out)
+                [enq] = self.enqueue_args()
+                at = lambda flag: enq[enq.index(flag) + 1]
+                self.assertEqual((at('--head'), at('--base-branch')), (NEW_HEAD, 'origin/feat/queue'))
+                spec = Path(at('--spec-file')).read_text()
+                self.assertIn(f'git diff {BIG_HEAD}..{NEW_HEAD}', spec)
+                self.assertIn('second and last critic', spec)
+                entry = self.ledger()[f'o/app#12@{NEW_HEAD}']
+                self.assertEqual((entry['decision'], entry['fixOf'], entry['second']), ('big', BIG_HEAD, [kind]))
+                self.assertEqual(entry['critic']['status'], 'started')
+
+    def test_a_fix_touching_nothing_risky_gets_no_second_critic(self):
+        code, out, err = self.fix('services/inbox/src/format.py,services/inbox/test/format.test.ts')
+        self.assertEqual(code, 0, err)
+        self.assertIn('NO SECOND CRITIC o/app#12 at 33333333', out)
+        self.assertEqual(self.enqueue_args(), [])
+        entry = self.ledger()[f'o/app#12@{NEW_HEAD}']
+        self.assertEqual((entry['decision'], entry['fixOf'], entry['second'], entry['critic']), ('big', BIG_HEAD, [], None))
+
+    def test_the_second_critic_is_the_last(self):
+        self.fix('web/src/Panel.tsx')
+        code, out, err = self.fix('web/src/Panel.tsx', base=NEW_HEAD, PR_12_HEAD='4' * 40)
+        self.assertEqual(code, 0, err)
+        self.assertIn('LAST o/app#12', out)
+        self.assertEqual(len(self.enqueue_args()), 1)
+        self.assertIsNone(self.ledger()[f'o/app#12@{"4" * 40}']['critic'])
+
+    def test_the_repos_ship_json_names_its_screens_tenant_access_and_money(self):
+        repo = self.tmp / 'repo'
+        repo.mkdir()
+        (repo / 'ship.json').write_text(
+            json.dumps({'ui': {'globs': ['app/views/**']}, 'critic': {'tenant': ['services/inbox/src/app.ts'], 'money': ['lib/fees/**']}})
+        )
+        code, out, err = self.fix('web/src/Panel.tsx,lib/fees/rate.rb,services/inbox/src/app.ts', '--repo-dir', str(repo))
+        self.assertEqual(code, 0, err)
+        self.assertIn('the fix touches tenant access, money', out)
+        self.assertEqual(self.ledger()[f'o/app#12@{NEW_HEAD}']['second'], ['tenant access', 'money'])
+
+    def test_on_a_dispatcher_task_the_implementor_runs_the_second_critic_as_its_child(self):
+        code, out, err = self.fix('web/src/Panel.tsx', pr='o/app#14', base='9' * 40)
+        self.assertEqual(code, 0, err)
+        self.assertIn('your own child', out)
+        self.assertIn(f'git diff {"9" * 40}..{SMALL_HEAD}', out)
+        self.assertEqual(self.enqueue_args(), [])
+        self.assertEqual(self.ledger()[f'o/app#14@{SMALL_HEAD}']['critic']['status'], 'child')
+
+    def test_on_a_dispatcher_task_without_the_reviewer_tool_gods_reviewer_reads_the_fix_diff(self):
+        code, out, err = self.fix('web/src/Panel.tsx', '--no-subagent-tool', pr='o/app#14', base='9' * 40)
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"QUEUED o/app#14 at {SMALL_HEAD[:8]}: no reviewer tool here; GOD's reviewer reads this head", out)
+        [enq] = self.enqueue_args()
+        self.assertIn(f'git diff {"9" * 40}..{SMALL_HEAD}', Path(enq[enq.index('--spec-file') + 1]).read_text())
+        self.assertEqual(self.ledger()[f'o/app#14@{SMALL_HEAD}']['critic']['status'], 'started')
+
+    def test_a_child_second_critic_without_the_tool_becomes_gods_queued_reviewer(self):
+        self.fix('web/src/Panel.tsx', pr='o/app#14', base='9' * 40)
+        code, out, err = self.fix('web/src/Panel.tsx', '--no-subagent-tool', pr='o/app#14', base='9' * 40)
+        self.assertEqual(code, 0, err)
+        self.assertIn("QUEUED o/app#14", out)
+        [enq] = self.enqueue_args()
+        self.assertIn(f'git diff {"9" * 40}..{SMALL_HEAD}', Path(enq[enq.index('--spec-file') + 1]).read_text())
 
 
 @unittest.skipUnless((REAL_GOD / 'bin' / 'queue.mjs').exists() and shutil.which('node'), f'no GOD queue at {REAL_GOD}/bin/queue.mjs')

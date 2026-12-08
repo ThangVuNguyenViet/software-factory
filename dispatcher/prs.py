@@ -16,6 +16,11 @@ def facts(repo: str, number) -> dict:
     return json.loads(gh('pr', 'view', str(number), '-R', repo, '--json', 'headRefOid,files') or '{}')
 
 
+def info(repo: str, number) -> dict:
+    """The PR's body, head and base branch, for the test-evidence check."""
+    return json.loads(gh('pr', 'view', str(number), '-R', repo, '--json', 'headRefOid,baseRefName,body') or '{}')
+
+
 def docs_only(files) -> bool:
     """ADR 0018: only Markdown files and files under docs/ or plans/; an empty list is not docs-only."""
     paths = [f['path'] if isinstance(f, dict) else f for f in files]

@@ -11,6 +11,8 @@ import yaml
 
 from . import fmt
 
+DESIGN_ROLES = ('grill', 'prototype')     # the design session's roles (ADR 0024)
+
 GATES = ('grill', 'prototype', 'merge')          # the three owner gates (ADR 0001)
 REQUIRES = ('issue-spec', 'pr', 'preview-link', 'review-page', 'grill-page')
 KINDS = ('worker', 'owner-gate')
@@ -47,7 +49,7 @@ class Step:
 @dataclass(frozen=True)
 class Machine:
     run: Optional[str] = None       # the dispatcher Run for this machine (run_...)
-    max_workers: int = 3
+    max_workers: Optional[int] = None    # no worker-count cap; the spawn gate (RAM, CPU, disk) decides (owner, 6 Dec 2026)
     gate: Optional[str] = None      # spawn gate script; default $GOD_SPAWN_GATE or GOD's home
     wt_cap: Tuple[str, ...] = ()    # repo checkouts on this machine that `wt-cap` cleans each tick (merged, pushed, clean worktrees only)
 
@@ -58,9 +60,10 @@ class Worker:
     agent: str = 'pi'
     model: Optional[str] = 'anthropic/claude-sonnet-5-5'
     effort: Optional[str] = 'medium'
+    machine: Optional[str] = None     # where the role must run (research: the Mac, the only machine with agy); None = placement decides
 
 
-WORKER_KEYS = ('agent', 'model', 'effort')
+WORKER_KEYS = ('agent', 'model', 'effort', 'machine')
 
 
 def parse_worker(block, base: Worker, where: str) -> Worker:
@@ -85,6 +88,7 @@ class Config:
     small_context_tokens: int = 50000  # ... or whose context is under this
     format: fmt.Limits = fmt.Limits()
     retro_sample: int = 0             # #561: one merged task in this many gets a retro (0 = none); friction always does
+    judge_sample: int = 0             # #660: one merged task in this many gets the judge (0 = none)
     sync: Tuple[str, ...] = ()        # #578: paths the Mac copies to every other machine on each tick (dispatcher/sync.py)
 
     @property
@@ -93,6 +97,7 @@ class Config:
         (acceptance test, 4 Dec 2026: a test repo listed first got the fix task and the wiki-lint worker)."""
         return next((r for r in self.repos if r.endswith('/software-factory')), self.repos[0] if self.repos else '')
     max_rework: int = 3               # returns to a step (failed verify, Send back) before the task stops for the owner (#559)
+    max_spend_usd: float = 0          # #652: USD a task may spend since the owner's last reset before it stops for him (0 = no cap)
 
     @property
     def agent(self) -> str:
@@ -161,6 +166,9 @@ def parse(data: dict) -> Config:
     max_rework = data.get('max_rework', 3)
     if not isinstance(max_rework, int) or isinstance(max_rework, bool) or max_rework < 1:
         raise ConfigError('dispatcher.yaml: max_rework must be a whole number of 1 or more')
+    max_spend = data.get('max_spend_usd', 0) or 0
+    if not isinstance(max_spend, (int, float)) or isinstance(max_spend, bool) or max_spend < 0:
+        raise ConfigError('dispatcher.yaml: max_spend_usd must be a number of dollars, 0 for no cap')
     machines = data.get('machines') or {'local': {}}
     for name in machines:
         if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', name):
@@ -170,13 +178,14 @@ def parse(data: dict) -> Config:
     worker = parse_worker(block, Worker(), 'worker')
     roles = {role: parse_worker(own, worker, f'worker.roles.{role}') for role, own in per_role.items()}
     return Config(repos=tuple(data.get('repos') or ()), steps=tuple(steps), worker=worker, roles=roles,
-                  machines={m: Machine(run=(v or {}).get('run'), max_workers=(v or {}).get('max_workers', 3), gate=(v or {}).get('gate'),
+                  machines={m: Machine(run=(v or {}).get('run'), max_workers=(v or {}).get('max_workers'), gate=(v or {}).get('gate'),
                                          wt_cap=tuple((v or {}).get('wt_cap') or ()))
                             for m, v in machines.items()},
                   warm_minutes=(data.get('resume') or {}).get('warm_minutes', 60),
                   small_context_tokens=(data.get('resume') or {}).get('small_context_tokens', 50000),
-                  format=fmt.Limits.from_dict(data.get('format')), max_rework=max_rework, sync=tuple(data.get('sync') or ()),
-                  retro_sample=int((data.get('retro') or {}).get('sample', 0)))
+                  format=fmt.Limits.from_dict(data.get('format')), max_rework=max_rework, max_spend_usd=max_spend, sync=tuple(data.get('sync') or ()),
+                  retro_sample=int((data.get('retro') or {}).get('sample', 0)),
+                  judge_sample=int((data.get('judge') or {}).get('sample', 0)))
 
 
 def load_config(path=None) -> Config:
@@ -269,6 +278,11 @@ def next_action(task, config: Config, now: float = 0.0):
         return Wait('stopped for the owner (needs:owner): Send back, Hold or Close on the card')
     if len(task.returns) >= config.max_rework and not (step.kind == 'owner-gate' and step.gate in task.approvals):
         return StopTask(task.returns)
+    # #652, Warp's circuit breaker: runaway spend stops the task for the owner like runaway rework; his Send back starts the count again
+    if config.max_spend_usd and getattr(task, 'spend_usd', 0) >= config.max_spend_usd and not (step.kind == 'owner-gate' and step.gate in task.approvals):
+        return StopTask((f'spend: ${task.spend_usd:.2f} since the last reset, over the ${config.max_spend_usd:g} cap',))
+    if not applies(step, task.ui):      # paino#144 sat at prototype after its ui marking was cleared (6 Dec 2026)
+        return Move(resolve_next(config, step, task.ui), f'{step.name} is for UI work and this task has no screens')
     if task.docs_only and step.name in ('verify', 'merge-gate'):
         return Merge('docs-only PR (ADR 0018)')
     if step.role == 'prototype' and 'prototype' in task.approvals:
@@ -281,7 +295,7 @@ def next_action(task, config: Config, now: float = 0.0):
             return Move(resolve_next(config, step, task.ui), f'{step.gate} approved')
         if missing:
             return Wait(f'{step.name} needs {", ".join(missing)}')
-        if step.gate == 'grill' and not task.workers:
+        if step.gate == 'grill' and task.design is None:
             return StartWorker('grill', step.name)      # the primary thread runs the grill (ADR 0019)
         if step.gate == 'grill' and not met(task, 'grill-page'):
             return Wait('the grill thread has not said its page is up (dispatch grill-ready)')
@@ -292,10 +306,10 @@ def next_action(task, config: Config, now: float = 0.0):
         return Wait('a worker-start was not confirmed; check Orca and fix the workers block by hand')
     if step.role == 'verifier':
         return _verify(task, config, step)
-    if not task.workers:
-        return StartWorker(step.role, step.name)
-    # a non-primary worker of this role gets the message (warm rule, ADR 0014); everything else goes to the primary thread (ADR 0019)
-    ref = next((w for w in reversed(task.workers[1:]) if w.role == step.role), task.primary)
+    # ADR 0024: the design session serves the design steps; the build starts the ticket's one implementor, fresh, briefed from the issue
+    ref = task.design if step.role in DESIGN_ROLES else task.implementor
+    if ref is None:
+        return StartWorker(step.role if step.role in DESIGN_ROLES else 'build', step.name)
     if ref.done or step.role in ref.finished:
         return Move(resolve_next(config, step, task.ui), f'{step.role} done')
     if step.name in ref.sent:
@@ -304,17 +318,25 @@ def next_action(task, config: Config, now: float = 0.0):
 
 
 def _verify(task, config: Config, step: Step):
-    """The implementor's critic-decide decides whether verify runs; a verifier runs again only when the patch-id changed (ADR 0005)."""
+    """One primary thread per task (ADR 0019, owner 5 Dec 2026: "a bunch of sessions" per task): verify never starts a session of its own.
+    The implementor's critic-decide decides whether verify runs; for a big PR the primary thread runs the independent critic as its child
+    (a fresh subagent or child worker on the frozen head), fixes the Must-Fix and reports `worker-done --role verifier`, which records the
+    patch it verified. A changed patch is verified again (ADR 0005), except a conflict fix of a verified PR: one critic per PR (owner,
+    7 Dec 2026, sf#736: "the cap IS PER PR"), so the warm worker's merge of main gets no new critic and the PR merges on the standing Merge."""
+    primary = task.implementor
+    if task.artifacts.get('conflict-fix'):     # owner, 7 Dec 2026: a merge-conflict fix is no change; it was verified before the Merge
+        return Move(resolve_next(config, step, task.ui), 'conflict fix: nothing changed, no critic')
     if task.critic is None:
-        builder = next((w for w in reversed(task.workers) if w.role == 'build'), None)
-        if builder and 'verify' not in builder.sent:   # acceptance, 4 Dec 2026: PRs sat at verify; tell the implementor once
-            return ResumeWorker(builder, 'verify', 'build')
+        if primary and 'critic-decide' not in primary.sent:   # acceptance, 4 Dec 2026: PRs sat at verify; tell the implementor once
+            return ResumeWorker(primary, 'critic-decide', 'build')
         return Wait('verify waits for critic-decide on the PR')
     if task.critic == 'small':
         return Move(resolve_next(config, step, task.ui), 'critic-decide: small, no verify')
-    same = [w for w in task.workers if w.role == step.role and w.patch_id == task.patch]
-    if any(w.done for w in same):
+    if task.patch and task.artifacts.get('verified-patch') == task.patch:
         return Move(resolve_next(config, step, task.ui), 'verified this patch')
-    if same:
-        return Wait('verifier running on this patch')
-    return StartWorker(step.role, step.name)
+    if primary is None:
+        return StartWorker('build', step.name)     # no implementor: one starts, briefed from the ledger (ADR 0023, 0024)
+    told = f'verify:{(task.patch or "")[:12]}'
+    if told in primary.sent:
+        return Wait('the primary thread is running the critic on this patch')
+    return ResumeWorker(primary, told, 'build')

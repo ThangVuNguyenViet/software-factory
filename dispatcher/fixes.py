@@ -8,7 +8,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import subprocess
+import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Optional
 
 from . import ledger
@@ -92,11 +95,57 @@ def existing(repo: str, failure: Failure) -> Optional[int]:
     return None
 
 
-def file(repo: str, failure: Failure, log: str, task_id: Optional[str]) -> tuple[Optional[int], bool]:
-    """(issue number, filed): the open fix issue for this signature, or a new one. A failure of the same signature files once."""
+def closed_unloaded(repo: str, failure: Failure, running: str, code_root: Path) -> Optional[int]:
+    """The closed fix issue for this signature whose closing merge is not in `running`, else None (#654). A fix issue closes the moment
+    its fix merges, while the dispatcher runs the code it loaded until it restarts; a repeat in that gap is the fixed failure. Only the
+    most recent closed issue of the signature counts. Closed by hand (no PR), every closing merge already in `running` (the fix ran and
+    failed), or a gh error: None, so the failure files as before. A merge commit unknown to the local clone is not loaded."""
+    try:
+        out = ledger.gh('issue', 'list', '-R', repo, '--state', 'closed', '--label', FIX, '--limit', '200', '--json', 'number,body,labels')
+        mark = f'{MARK}{failure.signature} -->'
+        found = [i['number'] for i in json.loads(out or '[]')
+                 if FIX in [l['name'] for l in i.get('labels', [])] and mark in (i.get('body') or '')]
+        if not found:
+            return None
+        number = max(found)
+        refs = json.loads(ledger.gh('issue', 'view', str(number), '-R', repo, '--json', 'closedByPullRequestsReferences') or '{}')
+        merges = []
+        for pr in refs.get('closedByPullRequestsReferences') or []:
+            where = pr.get('repository') or {}
+            pr_repo = f'{where["owner"]["login"]}/{where["name"]}' if where.get('name') and (where.get('owner') or {}).get('login') else repo
+            view = json.loads(ledger.gh('pr', 'view', str(pr['number']), '-R', pr_repo, '--json', 'mergeCommit') or '{}')
+            merges += [(view.get('mergeCommit') or {}).get('oid')]
+    except (ledger.GhError, ValueError, KeyError, TypeError):
+        return None
+    merges = [m for m in merges if m]
+    if any(not _contains(code_root, running, m) for m in merges):
+        return number
+    return None
+
+
+def _contains(code_root: Path, running: str, commit: str) -> bool:
+    """`commit` is in the code at `running` (an ancestor of it). A commit the clone does not have is not."""
+    done = subprocess.run(['git', '-C', str(code_root), 'merge-base', '--is-ancestor', commit, running], capture_output=True, check=False)
+    return done.returncode == 0
+
+
+def file(repo: str, failure: Failure, log: str, task_id: Optional[str], running: Optional[str] = None,
+         code_root: Optional[Path] = None, state: Optional[Path] = None) -> tuple[Optional[int], str]:
+    """(issue number, 'filed' | 'known' | 'not-loaded'): the open fix issue for this signature, or a new one. A failure of the same
+    signature files once. With `state`, the dispatcher's own record (<state>/filed.json) answers first: a signature filed in the last
+    24 hours is known, whatever GitHub's search shows (it lags a new issue by seconds) or whether that issue was folded and closed
+    (sf#731)."""
+    record = _filed(state)
     found = existing(repo, failure)
     if found:
-        return found, False
+        return found, 'known'
+    if running and code_root:
+        fixed = closed_unloaded(repo, failure, running, code_root)
+        if fixed:
+            return fixed, 'not-loaded'
+    was = record.get(failure.signature) or {}
+    if was.get('issue') and time.time() - float(was.get('at') or 0) < FILE_EVERY and not _fixed_by_pr(repo, int(was['issue'])):
+        return int(was['issue']), 'known'       # filed today: still open (the search lags) or folded; a merged fix that failed files again
     ledger.ensure_label(repo, FIX)
     labels = [FIX]
     if failure.factory:
@@ -112,4 +161,32 @@ def file(repo: str, failure: Failure, log: str, task_id: Optional[str]) -> tuple
         args += ['--label', l]
     out = ledger.gh(*args)
     m = re.search(r'/issues/(\d+)', out or '')
-    return (int(m.group(1)) if m else None), True
+    number = int(m.group(1)) if m else None
+    if state is not None and number:
+        record[failure.signature] = {'issue': number, 'at': time.time()}
+        try:
+            Path(state).mkdir(parents=True, exist_ok=True)
+            (Path(state) / 'filed.json').write_text(json.dumps(record, indent=1, sort_keys=True) + '\n')
+        except OSError:
+            pass
+    return number, 'filed'
+
+
+FILE_EVERY = 24 * 3600      # one fix issue per failure signature a day at most (sf#731)
+
+
+def _fixed_by_pr(repo: str, number: int) -> bool:
+    """The issue was closed by a merged PR (its fix ran, since closed_unloaded let it through, and the failure came back). Open, folded
+    (closed by hand) or a gh error: False."""
+    try:
+        got = json.loads(ledger.gh('issue', 'view', str(number), '-R', repo, '--json', 'state,closedByPullRequestsReferences') or '{}')
+    except (ledger.GhError, ValueError):
+        return False
+    return str(got.get('state', '')).upper() == 'CLOSED' and bool(got.get('closedByPullRequestsReferences'))
+
+
+def _filed(state: Optional[Path]) -> dict:
+    try:
+        return json.loads((Path(state) / 'filed.json').read_text()) if state is not None else {}
+    except (OSError, ValueError):
+        return {}

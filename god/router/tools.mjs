@@ -5,19 +5,32 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 
-export const FRONT_DESK_TOOLS = ['orca', 'gh', 'dispatch', 'relay_report', 'wiki', 'router_log']
+export const FRONT_DESK_TOOLS = ['orca', 'gh', 'dispatch', 'shell', 'relay_report', 'wiki', 'router_log']
 
-// Deny-lists (owner, 3 Dec: block only what runs arbitrary commands or starts workers outside the dispatcher).
-const START = 'workers start only through the dispatcher: file the request as an issue labelled step:grill (gh issue create) and the next tick starts it.'
+// Deny-lists (owner, 7 Dec 2026, replacing 3 Dec): GOD checks things itself and starts quick workers in its own Run; only GUI control,
+// bare worktrees (Orca makes them with a worker) and agent-starting automations stay out. Merges and his gates are refused in every tool.
 export function deniedOrca(args) {
   // words without flags; a flag's value may sit among them, so verbs are matched as neighbours anywhere, not by position
   const w = args.filter((a) => !String(a).startsWith('-')).map(String)
   const pair = (a, bs) => w.some((x, i) => x === a && bs.includes(w[i + 1]))
-  const lead = w.slice(0, 2).find((x) => ['terminal', 'agent', 'computer'].includes(x))
-  if (lead) return `orca ${lead} is not available to the front desk: ${START}`
-  if (pair('worktree', ['create'])) return `orca worktree create is not available to the front desk: ${START}`
-  if (pair('orchestration', ['worker-start', 'dispatch'])) return `orca orchestration worker-start and dispatch are not available to the front desk: ${START}`
-  if (pair('automations', ['create', 'run', 'edit', 'update'])) return `orca automations create, run and edit are not available to the front desk (they start agents): ${START}`
+  if (w.slice(0, 2).includes('computer')) return 'orca computer is not available to the front desk.'
+  if (pair('worktree', ['create'])) return 'orca worktree create is not available: start a worker with --worktree new-child and Orca makes it.'
+  if (pair('automations', ['create', 'run', 'edit', 'update'])) return 'orca automations create, run and edit are not available to the front desk (they start agents on a schedule).'
+  return null
+}
+// The shell is for checks and quick ops (curl a page, ps, logs, git status, restarting a page). Merges, pushes to main, the owner's
+// gates and deleting work are his or the dispatcher's, never a chat command.
+const SHELL_DENY = [
+  [/\bgh\s+(?:[^|;&]*\s)?pr\s+merge\b/, 'merges belong to the Merge button on the review page'],
+  [/\bgh\s+(?:[^|;&]*\s)?api\b/, 'gh api is not available'],
+  [/\bship\s+merge\b/, 'merges belong to the Merge button on the review page'],
+  [/\bgit\s+push\b/, 'pushes go through a worker and its PR'],
+  [/\bdispatch\b[^|;&]*\s(?:approve|review-answer|tick|loop)\b/, 'gates, ticks and the loop belong to the dispatcher and the owner'],
+  [/\brm\s+-[a-z]*r/, 'deleting folders is not a chat command'],
+  [/\b(?:git\s+worktree\s+(?:add|remove)|gh\s+repo\s+delete)\b/, 'worktrees and repos are Orca\'s and the owner\'s'],
+]
+export function deniedShell(command) {
+  for (const [re, why] of SHELL_DENY) if (re.test(String(command))) return `not from the shell: ${why}.`
   return null
 }
 export function deniedGh(args) {
@@ -31,10 +44,12 @@ export function deniedGh(args) {
 
 // bin/dispatch verbs the front desk may run. Gates, merges and ticks belong to the dispatcher and the owner's buttons; the state
 // directory and config are fixed to GOD's home so a call can never point the dispatcher somewhere else.
-export const DISPATCH_VERBS = ['status', 'reply', 'adopt', 'state', 'post-cards', 'event']
+// owner, 7 Dec 2026: every verb SOUL.md names works (it named sessions, route, file-change and session, and the tool refused them)
+export const DISPATCH_DENIED = ['approve', 'review-answer', 'tick', 'loop', 'ensure-loop', 'launchd', 'review-serve', 'ask-serve', 'adopt-merge']
 export function deniedDispatch(args) {
   const verb = String(args[0] ?? '')
-  if (!DISPATCH_VERBS.includes(verb)) return `dispatch ${verb || '(no verb)'} is not available to the front desk; allowed: ${DISPATCH_VERBS.join(', ')}.`
+  if (!verb || verb.startsWith('-')) return 'dispatch needs a verb first.'
+  if (DISPATCH_DENIED.includes(verb)) return `dispatch ${verb} is not available to the front desk: gates, merges, ticks and the loop are the owner's and the dispatcher's.`
   if (args.some((a) => /^--(state|config)(=|$)/.test(String(a)))) return 'dispatch --state and --config are fixed to GOD\'s home.'
   return null
 }
@@ -159,6 +174,12 @@ export function createTools({ home, sf, python, run, now = () => Date.now(), env
     if (deny) return { status: 'denied', error: deny }
     return out(await run('gh', args, { cwd: home }))
   }
+  async function shell({ command }) {
+    const deny = deniedShell(command)
+    if (deny) return { status: 'denied', error: deny }
+    const r = await run('bash', ['-lc', String(command)], { cwd: home })      // the run's own timeout (3 minutes) bounds it
+    return { code: r.code, stdout: String(r.stdout).slice(-20000), stderr: String(r.stderr).slice(-4000) }
+  }
   async function dispatch({ args, stdin }) {
     const deny = deniedDispatch(args)
     if (deny) return { status: 'denied', error: deny }
@@ -252,5 +273,5 @@ export function createTools({ home, sf, python, run, now = () => Date.now(), env
     return { status: 'posted', target, message: m.id, bytes: post.bytes, attached: post.attach, warnings }
   }
 
-  return { orca, gh, dispatch, relay_report, wiki, router_log }
+  return { orca, gh, dispatch, shell, relay_report, wiki, router_log }
 }

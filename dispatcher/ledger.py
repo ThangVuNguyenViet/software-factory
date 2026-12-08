@@ -1,4 +1,6 @@
-"""The task ledger on GitHub issues (ADR 0002): labels step:<name>, approved:<gate>, ui; workers and artifacts in one comment block.
+"""The task ledger on GitHub issues (ADR 0002): labels step:<name>, approved:<gate>; workers and artifacts in one comment block.
+Labels read as triggers are only those in TRIGGER_LABELS (tests/test_dispatch_labels.py fails on any other): whether a task has screens is
+read from facts (dispatcher/ui.py), never from the `ui` label, which is written for people to see.
 The tracker is the truth; nothing here is cached between ticks. The only writer of step labels is move().
 
 A gate counts as approved only with both halves (spec: "each backed by an answer comment"): the approved:<gate> label and an
@@ -13,9 +15,10 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Optional, Tuple
 
-from . import retro as retromod, steps as stepmod
+from . import metrics, retro as retromod, shouldfix as shouldfixmod, steps as stepmod, ui as uimod
 
 WORKERS_MARK = '<!-- dispatch:workers -->'
+DESIGN_ROLES = stepmod.DESIGN_ROLES
 STATE_MARK = '<!-- dispatch:state -->'   # a state comment (ADR 0023)
 STATE_AT = re.compile(r'^State at ([\w-]+)')
 PENDING = 'pending'          # WorkerRef.dispatch while worker-start runs; a tick that finds it starts nothing
@@ -24,9 +27,12 @@ ARRIVAL = re.compile(r'^dispatch: \S+ -> (\S+):')
 RETURN = re.compile(r'^dispatch: (\S+) -> (\S+): ?(.*)', re.S)
 SENDBACK = re.compile(r'^Owner answered "Send back"[.:]?\s*(.*)', re.S)
 RESET = 'Rework count reset by owner.'
+LOST_MARK = 'dispatch: resumed:'   # the tick replaced a lost worker (sf#702); each counts toward the rework cap, so a loop stops
+OWNER_ANSWER = re.compile(r'^Owner answered "([^"]+)"')
 STOPPED = 'needs:owner'
 ASK_MARK = '<!-- dispatch:ask id='
 ASK_ANSWER_MARK = '<!-- dispatch:ask-answer id='
+TRIGGER_LABELS = ('step:', 'on:', 'approved:', 'pin', 'fix', 'separate', 'friction', 'retro', STOPPED)   # friction, retro: ADR 0025   # prefixes and names parse_task may read
 
 
 class GateRefused(Exception):
@@ -58,7 +64,7 @@ class Task:
     title: str
     body: str
     step: str                     # label step:<name>
-    ui: bool
+    ui: bool                      # decided by code (dispatcher/ui.py): the design session or the PR's files, never a label
     approvals: frozenset          # labels approved:<gate>
     workers: Tuple[WorkerRef, ...] = ()
     artifacts: dict = field(default_factory=dict)   # pr, preview-link, review-page
@@ -75,19 +81,38 @@ class Task:
     machine: Optional[str] = None   # label on:<machine>, written at the first build start (ADR 0008)
     states: Tuple[dict, ...] = ()   # state comments, oldest first: {at, text} (ADR 0023)
     pinned: bool = False            # label pin: the Mac only
+    separate: bool = False          # label separate: the owner keeps it out of an open task's scope (fold.py)
     fix: bool = False               # label fix: a failure issue (#560); a failure inside its run files nothing
     friction: Tuple[str, ...] = ()  # why the task was hard (dispatcher/retro.py); read from the issue
     retro: bool = False             # a retro task: label retro; it gets no retro of its own
     returns: Tuple[str, ...] = ()   # why each return to an earlier step happened since the owner last reset the count (#559)
     stopped: bool = False           # label needs:owner: the task hit max_rework and waits for the owner
+    spend_usd: float = 0.0          # #652: USD the task's sessions spent since the owner last reset the count (their Spend lines)
+    held: bool = False              # the owner's newest answer on one of its pages is Hold: nothing is resumed for it (sf#702)
     asks: Tuple[dict, ...] = ()     # questions a worker put on the issue with `dispatch ask` (a comment with the ask marker), oldest first
     ask_answers: frozenset = frozenset()   # ids of those asks the owner has answered (an ask-answer comment)
     error: Optional[str] = None   # the issue could not be read (a broken workers block); the task does nothing
+    seen: str = ''                # what the tick read of the issue (updatedAt, labels, comment count, newest comment), for the change gate
+    notes: Tuple[str, ...] = ()     # bodies of the comments a person or a session wrote; the dispatcher's own are left out (ADR 0030)
+    last_move: Tuple[str, ...] = ()   # (from, to, note) of the newest "dispatch: a -> b: note" comment: what changed, for a worker message
+    should_fix: Optional[dict] = None   # the critic's Should-Fix list the implementor recorded (dispatcher/shouldfix.py), filed after the merge
+
+    @property
+    def design(self) -> Optional[WorkerRef]:
+        """The design session (ADR 0024): grill, research, prototype, spec, /to-tickets. It ends when the approved issue is filed."""
+        return next((w for w in self.workers if w.role in DESIGN_ROLES), None)
+
+    @property
+    def implementor(self) -> Optional[WorkerRef]:
+        """The ticket's one implementor (ADR 0024), started fresh at build; every later message for the ticket goes to it."""
+        # a task in flight from before ADR 0024: the design session that was told to build stays its implementor (no second session)
+        return next((w for w in self.workers if w.role == 'build'), None) \
+            or next((w for w in self.workers if w.role in DESIGN_ROLES and ('build' in w.sent or 'build' in w.finished)), None)
 
     @property
     def primary(self) -> Optional[WorkerRef]:
-        """The task's primary thread (ADR 0019): the first worker, started at the grill and kept for the whole task."""
-        return self.workers[0] if self.workers else None
+        """Who the task's messages go to now: the implementor once the build started, before that the design session (ADR 0024)."""
+        return self.implementor or self.design or (self.workers[0] if self.workers else None)
 
     def session_name(self, ref: WorkerRef) -> str:
         return f'{self.repo.split("/")[1]}-{self.number}-{ref.role}'
@@ -101,14 +126,67 @@ def gh(*args) -> str:
 
 
 def parse_block(comments) -> Tuple[tuple, dict, Optional[int]]:
+    """The task's workers block. An issue that got two (a write from a stale copy of the task, carehub#1162, 5 Dec 2026) reads as one:
+    the workers of every block in order, each dispatch once, and the artifacts merged; the first comment stays the one written."""
+    workers, artifacts, first = [], {}, None
     for c in comments:
         if WORKERS_MARK in c.get('body', ''):
             m = re.search(r'```json\n(.*?)\n```', c['body'], re.S)
             data = json.loads(m.group(1)) if m else {}
             cid = re.search(r'issuecomment-(\d+)', c.get('url', ''))
-            workers = tuple(WorkerRef(**{**w, 'sent': tuple(w.get('sent', ())), 'finished': tuple(w.get('finished', ()))}) for w in data.get('workers', []))
-            return workers, data.get('artifacts', {}), int(cid.group(1)) if cid else None
-    return (), {}, None
+            if first is None:
+                first = int(cid.group(1)) if cid else None
+            seen = {w.dispatch for w in workers}
+            workers += [WorkerRef(**{**w, 'sent': tuple(w.get('sent', ())), 'finished': tuple(w.get('finished', ()))})
+                        for w in data.get('workers', []) if w.get('dispatch') not in seen]
+            artifacts.update(data.get('artifacts', {}))
+    return tuple(workers), artifacts, first
+
+
+PARENT = re.compile(r'\bparent\s+#(\d+)\b', re.I)
+
+
+def parent_of(task) -> Optional[int]:
+    """The parent issue a /to-tickets child names ("parent #1153")."""
+    m = PARENT.search(f'{task.title}\n{task.body}')
+    return int(m.group(1)) if m else None
+
+
+LISTED = re.compile(r'^\s*[-*]\s*#(\d+)\b', re.M)
+
+
+def listed_children(tasks, repo: str, but=None) -> set:
+    """Issue numbers that an open issue in `repo` lists on a list line ('- #1202 Outbound layer'): planned children (ADR 0030). Only
+    list lines count, the shape `file-change --parent` and /to-tickets write, so a number named in passing shields nothing. `but`: the
+    issue's own number, whose body never makes it its own child."""
+    out = set()
+    for t in tasks:
+        if t.repo == repo and t.number != but:
+            out |= {int(n) for n in LISTED.findall(t.body or '')}
+    return out
+
+
+def planned_child(task, tasks) -> bool:
+    """A planned child of a design issue (ADR 0030): it names its parent ('parent #1201'), or an open issue in its repo lists it on a
+    list line. Never routed or folded: sending it back to the session that split it would undo a split the owner approved."""
+    return parent_of(task) is not None or task.number in listed_children(tasks, task.repo, but=task.number)
+
+
+def trackers(tasks) -> set:
+    """Ids of /to-tickets parents: an issue whose body lists child issues that name it as their parent is a tracker, not a task
+    (carehub#1153, 5 Dec 2026). The children run; the parent stays off the queue."""
+    out = set()
+    for t in tasks:
+        listed = {int(n) for n in re.findall(r'#(\d+)', t.body or '')}
+        if t.artifacts.get('tracker') or any(c.repo == t.repo and c.number in listed and parent_of(c) == t.number for c in tasks):
+            out.add(t.id)       # once a tracker, always (its block says so): its last ticket merging must not make it a task again
+    return out
+
+
+def finished_trackers(tasks) -> list:
+    """Trackers whose every ticket is merged or closed (no open child left): their design session ends (ADR 0026)."""
+    open_kids = {(c.repo, parent_of(c)) for c in tasks if parent_of(c)}
+    return [t for t in tasks if t.id in trackers(tasks) and t.artifacts.get('tracker') and (t.repo, t.number) not in open_kids]
 
 
 def parse_asks(comments) -> Tuple[tuple, frozenset]:
@@ -140,11 +218,18 @@ def parse_states(comments) -> tuple:
     return tuple(found)
 
 
-def write_state(task: Task, at: str, decided: str, done: str, next_: str, notes: str = '', today: Optional[str] = None) -> Task:
-    """The state comment (ADR 0023): what was decided (the owner's words), what is done, what is next, what a new session must know."""
+def write_state(task: Task, at: str, decided: str, done: str, next_: str, notes: str = '', today: Optional[str] = None, spend: str = '') -> Task:
+    """The state comment (ADR 0023): what was decided (the owner's words), what is done, what is next, what a new session must know.
+    spend: the writing session's Spend line (#652, metrics.spend_line), its tokens and USD so far, read by the metrics and the spend cap."""
     lines = [f'State at {at}, {today or time.strftime("%Y-%m-%d")}.', f'Decided: {decided}', f'Done: {done}', f'Next: {next_}']
     if notes:
         lines.append(f'Notes: {notes}')
+    sessions = [f'{name} {ref.dispatch} on {ref.machine}' for name, ref in (('design', task.design), ('implementor', task.implementor))
+                if ref and ref.dispatch != PENDING]
+    if sessions:        # ADR 0024: the owner's deep dive into either session starts from this line (Orca's worker list, or the review page's Open in Orca)
+        lines.append(f'Sessions: {", ".join(sessions)}.')
+    if spend:
+        lines.append(spend)
     gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', STATE_MARK + '\n' + '\n'.join(lines))
     return replace(task, states=task.states + ({'at': at, 'text': '\n'.join(lines)},))
 
@@ -157,23 +242,43 @@ def gates_without_state(task: Task) -> list:
 
 
 def promote(task: Task, ref: WorkerRef, old: WorkerRef) -> Task:
-    """A fresh session replaces the primary thread that is gone (ADR 0023): it goes first and keeps what the old one reported done."""
+    """A fresh session replaces a design session or implementor that Orca says is gone (ADR 0023, 0024): it takes the old one's place
+    in the block and keeps what the old one reported done."""
     new = replace(ref, finished=old.finished)
-    rest = tuple(w for w in task.workers if w.dispatch not in (old.dispatch, ref.dispatch))
-    return write_workers(task, (new,) + rest)
+    out = []
+    for w in task.workers:
+        if w.dispatch == old.dispatch:
+            out.append(new)
+        elif w.dispatch != ref.dispatch:
+            out.append(w)
+    return write_workers(task, tuple(out))
+
+
+CONFLICT_NOTE = 'merge conflict with main'          # #622/#633: merge-gate -> build when the approved PR conflicts with main
+HEAD_MOVED_NOTE = 'the head moved before the merge'  # merge-gate -> verify when the PR moved under the merge
+# the dispatcher's own returns, never an owner decision: the owner's answers stand and they count toward no rework cap (owner, 6 Dec 2026:
+# no cap on conflict hand-backs)
+GUARD_NOTES = ('set without approval', 'has no approved prototype', CONFLICT_NOTE, HEAD_MOVED_NOTE)
 
 
 def answered_gates(comments, config: stepmod.Config) -> set:
-    """Gates with an answer comment newer than the task's last arrival at the gate's step."""
-    arrived, answered = {}, {}
+    """Gates whose newest answer comment still stands: no return to the gate's step or an earlier one came after it (a Send back, a
+    Change, a failed verify). An answer from an earlier visit to the gate passes nothing; an answer given ahead of the gate (the design
+    session approves the prototype too, ADR 0021) stands when the task arrives there. Acceptance, 5 Dec 2026: the arrival rule threw
+    that design-session approval away one tick after the task passed the prototype gate, and the build went back to the prototype."""
+    order = {s.name: i for i, s in enumerate(config.steps)}
+    gate_step = {s.gate: s.name for s in config.steps if s.kind == 'owner-gate'}
+    answered, backs = {}, []
     for n, c in enumerate(comments):
         body = c.get('body', '')
-        if ARRIVAL.match(body):
-            arrived[ARRIVAL.match(body).group(1)] = n
         if ANSWER.match(body):
             answered[ANSWER.match(body).group(1)] = n
-    gate_step = {s.gate: s.name for s in config.steps if s.kind == 'owner-gate'}
-    return {g for g, n in answered.items() if g in gate_step and n > arrived.get(gate_step[g], -1)}
+        moved = RETURN.match(body)
+        if moved and moved.group(1) in order and moved.group(2) in order and order[moved.group(2)] < order[moved.group(1)] \
+                and not any(g in moved.group(3) for g in GUARD_NOTES):
+            backs.append((n, order[moved.group(2)]))
+    return {g for g, n in answered.items() if g in gate_step
+            and not any(m > n and to <= order.get(gate_step[g], -1) for m, to in backs)}
 
 
 def returns_of(comments, config: stepmod.Config) -> tuple:
@@ -188,13 +293,29 @@ def returns_of(comments, config: stepmod.Config) -> tuple:
         moved, sent = RETURN.match(body), SENDBACK.match(body)
         if moved and moved.group(3).strip() == 'owner Send back':
             continue                    # the owner's Send back comment already counted this return
+        if moved and moved.group(3).strip().startswith((CONFLICT_NOTE, HEAD_MOVED_NOTE)):
+            continue                    # main moved, not the work: never a rework round
         if moved:
             src = config.step(moved.group(1))
             if src and moved.group(2) in (src.rework, src.on_fail):
                 found.append(moved.group(3).strip() or f'{moved.group(1)} sent back to {moved.group(2)}')
         elif sent:
             found.append(re.sub(r'^>\s*', '', sent.group(1).strip().splitlines()[0]) if sent.group(1).strip() else 'sent back by the owner')
+        elif body.startswith(LOST_MARK):
+            found.append(body[len('dispatch: '):].splitlines()[0])
     return tuple(found)
+
+
+def held_of(comments) -> bool:
+    """The owner's newest answer on one of the task's pages (an 'Owner answered "<label>"' comment) is Hold, and he has not reset since."""
+    for c in reversed(comments):
+        body = c.get('body', '').strip()
+        if body == RESET:
+            return False
+        answer = OWNER_ANSWER.match(body)
+        if answer:
+            return answer.group(1) == 'Hold'
+    return False
 
 
 def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) -> Optional[Task]:
@@ -205,25 +326,71 @@ def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) 
     config = config or stepmod.load_config()
     comments = issue.get('comments', [])
     task = Task(id=f'{repo}#{issue["number"]}', repo=repo, number=issue['number'], title=issue.get('title', ''),
-                body=issue.get('body') or '', step=steps[0], ui='ui' in labels, step_labels=steps,
-                stopped=STOPPED in labels, returns=returns_of(comments, config),
-                machine=next((l[3:] for l in labels if l.startswith('on:')), None), pinned='pin' in labels, fix='fix' in labels,
-                friction=tuple(retromod.friction(comments, labels)), retro='retro' in labels,
+                body=issue.get('body') or '', step=steps[0], ui=False, step_labels=steps,
+                stopped=STOPPED in labels, held=held_of(comments), returns=returns_of(comments, config), spend_usd=metrics.spend_since_reset(comments),
+                machine=next((l[3:] for l in labels if l.startswith('on:')), None), pinned='pin' in labels, separate='separate' in labels, fix='fix' in labels,
+                friction=tuple(retromod.friction(comments, labelled='friction' in labels)),
+                retro='retro' in labels or bool(re.search(r'^From: retro\b', issue.get('body') or '', re.M)),
                 approvals=frozenset(l[9:] for l in labels if l.startswith('approved:')) & answered_gates(comments, config))
     try:
         workers, artifacts, cid = parse_block(comments)
     except (ValueError, TypeError, AttributeError) as err:
         return replace(task, error=f'workers block is unreadable ({err}); fix the comment by hand')
     asks, answered = parse_asks(comments)
-    return replace(task, workers=workers, artifacts=artifacts, seen_artifacts=dict(artifacts), seen_workers=workers, workers_comment=cid,
-                   states=parse_states(comments), asks=asks, ask_answers=answered)
+    moves = [RETURN.match(c.get('body', '')) for c in comments]
+    moves = [m for m in moves if m]
+    seen = json.dumps([issue.get('updatedAt') or '', sorted(labels), len(comments), (comments[-1].get('url') or '') if comments else '',
+                       [w.__dict__ for w in workers], artifacts], default=str)     # the workers block is edited in place
+    return replace(task, seen=seen, last_move=(moves[-1].group(1), moves[-1].group(2), moves[-1].group(3).strip()[:600]) if moves else (), workers=workers, artifacts=artifacts, seen_artifacts=dict(artifacts), seen_workers=workers, workers_comment=cid,
+                   ui=uimod.from_artifacts(artifacts),
+                   states=parse_states(comments), asks=asks, ask_answers=answered, notes=notes_of(comments),
+                   should_fix=shouldfixmod.parse(comments))
 
 
-def load(repos, config: Optional[stepmod.Config] = None) -> list:
+def notes_of(comments) -> tuple:
+    """The comments a person or a session wrote (ADR 0030): every comment of the dispatcher's own (its markers, moves, approvals, the
+    owner's answers it posts, the rework reset) is left out. All are written by one GitHub account, so the text decides."""
+    own = (ARRIVAL, RETURN, ANSWER, SENDBACK)
+    out = []
+    for c in comments:
+        body = c.get('body') or ''
+        if '<!-- dispatch:' in body or body.strip() == RESET or any(r.match(body) for r in own) or body.startswith('Folded in from #'):
+            continue
+        out.append(body)
+    return tuple(out)
+
+
+FIELDS = 'number,title,body,labels,comments,updatedAt'
+
+
+def _issues(repo: str, cache=None) -> list:
+    """The open issues of `repo`. With a cache folder, a light list (number, updatedAt) first: when nothing changed since the last full
+    read, the cached full read is used (owner, 5 Dec 2026: cheaper GitHub reads); any change reads everything again."""
+    if cache is None:
+        return json.loads(gh('issue', 'list', '-R', repo, '--state', 'open', '--limit', '200', '--json', FIELDS) or '[]')
+    from pathlib import Path
+    path = Path(cache) / f'{repo.replace("/", "__")}.json'
+    light = json.loads(gh('issue', 'list', '-R', repo, '--state', 'open', '--limit', '200', '--json', 'number,updatedAt') or '[]')
+    stamp = sorted((i['number'], i.get('updatedAt') or '') for i in light)
+    try:
+        kept = json.loads(path.read_text())
+        if kept.get('stamp') == [list(x) for x in stamp] and all(i.get('updatedAt') for i in light):
+            return kept['issues']
+    except (OSError, ValueError, AttributeError):
+        pass
+    issues = json.loads(gh('issue', 'list', '-R', repo, '--state', 'open', '--limit', '200', '--json', FIELDS) or '[]')
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({'stamp': sorted([i['number'], i.get('updatedAt') or ''] for i in issues), 'issues': issues}))
+    except OSError:
+        pass
+    return issues
+
+
+def load(repos, config: Optional[stepmod.Config] = None, cache=None) -> list:
     tasks = []
     for repo in repos:
-        out = gh('issue', 'list', '-R', repo, '--state', 'open', '--limit', '200', '--json', 'number,title,body,labels,comments')
-        tasks += [t for t in (parse_task(repo, i, config) for i in json.loads(out or '[]')) if t]
+        tasks += [t for t in (parse_task(repo, i, config) for i in _issues(repo, cache)) if t]
     return tasks
 
 
@@ -238,7 +405,9 @@ def move(task: Task, to: str, note: str, config: stepmod.Config) -> Task:
         raise GateRefused(f'{task.id} is at unknown step "{task.step}"')
     if to not in stepmod.allowed_moves(config, step, task.ui):
         raise GateRefused(f'{task.id}: {task.step} -> {to} is not a step of the graph')
-    if step.kind == 'owner-gate' and to == stepmod.resolve_next(config, step, task.ui) and step.gate not in task.approvals:
+    # a gate that no longer applies (the prototype page of a task found to have no screens) is skipped, not refused (models/lifecycle)
+    if step.kind == 'owner-gate' and stepmod.applies(step, task.ui) and to == stepmod.resolve_next(config, step, task.ui) \
+            and step.gate not in task.approvals:
         raise GateRefused(f'{task.id}: {task.step} -> {to} needs approved:{step.gate}')
     moved = _relabel(task, to, note)
     if to in (step.rework, step.on_fail):
@@ -273,16 +442,23 @@ def _relabel(task: Task, to: str, note: str) -> Task:
             args += ['--remove-label', f'step:{old}']
     gh(*args)
     gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'dispatch: {task.step} -> {to}: {note}')
-    return replace(task, step=to, step_labels=(to,))
+    return replace(task, step=to, step_labels=(to,), last_move=(task.step, to, note.strip()[:600]))
+
+
+def approve_from_parent(task: Task, parent: str, today: Optional[str] = None) -> Task:
+    """The prototype approval a child inherits from the parent's design session, where the owner saw the prototype and approved the spec."""
+    return _approve(task, 'prototype', f'Approved with the spec in the design session of {parent}, which drew the prototype', 'owner', today)
 
 
 def record_approval(task: Task, gate: str, answer: str, by: str, config: stepmod.Config, today: Optional[str] = None) -> Task:
-    """Record the owner's answer. The design session's one approval (ADR 0021) also covers the prototype of a task with screens."""
+    """Record the owner's answer. The design session's one approval (ADR 0021) also covers the prototype gate when the session drew a
+    prototype the owner saw (artifact prototype-shown, read from the session by code); a task with screens and no prototype goes
+    through the prototype step and its Go page."""
     step = config.step(task.step)
     if step is None or step.kind != 'owner-gate' or step.gate != gate:
         raise GateRefused(f'{task.id} is at {task.step}, not at the {gate} gate')
     task = _approve(task, gate, answer, by, today)
-    return _approve(task, 'prototype', answer, by, today) if gate == 'grill' and task.ui else task
+    return _approve(task, 'prototype', answer, by, today) if gate == 'grill' and task.artifacts.get('prototype-shown') else task
 
 
 def _approve(task: Task, gate: str, answer: str, by: str, today: Optional[str]) -> Task:
@@ -368,9 +544,11 @@ def record_artifacts(task: Task, artifacts: dict, done_role: Optional[str] = Non
             if workers[i].role == done_role:
                 workers[i] = replace(workers[i], done=True)
                 break
-        else:                       # the primary thread served this role's step (ADR 0019)
-            if workers and done_role not in workers[0].finished:
-                workers[0] = replace(workers[0], finished=workers[0].finished + (done_role,))
+        else:                       # the design session or the implementor served this role's step (ADR 0024)
+            owner = task.design if done_role in DESIGN_ROLES else task.primary
+            at = next((i for i, w in enumerate(workers) if owner and w.dispatch == owner.dispatch), 0 if workers else None)
+            if at is not None and done_role not in workers[at].finished:
+                workers[at] = replace(workers[at], finished=workers[at].finished + (done_role,))
     task = replace(task, artifacts={k: v for k, v in merged.items() if v is not None})
     return write_workers(task, tuple(workers))
 
@@ -404,10 +582,11 @@ def set_machine(task: Task, machine: str) -> Task:
 
 
 def stop(task: Task, reasons: tuple) -> Task:
-    """max_rework reached: label needs:owner and say so on the issue. Nothing starts until the owner answers the card."""
+    """max_rework or max_spend_usd reached: label needs:owner and say so on the issue. Nothing starts until the owner answers the card."""
     ensure_label(task.repo, STOPPED)
     gh('issue', 'edit', str(task.number), '-R', task.repo, '--add-label', STOPPED)
-    gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'dispatch: stopped after {len(reasons)} returns, waiting for the owner.')
+    why = reasons[-1][len('spend: '):] if reasons and reasons[-1].startswith('spend: ') else f'after {len(reasons)} returns'
+    gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'dispatch: stopped {why}, waiting for the owner.')
     return replace(task, stopped=True)
 
 

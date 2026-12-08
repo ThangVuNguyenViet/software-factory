@@ -1,5 +1,8 @@
 """Merge promotion for a project's saved UI baseline (docs/research/ui-baseline-and-screen-map.md): when the owner merges, the reviewed
-after images of the screens the diff touched become the baseline, in one commit on the PR branch that rides in the merge.
+after images of the screens the diff touched become the baseline, in one commit on the PR branch that rides in the merge. The dispatcher
+runs it as its own step before the merge, for a PR with screen pairs (dispatcher/merge.py, sf#782):
+
+  ui_baseline.py promote --repo OWNER/NAME --pr N     prints {"head": <the baseline commit or null>, "note": <one line or null>}
 
 Never refuses: every problem comes back as a note and the merge goes on without the baseline.
 
@@ -13,8 +16,8 @@ screen the diff never touched keeps its bytes. They are copied by the project's 
 to the PR branch (a fast-forward, no force); the caller merges the new head.
 """
 
+import argparse
 import json
-import re
 import shutil
 import subprocess
 import sys
@@ -91,7 +94,6 @@ def _in_worktree(pr, branch, base, head, worktree, source, git):
     images = actual_images(source) if source and source.is_dir() else []
     if not images:
         return {'head': None, 'note': f'no UI baseline change: no actual images in {source or PAIRS}'}
-    screens = [s['id'] for s in json.loads((wt / 'docs/ui/journeys.json').read_text()).get('screens', [])]
     touched = run('node', 'scripts/ui/affected-screens.mjs', '--json', '--base', f'origin/{base}', cwd=worktree)
     try:
         affected = set(json.loads(touched.stdout)['affected'])
@@ -130,3 +132,40 @@ def _in_worktree(pr, branch, base, head, worktree, source, git):
         return {'head': None, 'note': f'the baseline was not promoted: the push to {branch} was refused ({pushed.stderr.strip()[-150:]})'}
     extra = f'; left alone, the diff does not touch them: {", ".join(left)}' if left else ''
     return {'head': new, 'note': f'promoted the reviewed UI baseline ({names}) in {new[:9]} on {branch}{extra}'}
+
+
+def pull(repo, pr):
+    """(branch, base, head) of the PR, read with gh."""
+    done = run('gh', 'pr', 'view', str(pr), '-R', repo, '--json', 'headRefName,baseRefName,headRefOid')
+    if done.returncode:
+        raise RuntimeError(f'gh could not read PR #{pr}: {(done.stderr or done.stdout).strip()[-200:]}')
+    got = json.loads(done.stdout)
+    return got['headRefName'], got['baseRefName'], got['headRefOid']
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='promote the reviewed UI baseline of a PR before its merge')
+    sub = parser.add_subparsers(dest='command', required=True)
+    promoted = sub.add_parser('promote')
+    promoted.add_argument('--repo', required=True)
+    promoted.add_argument('--pr', required=True, type=int)
+    promoted.add_argument('--checkout', help="the repository's main checkout on this machine (default: found beside software-factory)")
+    args = parser.parse_args(argv)
+    try:
+        branch, base, head = pull(args.repo, args.pr)
+        if args.checkout:
+            checkout = Path(args.checkout)
+        else:
+            sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'loop' / 'scripts'))
+            import after_merge
+
+            checkout = after_merge.checkout_for(args.repo)
+    except Exception as failed:  # a plain helper: whatever goes wrong is a note
+        print(json.dumps({'head': None, 'note': f'the baseline was not promoted ({failed}); merged without it'}))
+        return 0
+    print(json.dumps(promote(args.repo, args.pr, branch, base, head, checkout)))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

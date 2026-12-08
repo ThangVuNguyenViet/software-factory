@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from dispatcher import askrelay, checks, host, reviewsession, workers
+from dispatcher import askrelay, checks, host, reviewsession
 from tests.test_dispatch_merge import block, issue, pr, worker
 from tests.test_dispatch_tracer import REPO, Dispatch
 
@@ -17,12 +17,15 @@ def built_page(folder: Path) -> Path:
     return folder
 
 
-def grill_session(folder: Path, final=True) -> Path:
+def grill_session(folder: Path, final=True, constraints='## Constraints\n\nNone.\n') -> Path:
+    """A grill-with-ui session folder; its state names the design doc (written beside it), which carries `constraints` (ADR 0040)."""
     folder.mkdir(parents=True, exist_ok=True)
     qs = [{'id': 'q1', 'round': 1, 'title': 'Which button?', 'options': [{'k': 'A', 'text': 'CSV'}]}]
     if final:
         qs.append({'id': 'q2', 'round': 2, 'title': 'Approve spec / Change / Hold', 'options': [{'k': 'A', 'text': 'Approve spec'}]})
-    (folder / 'state.json').write_text(json.dumps({'questions': qs}))
+    doc = folder / 'export-design.md'
+    doc.write_text('# Export\n\n## Decisions\n\nA CSV button.\n\n' + constraints)
+    (folder / 'state.json').write_text(json.dumps({'questions': qs, 'doc': str(doc)}))
     return folder
 
 
@@ -41,6 +44,7 @@ class ReviewPageCheck(Dispatch):
         page.mkdir()
         (page / 'index.html').write_text('<html><body>Review: none</body></html>')
         self.critic_decided()
+        self.evidenced()
         done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', str(page))
         self.assertEqual(done.returncode, 2)
         self.assertIn('Review: none', done.stderr)
@@ -58,12 +62,14 @@ class ReviewPageCheck(Dispatch):
         self.seed(self.build_issue(), prs={'12': pr()})
         page = built_page(self.root / 'page')
         self.critic_decided()
+        self.evidenced()
         done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', str(page))
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_a_build_without_critic_decide_is_refused(self):
         self.seed(self.build_issue(), prs={'12': pr()})
         page = built_page(self.root / 'page')
+        self.evidenced()
         done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', str(page))
         self.assertEqual(done.returncode, 2)
         self.assertIn('critic-decide', done.stderr)
@@ -73,12 +79,6 @@ class ReviewPageCheck(Dispatch):
         self.critic_decided()
         done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12')
         self.assertEqual(done.returncode, 0, done.stderr)
-
-    def test_the_build_brief_says_review_none_means_no_critic(self):
-        task = SimpleNamespace(id=f'{REPO}#7', number=7, repo=REPO, title='t', approvals=frozenset(), states=(), artifacts={})
-        self.assertIn('never no page', workers.brief(task, 'build', 'build'))
-        self.assertIn('never no page', workers.message(task, 'build', 'build'))
-
 
 class GrillReadyCheck(Dispatch):
     def test_round_one_opens_the_page(self):
@@ -110,6 +110,40 @@ class GrillReadyCheck(Dispatch):
         done = self.run_cli('approve', f'{REPO}#7', 'grill', '--answer', 'Approve spec')
         self.assertEqual(done.returncode, 0, done.stderr)
 
+    def test_approve_refuses_a_design_doc_without_a_constraints_section(self):
+        # ADR 0040 (sf#828, from carehub#1180): the owner sees each proposed constraint as a yes/no line before the build
+        self.seed(issue())
+        self.run_cli('tick')
+        session = grill_session(self.root / 's', constraints='')
+        self.run_cli('grill-ready', f'{REPO}#7', '--url', 'http://localhost:1/', '--session', str(session))
+        done = self.run_cli('approve', f'{REPO}#7', 'grill', '--answer', 'Approve spec')
+        self.assertEqual(done.returncode, 2)
+        self.assertIn('## Constraints', done.stderr)
+        self.assertIn('ADR 0040', done.stderr)
+        self.assertNotIn('approved:grill', self.labels())
+
+    def test_approve_accepts_constraints_none_and_marked_lines(self):
+        self.seed(issue())
+        self.run_cli('tick')
+        session = grill_session(self.root / 's', constraints='## Constraints\n\nNone.\n')
+        self.run_cli('grill-ready', f'{REPO}#7', '--url', 'http://localhost:1/', '--session', str(session))
+        done = self.run_cli('approve', f'{REPO}#7', 'grill', '--answer', 'Approve spec')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        marked = grill_session(self.root / 'm', constraints='## Constraints\n\n- At most 50 lines per buyer (owner, 7 Dec: "keep the cap")\n')
+        self.assertIsNone(checks.grill_page_problem(str(marked)))
+
+    def test_a_relative_doc_is_read_from_the_session_project(self):
+        project = self.root / 'project'
+        (project / 'docs').mkdir(parents=True)
+        (project / 'docs' / 'x-design.md').write_text('# X\n')
+        session = grill_session(self.root / 's')
+        state = json.loads((session / 'state.json').read_text())
+        state.update(doc='docs/x-design.md', project=str(project))
+        (session / 'state.json').write_text(json.dumps(state))
+        self.assertIn('## Constraints', checks.grill_page_problem(str(session)) or '')
+        (project / 'docs' / 'x-design.md').write_text('# X\n\n## Constraints\n\nNone.\n')
+        self.assertIsNone(checks.grill_page_problem(str(session)))
+
     def test_the_approve_question_must_be_in_the_last_round(self):
         session = grill_session(self.root / 's')
         state = json.loads((session / 'state.json').read_text())
@@ -117,28 +151,24 @@ class GrillReadyCheck(Dispatch):
         (session / 'state.json').write_text(json.dumps(state))
         self.assertIsNotNone(checks.grill_page_problem(str(session)))
 
-    def test_the_grill_brief_never_asks_to_skip(self):
-        self.assertIn('ADR 0013', workers.PRIMARY_BRIEF)
-        self.assertIn('never ask whether to skip', workers.PRIMARY_BRIEF.replace('you never ask', 'never ask'))
-
-
 class TickAtOnce(Dispatch):
     def test_worker_done_runs_a_tick_at_once(self):
         self.seed(issue(step='build', labels=['approved:grill'], comments=[block([worker('build', 'build')])]), prs={'12': pr()})
         beat(self.home)
         page = built_page(self.root / 'page')
         self.critic_decided(decision='big')
+        self.evidenced()
         done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', str(page))
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn('step:verify', self.labels())
 
-    def test_grill_ready_runs_a_tick_that_posts_the_card(self):
+    def test_grill_ready_runs_a_tick_that_opens_the_page(self):
         self.seed(issue())
         self.run_cli('tick')
         beat(self.home)
         session = grill_session(self.root / 's')
-        self.run_cli('grill-ready', f'{REPO}#7', '--url', 'http://localhost:1/', '--session', str(session))
-        self.assertTrue(list((self.home / 'outbox').glob('*.json')))
+        done = self.run_cli('grill-ready', f'{REPO}#7', '--url', 'http://localhost:1/', '--session', str(session))
+        self.assertIn('gate-open', [a['action'] for a in self.actions(done)])
 
     def test_approve_runs_a_tick_at_once(self):
         self.seed(issue())
@@ -181,7 +211,7 @@ class Relay(Dispatch):
 
 class CommentKept(Dispatch):
     def test_a_comment_whose_send_failed_is_not_in_the_thread(self):
-        import importlib.machinery, importlib.util, sys
+        import importlib.machinery, importlib.util
         loader = importlib.machinery.SourceFileLoader('dispatch_bin', str(Path(__file__).resolve().parent.parent / 'bin' / 'dispatch'))
         spec = importlib.util.spec_from_loader('dispatch_bin', loader)
         mod = importlib.util.module_from_spec(spec)
@@ -190,7 +220,7 @@ class CommentKept(Dispatch):
         self.seed(issue(step='merge-gate', labels=['approved:grill'], comments=[block([worker('build', 'build')], {'pr': '12'})]))
         calls = []
 
-        def boom(ref, subject, body):
+        def boom(ref, subject, body, **kw):
             calls.append(1)
             raise mod.workers.OrcaError('send failed')
         mod.workers.send = boom

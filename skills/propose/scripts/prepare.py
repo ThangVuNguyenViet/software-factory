@@ -9,7 +9,6 @@ writes its file there. With no map, the frontier is {"map": null, "frontier": []
 
 import os
 import time
-from pathlib import Path
 
 from common import REPO, finish, save, state, tool
 

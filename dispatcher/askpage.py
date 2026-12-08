@@ -5,9 +5,11 @@ gate, a worker parked on a prompt, and the loop failing. It is also the waiting-
 waiting on him, shows the ones open for over an hour, and opens itself again once a day while anything waits. Plain code, no model call.
 
 An ask is one JSON file <state>/asks/<id>.json. One small HTTP server (`dispatch ask-serve`, one process per state dir, token in the url)
-serves the list at / and each ask at /ask/<id>; an answer calls the dispatcher's own handler (`answer_ask` in bin/dispatch)."""
+serves the list at / and redirects /ask/<id> to the ask's grill-with-ui page, whose server runs the dispatcher's `page-event` on each
+saved click; that and the tick's backstop call the dispatcher's own handler (`answer_ask` in bin/dispatch)."""
 from __future__ import annotations
 
+import fcntl
 import html
 import json
 import os
@@ -20,12 +22,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import focus
+from . import askgrill, focus, proc
 
 LONG_WAIT = 3600            # an ask opened and not answered after this long is listed as over an hour
 REOPEN_EVERY = 24 * 3600    # the waiting list opens itself again this often while anything waits
 HELD = ('Hold',)      # the one answer after which the same key is not asked again until the task changes
-_LOCK = threading.Lock()
+_LOCK = threading.RLock()     # this process's threads; _update adds a file lock the hook and the tick share
 
 
 def _dir(state) -> Path:
@@ -57,12 +59,31 @@ def all_asks(state) -> list:
     return out
 
 
-def _save(state, ask: dict) -> None:
+def _write(state, ask: dict) -> None:
     p = path(state, ask['id'])
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix('.tmp')
+    tmp = p.with_name(f'{p.stem}.{os.getpid()}.tmp')
     tmp.write_text(json.dumps(ask, indent=1, sort_keys=True) + '\n')
     tmp.replace(p)
+
+
+def _update(state, ask_id: str, fn: Callable[[dict], Optional[bool]]) -> Optional[dict]:
+    """The one writer of an existing ask file (ADR 0034): under a lock the page's hook and the tick share (<asks>/<id>.lock), re-read
+    the file, apply fn and write it back, so a stale copy never overwrites an answer saved meanwhile. fn returning False leaves the file
+    as it is. Returns the ask as written, or None when there is no such ask or fn changed nothing."""
+    with _LOCK:
+        lock = _dir(state) / f'{ask_id}.lock'
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        with open(lock, 'w') as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            ask = load(state, ask_id)
+            if ask is None or fn(ask) is False:
+                return None
+            _write(state, ask)
+            return ask
+
+
+ELSEWHERE = 'Answered elsewhere'      # the dispatcher's own close, never the owner's answer
 
 
 def create(state, key: str, kind: str, question: str, options: list, context: str = '', task: Optional[str] = None, title: str = '',
@@ -76,11 +97,19 @@ def create(state, key: str, kind: str, question: str, options: list, context: st
             last = mine[-1]
             if not last.get('answered') or (last['answered'].get('label') in HELD):
                 return None
+            if last['answered'].get('label') == ELSEWHERE:
+                # the dispatcher closed it, not the owner (a stale read, carehub#1158 on 5 Dec 2026): one gate, one ask; the same page
+                # comes back instead of a second one
+                def reopen(a):
+                    if (a.get('answered') or {}).get('label') != ELSEWHERE:
+                        return False            # answered by the owner meanwhile
+                    a['answered'], a['reopened'] = None, (a.get('reopened') or 0) + 1
+                return _update(state, last['id'], reopen)
         now = now or time.time()
         ask = {'id': f'{_slug(key)}-{int(now)}-{secrets.token_hex(3)}', 'key': key, 'kind': kind, 'task': task, 'title': title, 'question': question, 'context': context,
                'options': options, 'recommended': recommended, 'free_text': free_text, 'links': links or [], 'created': now,
                'opened': None, 'answered': None, **(extra or {})}
-        _save(state, ask)
+        _write(state, ask)          # a new id: no other writer has it yet
         return ask
 
 
@@ -114,18 +143,24 @@ def release(ask_id: str) -> None:
 
 
 def mark_answered(state, ask_id: str, label: str, text: str = '', now: Optional[float] = None) -> Optional[dict]:
-    with _LOCK:
-        ask = load(state, ask_id)
-        if ask is None or ask.get('answered'):
-            return None
-        ask['answered'] = {'label': label, 'text': text, 'at': now or time.time()}
-        _save(state, ask)
-        return ask
+    def answer(a):
+        if a.get('answered'):
+            return False
+        a['answered'] = {'label': label, 'text': text, 'at': now or time.time()}
+    ask = _update(state, ask_id, answer)
+    if ask is None:
+        return None
+    if text:            # the owner's own words are feedback (dispatcher/feedback.py); a bare option pick is not
+        from . import feedback
+        feedback.record(state, f'ask:{ask.get("kind") or "ask"}', f'{label}: {text}', task=ask.get('task'), now=now)
+    return ask
 
 
 def mark_opened(state, ask: dict, now: Optional[float] = None) -> None:
-    ask['opened'] = now or time.time()
-    _save(state, ask)
+    """The tick opened the ask's page: only `opened` is written, on the file as it is now, never the copy the tick read before."""
+    when = now or time.time()
+    ask['opened'] = when
+    _update(state, ask['id'], lambda a: a.__setitem__('opened', when))
 
 
 def resolve_for(state, key_prefix: str, label: str = 'Answered elsewhere') -> None:
@@ -153,6 +188,52 @@ def write_waiting(state, items: list, now: Optional[float] = None) -> None:
     waiting_file(state).write_text(json.dumps({'at': now, 'items': out}, indent=1) + '\n')
 
 
+def set_reachable(state, marks: dict) -> None:
+    """sf#764: mark each listed page by whether it answers from the Mac (key to answers or not, from the page keeper); the list keeps every page."""
+    try:
+        data = json.loads(waiting_file(state).read_text())
+    except (OSError, ValueError):
+        return
+    items = [{**i, 'reachable': marks[i['key']]} if i.get('key') in marks else i for i in data.get('items', [])]
+    if items != data.get('items', []):
+        waiting_file(state).write_text(json.dumps({**data, 'items': items}, indent=1) + '\n')
+
+
+def pages_file(state) -> Path:
+    return Path(state) / 'owner-pages.json'
+
+
+def _pages(state) -> list:
+    try:
+        return json.loads(pages_file(state).read_text()).get('items', [])
+    except (OSError, ValueError):
+        return []
+
+
+def add_page(state, key: str, title: str, what: str, url: str, session: str, now: Optional[float] = None) -> dict:
+    """A grill-with-ui page a session put in front of the owner (a rule audit, a deep dive's questions), with no dispatcher gate behind
+    it. It waits on him, so it is on the waiting list and in Needs you (owner, 6 Dec 2026: every page that waits on him is listed there)
+    until its session is finished."""
+    row = {'key': key, 'title': title, 'what': what, 'url': url, 'session': str(Path(session).expanduser()), 'since': now or time.time()}
+    rows = [r for r in _pages(state) if r.get('key') != key] + [row]
+    Path(state).mkdir(parents=True, exist_ok=True)
+    pages_file(state).write_text(json.dumps({'items': rows}, indent=1) + '\n')
+    return row
+
+
+def open_pages(state) -> list:
+    """The registered pages still waiting: the grill session exists and has not finished."""
+    out = []
+    for r in _pages(state):
+        try:
+            st = json.loads((Path(r['session']) / 'state.json').read_text())
+        except (OSError, ValueError, KeyError):
+            continue
+        if not st.get('finished'):
+            out.append(r)
+    return out
+
+
 def waiting(state, now: Optional[float] = None) -> dict:
     """{'items': [...], 'long': [...]}: everything that waits on the owner, and the part of it that has waited over an hour."""
     now = now or time.time()
@@ -160,7 +241,10 @@ def waiting(state, now: Optional[float] = None) -> dict:
         gate = json.loads(waiting_file(state).read_text()).get('items', [])
     except (OSError, ValueError):
         gate = []
-    items = [{'key': i['key'], 'title': i.get('title', ''), 'what': i.get('what', ''), 'url': i.get('url', ''), 'since': i.get('since', now)} for i in gate]
+    items = [{'key': i['key'], 'title': i.get('title', ''), 'what': i.get('what', ''), 'url': i.get('url', ''), 'since': i.get('since', now),
+              'reachable': i.get('reachable', True)} for i in gate]
+    for r in open_pages(state):
+        items.append({'key': r['key'], 'title': r.get('title', ''), 'what': r.get('what', ''), 'url': r.get('url', ''), 'since': r.get('since', now)})
     for a in open_asks(state):
         items.append({'key': a['id'], 'title': a.get('title') or a['question'], 'what': a['question'], 'url': f'ask/{a["id"]}',
                       'since': a.get('opened') or a['created'], 'ask': True})
@@ -169,62 +253,19 @@ def waiting(state, now: Optional[float] = None) -> dict:
 
 # ---- pages -----------------------------------------------------------------------------------------------------------------------
 
-STYLE = '''<style>body{font:16px/1.5 system-ui,sans-serif;max-width:680px;margin:40px auto;padding:0 16px;color:#111}
-h1{font-size:22px;line-height:1.3}.ctx{white-space:pre-wrap;color:#333}.opt{display:block;width:100%;text-align:left;margin:8px 0;padding:12px 14px;
-border:1px solid #bbb;border-radius:8px;background:#fff;font:inherit;cursor:pointer}.opt.rec{border-color:#2a7;border-width:2px}.opt small{display:block;color:#555}
-textarea{width:100%;font:inherit;padding:8px;box-sizing:border-box}a{color:#06c}.said{margin-top:12px;font-weight:600}.old{color:#a40}li{margin:8px 0}
-.go{padding:8px 14px;border:1px solid #bbb;border-radius:8px;background:#fff;font:inherit;cursor:pointer}
-.about{margin:16px 0;padding:10px 14px;border:1px solid #ddd;border-radius:8px;background:#fafafa}.about summary{font-weight:600;cursor:pointer}
-.visual{width:100%;height:70vh;border:1px solid #ddd;border-radius:8px;margin:12px 0}</style>'''
-
-OPEN_ORCA = '''<p><button class="go" id="orca">Open in Orca</button> <span id="orca-said"></span></p>
-<script>document.getElementById('orca').onclick=function(){fetch(location.pathname+'/open-worker',{method:'POST'}).then(function(r){return r.json()}).then(function(j){
-document.getElementById('orca-said').textContent=j.message||j.error})}</script>'''
-
-ANSWER_JS = '''<script>function send(label,text){var s=document.getElementById('said');s.textContent='Sending';
-fetch(location.pathname+'/answer',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({label:label,text:text||''})})
-.then(function(r){return r.json()}).then(function(j){s.textContent=j.message||j.error;if(j.ok)document.querySelectorAll('button.opt,#free-send').forEach(function(b){b.disabled=true})})
-.catch(function(e){s.textContent='Not sent: '+e})}
-document.querySelectorAll('button.opt').forEach(function(b){b.onclick=function(){send(b.dataset.label,document.getElementById('free')?document.getElementById('free').value:'')}});
-var fs=document.getElementById('free-send');if(fs)fs.onclick=function(){var t=document.getElementById('free').value;if(t.trim())send('Text',t)}</script>'''
-
+# One style for every owner page (owner, 5 Dec 2026): grill-with-ui's grill.css (the repo's copy, review/grill.css), plus layout only.
+GRILL_CSS = (Path(__file__).resolve().parent.parent / 'review' / 'grill.css').read_text()
+STYLE = ('<meta name="viewport" content="width=device-width,initial-scale=1"><style>' + GRILL_CSS +
+         '.grill-base body{max-width:1200px;margin:32px auto;padding:0 20px}.card h2{margin:0 0 12px}.opts{display:grid;gap:8px;margin:18px 0}'
+         '.opt{width:100%;text-align:left;font:inherit;color:inherit}.ctx{white-space:pre-wrap}.said{margin-top:12px;font-weight:600}'
+         '.old{color:var(--careful)}li{margin:8px 0}textarea{width:100%;font:inherit;color:var(--ink);background:var(--panel);'
+         'border:1px solid var(--rule);border-radius:8px;padding:8px}.about{margin:16px 0}.about summary{font-weight:600;cursor:pointer}'
+         '.visual{width:100%;height:78vh;border:1px solid var(--rule);border-radius:8px;margin:12px 0;background:var(--panel)}</style>')
 
 def about(task) -> dict:
     """What the task is, from the issue's own words, shown on every ask (owner, 5 Dec 2026: never a question with no context)."""
     text = re.sub(r'<!--.*?-->', '', task.body or '', flags=re.S).strip()
-    return {'title': task.title, 'step': task.step, 'body': text[:1500] + ('…' if len(text) > 1500 else '')}
-
-
-def _about_html(ask: dict) -> str:
-    a = ask.get('about') or {}
-    if not a.get('body'):
-        return ''
-    e = html.escape
-    paras = ''.join(f'<p>{e(p.strip())}</p>' for p in a['body'].split('\n\n') if p.strip())
-    return (f'<details class="about" open><summary>What this task is: {e(a.get("title", ""))} (now at {e(a.get("step") or "?")})</summary>'
-            f'{paras}</details>')
-
-
-def _visual_html(ask: dict) -> str:
-    if not ask.get('visual'):
-        return ''
-    return f'<iframe class="visual" sandbox="allow-scripts" srcdoc="{html.escape(ask["visual"], quote=True)}"></iframe>'
-
-
-def render_ask(ask: dict) -> str:
-    e = html.escape
-    if ask.get('answered'):
-        body = f'<p class="said">Answered: {e(ask["answered"]["label"])}.</p>'
-    else:
-        opts = ''.join(f'<button class="opt{" rec" if i == ask.get("recommended", 0) else ""}" data-label="{e(o["label"])}">'
-                       f'{e(o["label"])}{" (recommended)" if i == ask.get("recommended", 0) else ""}'
-                       f'{"<small>" + e(o["detail"]) + "</small>" if o.get("detail") else ""}</button>' for i, o in enumerate(ask['options']))
-        free = '<p><textarea id="free" rows="4" placeholder="Or write your answer"></textarea><button class="go" id="free-send">Send answer</button></p>' if ask.get('free_text') else ''
-        body = opts + free + '<div class="said" id="said"></div>' + ANSWER_JS
-    links = ''.join(f'<li><a href="{e(l["url"])}" target="_blank">{e(l["label"])}</a></li>' for l in ask.get('links', []))
-    return (f'<!doctype html><meta charset="utf-8"><title>{e(ask["question"])}</title>{STYLE}<h1>{e(ask["question"])}</h1>'
-            f'<div class="ctx">{e(ask.get("context", ""))}</div>{_visual_html(ask)}{_about_html(ask)}{"<ul>" + links + "</ul>" if links else ""}'
-            f'{OPEN_ORCA if ask.get("task") else ""}{body}<p><a href="../">Everything waiting on you</a></p>')
+    return {'title': task.title, 'step': task.step, 'body': text[:6000] + ('…' if len(text) > 6000 else '')}
 
 
 def render_list(data: dict, now: Optional[float] = None) -> str:
@@ -235,10 +276,12 @@ def render_list(data: dict, now: Optional[float] = None) -> str:
         age = int((now - i['since']) // 60)
         wait = f'{age // 60} h {age % 60} min' if age >= 60 else f'{age} min'
         link = i['url']
-        return f'<li><a href="{e(link)}">{e(i["title"])}</a>: {e(i["what"])} <small>(waiting {wait})</small></li>'
+        title = f'<a href="{e(link)}">{e(i["title"])}</a>' if link else e(i['title'])     # a machine outage has no page (sf#731)
+        down = '' if i.get('reachable', True) else '; its machine is not answering, the page comes back when it does'
+        return f'<li>{title}: {e(i["what"])} <small>(waiting {wait}{down})</small></li>'
     long_keys = {i['key'] for i in data['long']}
     fresh = [i for i in data['items'] if i['key'] not in long_keys]
-    out = f'<!doctype html><meta charset="utf-8"><title>Waiting on you</title>{STYLE}<h1>Waiting on you</h1>'
+    out = f'<!doctype html><html class="grill-base"><meta charset="utf-8"><title>Waiting on you</title>{STYLE}<h1>Waiting on you</h1>'
     if not data['items']:
         return out + '<p>Nothing is waiting on you.</p>'
     if data['long']:
@@ -254,18 +297,13 @@ def info_file(state) -> Path:
     return Path(state) / 'ask-server.json'
 
 
-def _alive(pid) -> bool:
-    try:
-        os.kill(int(pid), 0)
-        return True
-    except (OSError, ValueError, TypeError):
-        return False
+_alive = proc.alive        # a server that exited and was never reaped (a zombie of the loop) is not alive
 
 
 class AskServer:
     def __init__(self, state, on_answer: Callable[[str, str, str], dict], on_open: Optional[Callable[[str], dict]] = None,
-                 token: Optional[str] = None, port: int = 0):
-        self.state, self.on_answer, self.on_open = Path(state), on_answer, on_open
+                 token: Optional[str] = None, port: int = 0, hook: Optional[list] = None):
+        self.state, self.on_answer, self.on_open, self.hook = Path(state), on_answer, on_open, hook
         self.token = token or secrets.token_urlsafe(16)
         outer = self
 
@@ -291,14 +329,28 @@ class AskServer:
                     return self._send(404, b'not found', 'text/plain')
                 if rel in ('', 'index.html'):
                     return self._send(200, render_list(waiting(outer.state)).encode())
+                if rel == 'weekly':         # sf#652: the weekly metrics page (dispatcher/weekly.py)
+                    page = Path(outer.state) / 'weekly' / 'index.html'
+                    return self._send(200, page.read_bytes()) if page.is_file() else self._send(404, b'no weekly page yet', 'text/plain')
                 m = re.fullmatch(r'ask/([\w-]+)', rel)
                 ask = load(outer.state, m.group(1)) if m else None
                 if ask is None:
                     return self._send(404, b'not found', 'text/plain')
-                self._send(200, render_ask(ask).encode())
+                try:            # one template: the ask is a one-question grill-with-ui session (owner, 6 Dec 2026)
+                    to = askgrill.url(outer.state, ask, outer.hook)
+                except (RuntimeError, OSError) as err:
+                    return self._send(503, f'The page did not start: {err}'.encode(), 'text/plain; charset=utf-8')
+                self.send_response(302)
+                self.send_header('location', to)
+                self.send_header('content-length', '0')
+                self.end_headers()
 
             def do_POST(self):
                 rel = self._rel() or ''
+                if rel == 'weekly/open-in-orca':     # sf#652: the weekly page's Open in Orca button: the page in Orca's browser
+                    done = subprocess.run(['orca', 'tab', 'create', '--url', outer.url + 'weekly'], capture_output=True, text=True, check=False)
+                    out = {'ok': True} if done.returncode == 0 else {'ok': False, 'error': (done.stderr or done.stdout).strip()[:200]}
+                    return self._send(200 if out['ok'] else 409, json.dumps(out).encode(), 'application/json')
                 m = re.fullmatch(r'ask/([\w-]+)/(answer|open-worker)', rel)
                 if not m:
                     return self._send(404, b'not found', 'text/plain')
@@ -330,7 +382,7 @@ class AskServer:
 
     def announce(self) -> None:
         tmp = info_file(self.state).with_suffix('.tmp')
-        tmp.write_text(json.dumps({'url': self.url, 'pid': os.getpid()}))
+        tmp.write_text(json.dumps({'url': self.url, 'pid': os.getpid(), 'code': _code_stamp()}))
         tmp.replace(info_file(self.state))
 
     def run(self) -> None:
@@ -338,13 +390,24 @@ class AskServer:
         self.httpd.serve_forever(poll_interval=0.5)
 
 
+def _code_stamp() -> str:
+    """The page code's version: askpage.py and grill.css, so a server started before a change is replaced."""
+    here = Path(__file__).resolve()
+    return f'{int(here.stat().st_mtime)}:{int((here.parent / "askgrill.py").stat().st_mtime)}:{int((here.parent.parent / "review" / "grill.css").stat().st_mtime)}'
+
+
 def ensure_server(state, argv: list, wait: float = 10.0) -> str:
     """The base url of the ask server for this state dir; starts `argv` (the dispatcher's ask-serve) when none is alive."""
     info = info_file(state)
     if info.exists():
         got = json.loads(info.read_text() or '{}')
-        if _alive(got.get('pid')):
+        if _alive(got.get('pid')) and got.get('code') == _code_stamp():
             return got['url']
+        if _alive(got.get('pid')):      # it runs older page code (owner, 5 Dec 2026: an old-look page after the style change): replace it
+            try:
+                os.kill(int(got['pid']), 15)
+            except OSError:
+                pass
         info.unlink(missing_ok=True)
     Path(state).mkdir(parents=True, exist_ok=True)
     subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)

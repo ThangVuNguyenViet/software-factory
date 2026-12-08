@@ -21,13 +21,17 @@
 // <style data-review-shared> and <script data-review-theme>, which `check` accepts only when they match those files exactly.
 // `check` also runs each diagram on the page through Mermaid's parser.
 
+import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(HERE, '..')
-export const SHARED_CSS = readFileSync(join(HERE, 'review-page.css'), 'utf8')
+// grill.css is grill-with-ui's stylesheet, the one style of every owner page (owner, 5 Dec 2026). review/grill.css is the copy this
+// repo carries; tests/test_one_style.py fails when it differs from the skill's. review-page.css adds layout only.
+export const GRILL_CSS = readFileSync(join(HERE, 'grill.css'), 'utf8')
+export const SHARED_CSS = GRILL_CSS.trim() + '\n' + readFileSync(join(HERE, 'review-page.css'), 'utf8')
 export const THEME_JS = readFileSync(join(HERE, 'review-theme.js'), 'utf8')
 
 // The repository's review page templates that `check` reads with no arguments. review-page.css and review-theme.js are the shared
@@ -35,15 +39,17 @@ export const THEME_JS = readFileSync(join(HERE, 'review-theme.js'), 'utf8')
 // review-theme.js redraws those classes in the page's theme.
 export const TEMPLATES = ['explainer/explainer.css', 'explainer/render-explainer.mjs', 'review/review-page.mjs', 'review/markdown-page.mjs']
 
-/** The templates, and every HTML page committed to the repository except the fixtures that show what the check fails and the reference examples a skill ships (a skill's references folder). */
+/** The templates, and every HTML page committed to the repository except the dated handoffs and reviews in docs/, test fixtures, plugin panels, the fixtures that show what the check fails and the reference examples a skill ships (a skill's references folder). */
 export function defaultFiles(root = ROOT) {
   let pages = []
   try {
     pages = execFileSync('git', ['ls-files', '-co', '--exclude-standard', '*.html', '*.htm'], { cwd: root, encoding: 'utf8' }).split('\n')
-  } catch {
+  } catch (err) {
+    // never silent: a missing import here once made the check read only the templates for weeks (sf issue 614)
+    console.error(`review-page check: could not list the repository's pages (${err.message}); checking the templates only`)
     pages = []
   }
-  return [...TEMPLATES, ...pages.filter((file) => file && !file.startsWith('review/fixtures/') && !file.includes('/references/') && file !== 'explainer/panel.html')].map((file) => join(root, file))
+  return [...TEMPLATES, ...pages.filter((file) => file && !file.startsWith('review/fixtures/') && !file.includes('/references/') && !['docs/', 'tests/fixtures/', 'plugins/'].some((folder) => file.startsWith(folder)) && file !== 'explainer/panel.html')].map((file) => join(root, file))
 }
 
 const NAMED = [
@@ -144,11 +150,11 @@ const escape = (value) => String(value).replaceAll('&', '&amp;').replaceAll('<',
 
 /**
  * A whole page around an HTML body fragment, with the shared stylesheet and Mermaid theme inlined so it works as one file.
- * `head` (a commit sha) is stamped as the invisible <meta name="pr-head">, which libexec/pr-ready reads.
+ * `head` (a commit sha) is stamped as the invisible <meta name="pr-head">, which the review page reads.
  */
 export function build({ title, body, head = null }) {
   return `<!doctype html>
-<html lang="en">
+<html lang="en" class="grill-base">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">

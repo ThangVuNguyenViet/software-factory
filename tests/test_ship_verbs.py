@@ -10,7 +10,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SHIP = ROOT / 'bin' / 'ship'
 sys.path.insert(0, str(ROOT / 'libexec'))
-import ship_steps
 import steps
 
 
@@ -19,52 +18,33 @@ def run(*argv):
 
 
 class ShipVerbs(unittest.TestCase):
-    def test_help_fits_one_screen_and_names_the_owners_command(self):
+    def test_help_lists_the_two_commands_only(self):
         done = run(SHIP, '--help')
         self.assertEqual(done.returncode, 0)
         self.assertLessEqual(len(done.stdout.splitlines()), 30)
-        self.assertIn('ship merge <pr> --commit SHA', done.stdout)
-        self.assertIn('ship status', done.stdout)
-        for verb in ship_steps.STEPS:
-            self.assertIn(verb, done.stdout)
+        for verb in ('review-page', 'gate'):
+            self.assertIn(f'ship {verb}', done.stdout)
+        self.assertEqual(set(steps.ENTRIES['ship']), {'review-page'})
 
-    def test_every_step_lives_in_libexec_and_its_old_name_is_an_alias(self):
-        for verb, script in ship_steps.STEPS.items():
+    def test_every_step_lives_in_libexec_with_no_old_name_in_bin(self):
+        for verb, script in steps.ENTRIES['ship'].items():
             with self.subTest(verb):
                 self.assertTrue(os.access(ROOT / 'libexec' / script, os.X_OK), script)
-                alias = ROOT / 'bin' / script
-                if script not in steps.KEPT_OLD_NAMES:
-                    self.assertFalse(alias.exists(), f'{script} has no old name in bin/ (sf#355)')
-                    continue
-                self.assertTrue(os.access(alias, os.X_OK), alias)
-                self.assertIn(f"ship_steps.alias('{script}', sys.argv[1:])", alias.read_text())
+                self.assertFalse((ROOT / 'bin' / script).exists(), f'{script} has no old name in bin/ (sf#355)')
 
-    def test_the_alias_says_its_new_form_once_and_passes_arguments_and_exit_code(self):
-        new = run(SHIP, 'ratchet', '--help')
-        old = run(ROOT / 'bin' / 'ratchet', '--help')
-        self.assertEqual((old.returncode, old.stdout), (new.returncode, new.stdout))
-        said = old.stderr.splitlines()
-        self.assertEqual(said[0], 'ratchet: renamed to `ship ratchet` (sf#184); `bin/ratchet` goes after one release.')
-        self.assertEqual(said[1:], new.stderr.splitlines())
-        self.assertNotIn('renamed', new.stderr)
-
-    def test_ship_merge_runs_the_terminal_ship_command_and_the_old_ao_path_keeps_its_flags(self):
-        done = run(SHIP, 'merge', '--help')
-        self.assertIn('usage: ship-merge', done.stdout)
-        self.assertIn('--commit', done.stdout)
-        old = run(SHIP, 'merge', '--report', 'nowhere', '--pr', '7')
-        self.assertIn('ship: `ship merge` is deprecated', old.stderr)
-
-    def test_a_pr_number_is_the_default_path(self):
-        done = run(SHIP, '7')
-        self.assertEqual(done.returncode, 2)
-        self.assertTrue(done.stderr.startswith('usage: ship '), done.stderr)
-        self.assertIn('--page', done.stderr)
+    def test_a_removed_command_fails_and_names_the_two(self):
+        for verb in ('publish', 'status', 'merge', '7'):
+            with self.subTest(verb):
+                done = run(SHIP, verb)
+                self.assertEqual(done.returncode, 1)
+                self.assertIn('review-page and gate', done.stderr)
 
 
 class EntryPoints(unittest.TestCase):
     def test_bin_holds_the_four_commands_and_the_old_names_only(self):
-        old = set(steps.OLD_NAMES) | {'ship-local'}
+        # Single-purpose commands added after sf#185; each is its own entry point on purpose.
+        standalone = {'cost-ledger', 'critic-decide', 'dispatch', 'heavy', 'sf-install', 'worktree-tidy'}
+        old = set(steps.OLD_NAMES) | standalone
         # Python's bytecode cache is no entry point: a gate run without PYTHONDONTWRITEBYTECODE writes it when a test loads bin/ship.
         self.assertEqual({p.name for p in (ROOT / 'bin').iterdir()} - old - {'__pycache__'}, set(steps.ENTRIES))
         self.assertFalse(list((ROOT / 'bin').glob('*.plist')))
@@ -85,8 +65,7 @@ class EntryPoints(unittest.TestCase):
             with self.subTest(old):
                 self.assertTrue(os.access(ROOT / 'libexec' / old, os.X_OK), old)
                 self.assertTrue(os.access(ROOT / 'bin' / old, os.X_OK), old)
-                if entry != 'ship':
-                    self.assertIn(f"steps.alias('{old}', sys.argv[1:])", (ROOT / 'bin' / old).read_text())
+                self.assertIn(f"steps.alias('{old}', sys.argv[1:])", (ROOT / 'bin' / old).read_text())
 
     def test_an_alias_says_its_new_form_once_and_keeps_output_and_exit_code(self):
         new = run(ROOT / 'bin' / 'sdlc', 'sync', '--help')

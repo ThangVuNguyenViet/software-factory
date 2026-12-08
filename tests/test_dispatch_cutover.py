@@ -2,8 +2,6 @@
 `tick --dry-run`, wt-cap on every tick on both machines, the dry-run launchd agent and the GOD install script.
 Built from the ticket and docs/research/orca-dispatcher-facts-261204.md; the fakes are those of test_dispatch_tracer."""
 import json
-import os
-import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -11,13 +9,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tests'))
-from test_dispatch_frontdesk import ORCA_WITH_ITEMS  # noqa: E402
 from test_dispatch_tracer import FAKE_ORCA, REPO, Dispatch, issue, worker_block  # noqa: E402
 
-BOT_ONLY = ORCA_WITH_ITEMS.replace("elif cmd == ['bot', 'item'] and args[2] == 'add':\n",
-    "elif cmd == ['bot', 'item'] and args[2] == 'add' and caller.startswith('worker'):\n"
-    "    save()\n    sys.stderr.write('Only a bot writes items, from one of its own chats'); sys.exit(1)\n"
-    "elif cmd == ['bot', 'item'] and args[2] == 'add':\n")
 FLAKY_START = FAKE_ORCA.replace("if cmd == ['orchestration', 'worker-start']:\n",
     "if cmd == ['orchestration', 'worker-start'] and o.get('fail_starts', 0) > 0:\n"
     "    o['fail_starts'] -= 1\n    save()\n    sys.stderr.write('selector_not_found: no terminal matches the critic selector'); sys.exit(1)\n"
@@ -31,7 +24,7 @@ class Replay(Dispatch):
         (self.bin / 'orca').write_text(text)
 
     def test_consumer_fenced_items_153_and_45_resume_after_binding_the_run(self):
-        self.seed(issue(step='build', labels=['approved:grill'], extra=[worker_block(('ctx_abc123def456', 'grill', 'grill'))]))
+        self.seed(issue(step='build', labels=['approved:grill'], extra=[worker_block(('ctx_abc123def456', 'build', 'grill'))]))
         db = self.db()
         db['orca'] = {'bound': {'chat-9': 'run_other000000'}, 'screens': {}, 'workers': {'ctx_abc123def456': {
             'dispatchId': 'ctx_abc123def456', 'runId': 'run_0123456789ab', 'liveness': 'live', 'stage': 'input_accepted', 'terminal': 't1'}}}
@@ -40,23 +33,6 @@ class Replay(Dispatch):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual([a['action'] for a in self.actions(done)], ['resume-worker'])
         self.assertEqual(self.db()['orca']['bound']['chat-9'], 'run_0123456789ab')
-
-    def test_only_a_bot_writes_items_leaves_the_card_for_the_next_post(self):
-        self.use_orca(BOT_ONLY)
-        os.environ['DISPATCH_POST_CARDS'] = '1'      # the card path itself (#605)
-        self.addCleanup(os.environ.pop, 'DISPATCH_POST_CARDS', None)
-        self.seed(issue())
-        self.run_cli('tick')
-        self.run_cli('grill-ready', f'{REPO}#7', '--url', 'http://localhost:4317/?t=x', '--session', self.grill_session())
-        self.run_cli('tick')
-        refused = self.run_cli('post-cards', caller='worker-1')
-        self.assertEqual(refused.returncode, 0, refused.stderr)
-        out = self.actions(refused)
-        self.assertEqual([a['action'] for a in out], ['post-failed'])
-        self.assertIn('Only a bot writes items', out[0]['why'])
-        again = self.run_cli('post-cards', caller='gods-chat')
-        self.assertEqual([a['action'] for a in self.actions(again)], ['post-item'])        # the card was kept, then posted once
-        self.assertEqual(self.actions(self.run_cli('post-cards', caller='gods-chat')), [])
 
     def test_selector_not_found_on_a_start_waits_and_the_next_tick_starts_once(self):
         self.use_orca(FLAKY_START)
@@ -104,7 +80,6 @@ class DryRun(Dispatch):
         log = [json.loads(l) for l in (self.home / 'dry-run.log').read_text().splitlines()]
         self.assertTrue(any(l.get('would', '').startswith('gh issue edit') for l in log))
         self.assertTrue(any('worker-start' in l.get('would', '') for l in log))
-        self.assertFalse((self.home / 'outbox').exists())                                 # the live outbox is untouched
 
     def test_a_dry_run_never_merges(self):
         self.seed(issue(step='merge-gate', labels=['approved:grill', 'approved:merge'],
@@ -147,8 +122,7 @@ class WtCap(Dispatch):
         (self.bin / 'ssh').write_text('#!/bin/sh\necho "ssh: connect to host brother-vm: Connection refused" >&2\nexit 255\n')
         done = self.run_cli('tick')
         self.assertEqual(done.returncode, 0)
-        self.assertIn('wt-cap brother-vm', done.stderr)
-        self.assertIn('Connection refused', done.stderr)
+        self.assertEqual(done.stderr.count('brother-vm offline: ssh refused'), 1)     # one line, no wt-cap or sync tried against it
         self.assertEqual(len(self.calls('wt-cap')), self.checkouts())
 
 

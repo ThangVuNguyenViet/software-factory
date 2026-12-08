@@ -1,0 +1,336 @@
+"""Stacked PRs (ADR 0028; owner, 6 Dec 2026): a blocked ticket starts when its blocker's PR is ready, not merged, on the blocker's branch;
+the stack keeps itself current; the owner merges bottom-up."""
+import json
+import sys
+import unittest
+from dataclasses import replace
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from dispatcher import ledger, stack, workers  # noqa: E402
+
+REPO = 'o/carehub'
+
+
+def task(n, step='build', body='', artifacts=None, seen=''):
+    return ledger.Task(id=f'{REPO}#{n}', repo=REPO, number=n, title=f'T{n}', body=body, step=step, ui=False, approvals=frozenset(),
+                       artifacts=dict(artifacts or {}), seen=seen)
+
+
+class FakeGh:
+    def __init__(self, prs=None, issues=None, native=None):
+        self.prs, self.issues, self.native, self.calls, self.edits = prs or {}, issues or {}, native, [], []
+
+    def __call__(self, *args):
+        self.calls.append(args)
+        if args[0] == 'api':
+            if self.native is None:
+                raise RuntimeError('404')
+            if 'POST' in args or args[1].endswith('/dependencies/blocked_by'):
+                return json.dumps(self.native)
+            return json.dumps({'id': 9000 + int(args[1].rsplit('/', 1)[1])})     # an issue's numeric id
+        if args[:2] == ('issue', 'edit'):
+            self.edits.append(args[args.index('--body') + 1])
+            return ''
+        if args[:2] == ('pr', 'view'):
+            return json.dumps(self.prs[args[2]])
+        if args[:2] == ('issue', 'view'):
+            return self.issues.get(f'{args[4]}#{args[2]}', 'OPEN')
+        if args[:2] == ('pr', 'edit'):
+            return ''
+        raise AssertionError(args)
+
+
+BLOCKED = '## What to build\n\nThe inbox.\n\n## Blocked by\n\n- #10\n\n## Acceptance criteria\n\n- [ ] works'
+
+
+class Edges(unittest.TestCase):
+    def test_the_blocked_by_section_names_the_blockers(self):
+        self.assertEqual(stack.from_body(task(11, body=BLOCKED)), [f'{REPO}#10'])
+        self.assertEqual(stack.from_body(task(11, body='## Blocked by\n\nNone (can start immediately)')), [])
+        self.assertEqual(stack.from_body(task(11, body='## Blocked by\n\n- o/other#3\n- https://github.com/o/x/issues/4')),
+                         ['o/other#3', 'o/x#4'])
+        self.assertEqual(stack.from_body(task(11, body='Fixes #9 in the text\n\n## Notes\n- #8')), [])
+
+    def test_the_section_ends_at_its_list_so_prose_after_it_names_no_blocker(self):
+        """7 Dec 2026: #706 and #707 ended "### Blocked by / None" and file-change appended "Parent #682: approved in its design session";
+        the section ran to the end of the body, so the parent tracker (never a PR) blocked them and the whole #682 chain waited forever."""
+        filed = '### Blocked by\n\nNone\n\nFrom: ctx_ef9ddac3cd9e.\n\nParent #682: approved in its design session (ADR 0026).\n'
+        self.assertEqual(stack.from_body(task(11, body=filed)), [])
+        listed = '### Blocked by\n\n- #706\n- #707\n\nParent #682: approved in its design session.\n'
+        self.assertEqual(stack.from_body(task(11, body=listed)), [f'{REPO}#706', f'{REPO}#707'])
+        self.assertEqual(stack.from_body(task(11, body='**Blocked by:** #5, #6\n\nParent #682.')), [f'{REPO}#5', f'{REPO}#6'])
+
+    def test_every_blocker_the_ticket_names_counts_githubs_links_and_the_section(self):
+        # sf#778: a GitHub link added to a ticket whose Blocked by section names another hid the section's blocker from the build start
+        gh = FakeGh(native=[{'url': f'https://api.github.com/repos/{REPO}/issues/12', 'state': 'open'}])
+        self.assertEqual(stack.blockers(task(11, body=BLOCKED), gh), [f'{REPO}#12', f'{REPO}#10'])
+        self.assertEqual(stack.blockers(task(11, body=BLOCKED), FakeGh()), [f'{REPO}#10'])
+        both = FakeGh(native=[{'url': f'https://api.github.com/repos/{REPO}/issues/10', 'state': 'open'}])
+        self.assertEqual(stack.blockers(task(11, body=BLOCKED), both), [f'{REPO}#10'])
+
+    def test_a_section_blocker_still_being_built_holds_the_start_when_github_links_another(self):
+        gh = FakeGh(native=[{'url': f'https://api.github.com/repos/{REPO}/issues/12', 'state': 'open'}], issues={f'{REPO}#12': 'CLOSED'})
+        p = stack.plan(task(11, body=BLOCKED), [task(10, step='build'), task(11, body=BLOCKED)], gh)
+        self.assertEqual(p.kind, 'wait')
+        self.assertIn(f'{REPO}#10 (at build)', p.why)
+
+
+class Plan(unittest.TestCase):
+    def test_a_ticket_waits_while_its_blocker_is_still_being_built(self):
+        p = stack.plan(task(11, body=BLOCKED), [task(10, step='build', artifacts={'pr': '20'}), task(11, body=BLOCKED)], FakeGh())
+        self.assertEqual(p.kind, 'wait')
+        self.assertIn(f'{REPO}#10 (at build)', p.why)
+
+    def test_it_starts_stacked_when_the_blocker_is_ready_not_merged(self):
+        gh = FakeGh(prs={'20': {'headRefName': 'me/carehub-10-build', 'headRefOid': 'a' * 40, 'state': 'OPEN'}})
+        p = stack.plan(task(11, body=BLOCKED), [task(10, step='merge-gate', artifacts={'pr': 'https://x/pull/20'})], gh)
+        self.assertEqual((p.kind, p.on, p.branch, p.pr), ('stack', f'{REPO}#10', 'me/carehub-10-build', '20'))
+
+    def test_a_closed_blocker_or_none_starts_on_main(self):
+        self.assertEqual(stack.plan(task(11, body=BLOCKED), [], FakeGh(issues={f'{REPO}#10': 'CLOSED'})).kind, 'main')
+        self.assertEqual(stack.plan(task(11), [], FakeGh()).kind, 'main')
+
+    def test_the_stacked_brief_and_start_use_the_base_branch(self):
+        t = task(11, artifacts=stack.artifacts(stack.Plan('stack', on=f'{REPO}#10', branch='me/b', head='a' * 40, pr='20')))
+        self.assertIn('--base me/b', stack.brief(t))
+        self.assertIn('origin/me/b', stack.brief(t))
+        self.assertIn('stacked on', workers.brief(t, 'build', 'build'))
+
+
+class Upkeep(unittest.TestCase):
+    def stacked(self, **more):
+        return task(11, step='verify', artifacts={'pr': '21', 'stack-on': f'{REPO}#10', 'stack-base': 'me/b', 'stack-base-head': 'a' * 40,
+                                                   'stack-base-pr': '20', **more})
+
+    def test_a_merged_base_retargets_the_pr_to_main_once(self):
+        gh = FakeGh(prs={'20': {'headRefOid': 'a' * 40, 'state': 'MERGED'}})
+        up = stack.upkeep(self.stacked(), [], gh)
+        self.assertEqual(up.kind, 'retarget')
+        self.assertIn(('pr', 'edit', '21', '-R', REPO, '--base', 'main'), gh.calls)
+        self.assertIn('Merge origin/main', up.text)
+        self.assertEqual(stack.upkeep(self.stacked(**up.artifacts), [], gh).kind, 'none')
+
+    def test_a_moved_base_head_tells_the_implementor_to_merge_it_once_per_head(self):
+        gh = FakeGh(prs={'20': {'headRefOid': 'b' * 40, 'state': 'OPEN'}})
+        up = stack.upkeep(self.stacked(), [], gh)
+        self.assertEqual(up.kind, 'rebase')
+        self.assertIn('origin/me/b', up.text)
+        self.assertEqual(stack.upkeep(self.stacked(**up.artifacts), [], gh).kind, 'none')
+
+    def test_the_owner_merges_bottom_up(self):
+        base = task(10, step='merge-gate')
+        self.assertIn('merge that one first', stack.merge_waits(self.stacked(), [base]))
+        self.assertIsNone(stack.merge_waits(self.stacked(), []))
+        self.assertIsNone(stack.merge_waits(self.stacked(**{'stack-retargeted': '1'}), [base]))
+
+    def test_a_waiting_task_is_looked_at_again_when_its_blocker_changes(self):
+        t = task(11, body=BLOCKED)
+        self.assertNotEqual(stack.fingerprint_part(t, [task(10, seen='a')]), stack.fingerprint_part(t, [task(10, seen='b')]))
+
+
+# ADR 0030: a dependency written in words becomes a blocked-by link before the build. The fixtures are the real texts.
+RECSYS16_COMMENT = ("Builds on #15's embeddings capability and model choice: start after #15's PR merges, or rebase on it.")
+SF649_BODY = ("Retro Braise-Lab/recsys#16: the dependency 'Builds on #15 ... start after #15's PR merges' was a prose comment, so stack.py "
+              "(reads only GitHub blocked-by links or a 'Blocked by' section) never saw it. #16 started the same minute as #15, found no #15 "
+              "worker or PR, idled ~8h (Pi session 21:03 to 04:49 UTC) and then built without #15; PR #21 merged 07:05 before #15's PR #23 "
+              "(still open). Fix: when an issue body or comment says 'builds on/after/depends on #N' without a link, create the native "
+              "blocked-by link or a 'Blocked by' section and hold the build until #N merges or stack it (ADR 0028). Look wider: grep "
+              "dispatcher/*.py, the to-tickets and grill skills and briefs for other prose-only dependency phrases ('Builds on', 'start "
+              "after', 'rebase on'); add a deterministic check (dispatcher test/lint) that fails when issue text names #N as a dependency "
+              "with no blocked-by edge. Highest level that stops it: a code check at issue-filing time, not AGENTS.md prose.\n\n"
+              "From: retro:Braise-Lab/recsys#16.\n\nFiled with `dispatch file-change`; the dispatcher starts it with a design session.\n")
+
+
+def parsed(repo, number, body='', comments=(), labels=('step:build',)):
+    return ledger.parse_task(repo, {'number': number, 'title': 'T', 'body': body, 'labels': [{'name': l} for l in labels],
+                                    'comments': [{'body': c, 'url': f'https://x/issues/{number}#issuecomment-{i + 1}'} for i, c in enumerate(comments)]})
+
+
+class ProseDependencies(unittest.TestCase):
+    def test_the_recsys16_comment_names_its_blocker(self):
+        t = parsed('Braise-Lab/recsys', 16, body='Similar items for the catalogue.', comments=[RECSYS16_COMMENT])
+        self.assertEqual(stack.prose_blockers(t), ['Braise-Lab/recsys#15'])
+
+    def test_quoted_text_and_retro_or_fix_issues_name_no_blocker(self):
+        self.assertEqual(stack.prose_blockers(parsed('ThangVuNguyenViet/software-factory', 649, body=SF649_BODY)), [])
+        plain = SF649_BODY.replace('From: retro:Braise-Lab/recsys#16.', 'From: GOD chat.')
+        self.assertEqual(stack.prose_blockers(parsed('ThangVuNguyenViet/software-factory', 649, body=plain)), [])
+        self.assertEqual(stack.prose_blockers(parsed(REPO, 16, body=RECSYS16_COMMENT, labels=('step:build', 'fix'))), [])
+        self.assertEqual(stack.prose_blockers(parsed(REPO, 16, body=RECSYS16_COMMENT, labels=('step:build', 'retro'))), [])
+        self.assertEqual(stack.prose(f'> {RECSYS16_COMMENT}\n\n`builds on #15`\n\n"depends on #15"', REPO, f'{REPO}#16'), [])
+
+    def test_the_dispatchers_own_comments_name_no_blocker(self):
+        own = ['<!-- dispatch:state -->\nState at grill, 2026-12-06.\nNext: Build from the issue body, after #15.',
+               'dispatch: grill -> build: grill approved', 'Approved grill by owner on 2026-12-06:\n\n> start after #15',
+               '<!-- dispatch:workers -->\n```json\n{"workers": [], "artifacts": {"note": "builds on #15"}}\n```']
+        self.assertEqual(stack.prose_blockers(parsed(REPO, 16, comments=own)), [])
+
+    def test_a_fold_note_is_the_dispatchers_own(self):
+        from dispatcher import fold
+        folded = fold.note_for_target(task(17, body=RECSYS16_COMMENT), ['a.py'])
+        self.assertEqual(stack.prose_blockers(parsed(REPO, 16, comments=[folded])), [])
+
+    def test_the_verb_list_and_refs(self):
+        self.assertEqual(stack.prose('Depends on o/other#3. Stacked on https://github.com/o/x/issues/4, needs #5 first; requires #6. '
+                                     "Ship after #7's PR lands. Builds on #16 itself.", REPO, f'{REPO}#16'),
+                         ['o/other#3', 'o/x#4', f'{REPO}#5', f'{REPO}#6', f'{REPO}#7'])
+        self.assertEqual(stack.prose('Fixes #9. Merged after #8. Closes #7, see #6.', REPO, f'{REPO}#16'), [])
+
+    def test_a_ref_that_is_already_an_edge_is_not_named_again(self):
+        t = parsed(REPO, 16, body='## Blocked by\n\n- #15\n', comments=[RECSYS16_COMMENT.replace('#15', 'o/carehub#15')])
+        self.assertEqual(stack.prose_blockers(t), [])
+        t = parsed(REPO, 16, comments=[RECSYS16_COMMENT])
+        gh = FakeGh(native=[{'url': f'https://api.github.com/repos/{REPO}/issues/15', 'state': 'open'}])
+        self.assertEqual(stack.prose_blockers(t, gh), [])
+        self.assertEqual(stack.prose_blockers(replace(t, artifacts={f'prose-linked-{REPO}#15': 'native'})), [])
+
+    def test_a_prose_link_joins_an_existing_blocked_by_section_so_neither_hides_the_other(self):
+        gh = FakeGh(native=[])
+        t = task(16, body=BLOCKED)
+        self.assertEqual(stack.link(t, f'{REPO}#12', gh), 'section')
+        self.assertEqual(stack.blockers(replace(t, body=gh.edits[-1]), gh), [f'{REPO}#10', f'{REPO}#12'])
+        self.assertFalse([c for c in gh.calls if 'POST' in c])
+        linked = FakeGh(native=[{'url': f'https://api.github.com/repos/{REPO}/issues/9', 'state': 'open'}])
+        self.assertEqual(stack.link(t, f'{REPO}#12', linked), 'native')
+
+    def test_link_writes_githubs_link_else_a_blocked_by_section(self):
+        t = parsed(REPO, 16, body='Similar items.', comments=[RECSYS16_COMMENT])
+        gh = FakeGh(native=[])
+        self.assertEqual(stack.link(t, f'{REPO}#15', gh), 'native')
+        self.assertIn(('api', '-X', 'POST', f'repos/{REPO}/issues/16/dependencies/blocked_by', '-F', 'issue_id=9015'), gh.calls)
+        refused = FakeGh()
+        self.assertEqual(stack.link(t, f'{REPO}#15', refused), 'section')
+        self.assertEqual(stack.from_body(replace(t, body=refused.edits[-1])), [f'{REPO}#15'])
+        self.assertEqual(stack.link(replace(t, body=BLOCKED), 'o/other#3', refused), 'section')
+        self.assertEqual(stack.from_body(replace(t, body=refused.edits[-1])), [f'{REPO}#10', 'o/other#3'])
+
+
+class MergeWaitsForEveryBlocker(unittest.TestCase):
+    def test_an_unstacked_pr_waits_while_its_blocker_is_open(self):
+        t = task(11, step='merge-gate', artifacts={'pr': '21'})
+        native = FakeGh(native=[{'url': f'https://api.github.com/repos/{REPO}/issues/10', 'state': 'open'}])
+        self.assertIn(f'merge {REPO}#10 first', stack.merge_waits(t, [task(10, step='build')], native) or '')
+        self.assertIsNone(stack.merge_waits(t, [], FakeGh(native=[{'url': f'https://api.github.com/repos/{REPO}/issues/10', 'state': 'closed'}])))
+        sectioned = task(11, step='merge-gate', body=BLOCKED, artifacts={'pr': '21'})
+        self.assertIn(f'merge {REPO}#10 first', stack.merge_waits(sectioned, [], FakeGh()) or '')
+        self.assertIsNone(stack.merge_waits(sectioned, [], FakeGh(issues={f'{REPO}#10': 'CLOSED'})))
+
+sys.path.insert(0, str(ROOT / 'tests'))
+from test_dispatch_tracer import Dispatch, issue as tracer_issue  # noqa: E402
+from test_dispatch_merge import block, worker as merge_worker  # noqa: E402
+
+
+class ThroughTheTick(Dispatch):
+    def blocked(self):
+        return tracer_issue(number=11, step='build', labels=['approved:grill'], body='## Blocked by\n\n- #10\n')
+
+    def blocker(self, step):
+        made = tracer_issue(number=10, step=step, labels=['approved:grill'], body='The base.')
+        made['comments'].append(block([merge_worker('build', 'build')], {'pr': 'https://x/pull/20', 'review-page': '/tmp/p'}))
+        return made
+
+    def test_it_waits_while_the_blocker_builds_and_starts_stacked_once_ready(self):
+        self.seed(self.blocker('build'), self.blocked(), prs={'20': {'head': 'a' * 40, 'files': ['a.py'], 'diff': '', 'branch': 'me/b'}})
+        done = self.run_cli('tick')
+        self.assertIn('blocked by', done.stderr + done.stdout)
+        self.assertFalse([c for c in self.starts() if any('-11-' in x for x in c)])
+        db = self.db()
+        next(i for i in db['issues'] if i['number'] == 10)['labels'] = [{'name': 'step:merge-gate'}, {'name': 'approved:grill'}]
+        self.state_file.write_text(json.dumps(db))
+        self.run_cli('tick')
+        start = [c for c in self.starts() if any('-11-' in x for x in c)]
+        self.assertEqual(len(start), 1, self.starts())
+        self.assertIn('origin/me/b', start[0][start[0].index('--base-branch') + 1])
+
+
+class ProseThroughTheTick(Dispatch):
+    """recsys#16 through the real loop: its dependency is a comment, and the build must not start before #10 is ready."""
+    blocker = ThroughTheTick.blocker
+
+    def prose_blocked(self, *more, step='build'):
+        said = {'body': RECSYS16_COMMENT.replace('#15', '#10'), 'url': 'https://x/issues/11#issuecomment-7'}
+        return tracer_issue(number=11, step=step, labels=['approved:grill'], body='Similar items.', extra=[said, *more])
+
+    def test_a_ticket_approved_this_tick_is_linked_before_its_build_starts(self):
+        self.seed(self.blocker('build'), self.prose_blocked(step='grill'), prs={'20': {'head': 'a' * 40, 'files': ['a.py'], 'diff': '', 'branch': 'me/b'}})
+        done = self.run_cli('tick')
+        self.assertFalse([c for c in self.starts() if any('-11-' in x for x in c)], done.stdout)
+        self.assertIn('blocked by acme/app#10', done.stdout)
+
+    def told(self):
+        return [c for c in self.db()['calls'] if c[:3] == ['orca', 'orchestration', 'send'] and 'now depends on' in c[c.index('--subject') + 1]]
+
+    def test_a_comment_that_names_a_dependency_holds_the_build_and_writes_the_link(self):
+        self.seed(self.blocker('build'), self.prose_blocked(), prs={'20': {'head': 'a' * 40, 'files': ['a.py'], 'diff': '', 'branch': 'me/b'}})
+        done = self.run_cli('tick')
+        self.assertIn('blocked by acme/app#10', done.stdout)
+        self.assertFalse([c for c in self.starts() if any('-11-' in x for x in c)])
+        body = next(i for i in self.db()['issues'] if i['number'] == 11)['body']
+        self.assertEqual(stack.from_body(task(11, body=body)), [f'{REPO}#10'])
+        self.run_cli('tick')
+        self.assertEqual(len([c for c in self.db()['calls'] if c[:2] == ['gh', 'issue'] and c[2] == 'edit' and c[3] == '11' and '--body' in c]), 1)
+
+    def test_a_running_implementor_is_told_once(self):
+        self.seed(self.blocker('build'), self.prose_blocked(dict(block([{**merge_worker('build', 'build'), 'dispatch': 'ctx_bbbbbbbbbbbb'}]), url='https://x/issues/11#issuecomment-56')),
+                  prs={'20': {'head': 'a' * 40, 'files': ['a.py'], 'diff': '', 'branch': 'me/b'}})
+        self.run_cli('tick')
+        self.run_cli('tick')
+        self.assertEqual(len(self.told()), 1, self.db()['calls'])
+
+    def test_a_running_build_stacks_on_its_blocker_once_that_is_ready(self):
+        self.seed(self.blocker('merge-gate'), self.prose_blocked(dict(block([{**merge_worker('build', 'build'), 'dispatch': 'ctx_bbbbbbbbbbbb'}]),
+                                                                    url='https://x/issues/11#issuecomment-56')),
+                  prs={'20': {'head': 'a' * 40, 'files': ['a.py'], 'diff': '', 'branch': 'me/b'}})
+        self.run_cli('tick')
+        self.run_cli('tick')
+        stacked = [c for c in self.db()['calls'] if c[:3] == ['orca', 'orchestration', 'send'] and 'stack on' in c[c.index('--subject') + 1]]
+        self.assertEqual(len(stacked), 1)
+        self.assertIn('--base me/b', Path(stacked[0][stacked[0].index('--body-file') + 1]).read_text())
+
+
+class FileChangeStatesItsEdges(Dispatch):
+    CHANGE = "Similar items for the catalogue. Builds on #10's embeddings: start after #10's PR merges."
+
+    def test_prose_without_blocked_by_is_refused_and_the_flag_writes_the_edge(self):
+        self.seed(tracer_issue(number=10, step='build', body='The base.'))
+        refused = self.run_cli('file-change', self.CHANGE, '--repo', 'acme/app', '--from', 'ctx_aaaaaaaaaaaa')
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn('--blocked-by #10', refused.stdout)
+        self.assertEqual(len(self.db()['issues']), 1)
+        filed = self.run_cli('file-change', self.CHANGE, '--repo', 'acme/app', '--from', 'ctx_aaaaaaaaaaaa', '--blocked-by', '#10')
+        self.assertEqual(filed.returncode, 0, filed.stderr)
+        made = self.db()['issues'][-1]
+        self.assertEqual(stack.from_body(ledger.Task(id='acme/app#11', repo='acme/app', number=11, title='', body=made['body'], step='grill',
+                                                     ui=False, approvals=frozenset())), ['acme/app#10'])
+
+    def test_a_ticket_filed_under_a_parent_states_its_blockers_or_none(self):
+        # sf#778: paino#177 (Guide hand 6/8) was filed under #146 with its order only in the design doc, and its build started first
+        self.seed(tracer_issue(number=10, step='build', body='Tracker.'))
+        change = 'Guide hand 6/8, right finger after a wrong note.'
+        refused = self.run_cli('file-change', change, '--repo', 'acme/app', '--from', 'ctx_aaaaaaaaaaaa', '--parent', '10')
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn('--blocked-by none', refused.stdout)
+        self.assertEqual(len(self.db()['issues']), 1)
+        filed = self.run_cli('file-change', change, '--repo', 'acme/app', '--from', 'ctx_aaaaaaaaaaaa', '--parent', '10', '--blocked-by', 'none')
+        self.assertEqual(filed.returncode, 0, filed.stderr)
+        made = self.db()['issues'][-1]
+        self.assertRegex(made['body'], r'## Blocked by\n\nNone')
+        self.assertEqual(stack.from_body(ledger.Task(id='acme/app#11', repo='acme/app', number=11, title='', body=made['body'], step='grill',
+                                                     ui=False, approvals=frozenset())), [])
+        mixed = self.run_cli('file-change', change, '--repo', 'acme/app', '--from', 'ctx_aaaaaaaaaaaa', '--parent', '10',
+                             '--blocked-by', 'none', '--blocked-by', '#10')
+        self.assertEqual(mixed.returncode, 1)
+
+    def test_blocked_by_also_writes_githubs_link(self):
+        self.seed(tracer_issue(number=10, step='build', body='The base.'))
+        db = self.db()
+        db['deps_api'] = True
+        self.state_file.write_text(json.dumps(db))
+        filed = self.run_cli('file-change', self.CHANGE, '--repo', 'acme/app', '--from', 'ctx_aaaaaaaaaaaa', '--blocked-by', '#10')
+        self.assertEqual(filed.returncode, 0, filed.stderr)
+        self.assertEqual(self.db()['deps'], [['repos/acme/app/issues/11/dependencies/blocked_by', 'issue_id=9010']])
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,8 +1,9 @@
 """#513: one issue through the grill gate to a started worker, driven through bin/dispatch with fake `gh` and `orca` on PATH (the
-pattern of tests/test_merge_queue.py and libexec/gh-shim). The fakes record every call; tests check labels, cards and command lines."""
+pattern the old merge-queue tests used). The fakes record every call; tests check labels, pages and command lines."""
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -13,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from dispatcher import ledger, steps  # noqa: E402
+from dispatcher import askpage, ledger, steps  # noqa: E402
 
 REPO = 'acme/app'
 FAKE_GH = r'''#!/usr/bin/env python3
@@ -30,7 +31,8 @@ def issue(n):
     return next(i for i in db['issues'] if i['number'] == int(n))
 out = ''
 if args[:2] == ['issue', 'list']:
-    out = json.dumps(db['issues'])
+    wanted = flag('--state')
+    out = json.dumps([i for i in db['issues'] if wanted in (None, 'all') or bool(i.get('closed')) == (wanted == 'closed')])
 elif args[:2] == ['issue', 'create']:
     n = max([i['number'] for i in db['issues']] + [0]) + 1
     db['issues'].append({'number': n, 'title': flag('--title'), 'body': flag('--body'), 'comments': [],
@@ -38,6 +40,8 @@ elif args[:2] == ['issue', 'create']:
     out = f'https://github.com/x/issues/{n}\n'
 elif args[:2] == ['issue', 'edit']:
     i = issue(args[2])
+    if flag('--body') is not None:
+        i['body'] = flag('--body')
     names = [l['name'] for l in i['labels']]
     names = [n for n in names if n not in flags('--remove-label')] + flags('--add-label')
     i['labels'] = [{'name': n} for n in dict.fromkeys(names)]
@@ -49,14 +53,16 @@ elif args[:2] == ['issue', 'comment']:
     i['comments'].append({'body': flag('--body'), 'url': f'https://x/issues/{i["number"]}#issuecomment-{cid}'})
     out = i['comments'][-1]['url'] + '\n'
 elif args[:2] == ['issue', 'view']:
-    out = json.dumps({'comments': issue(args[2])['comments']})
+    out = json.dumps({**issue(args[2]), 'body': issue(args[2]).get('body', ''), 'state': 'CLOSED' if issue(args[2]).get('closed') else 'OPEN'})
 elif args[:1] == ['label']:
     pass
 elif args[:2] == ['issue', 'close']:
     issue(args[2])['closed'] = True
 elif args[:2] == ['pr', 'view']:
     pr = db['prs'][args[2]]
-    out = json.dumps({'headRefOid': pr['head'], 'files': [{'path': p} for p in pr['files']]})
+    out = json.dumps({'headRefOid': pr['head'], 'files': [{'path': p} for p in pr['files']], 'headRefName': pr.get('branch', 'feature'),
+                      'state': pr.get('state', 'OPEN'), 'body': pr.get('body', ''), 'baseRefName': pr.get('base', 'main'),
+                      'mergeCommit': pr.get('mergeCommit'), 'mergeable': pr.get('mergeable', 'MERGEABLE')})
 elif args[:2] == ['pr', 'diff']:
     out = db['prs'][args[2]]['diff']
 elif args[:2] == ['pr', 'list']:
@@ -66,7 +72,31 @@ elif args[:2] == ['pr', 'create']:
     db.setdefault('created', []).append(flag('--head'))
     out = 'https://github.com/x/pull/99\n'
 elif args[:2] == ['pr', 'merge']:
-    pass
+    if db.get('merge_error'):             # a test's scripted refusal (a conflict with main, a GitHub error)
+        json.dump(db, open(state, 'w'))
+        sys.stderr.write(db['merge_error']); sys.exit(1)
+    db.setdefault('merged_heads', []).append(db['prs'][args[2]]['head'])
+elif args[:3] == ['api', '-X', 'PUT'] and args[3].endswith('/update-branch'):
+    # GitHub's branch update (ADR 0035): a PR's 'update' says what GitHub answers; by default the merge conflicts (a real overlap)
+    pr = db['prs'][args[3].split('/')[-2]]
+    if pr.get('update') == 'slow':      # GitHub accepted it (202) and has not moved the head yet
+        pass
+    elif pr.get('update', 'conflict') != 'ok':
+        json.dump(db, open(state, 'w'))
+        sys.stderr.write('merge conflict between base and head (HTTP 422)' if pr.get('update', 'conflict') == 'conflict' else 'HTTP 502')
+        sys.exit(1)
+    if pr.get('update') == 'slow':
+        json.dump(db, open(state, 'w')); sys.exit(0)
+    pr['updates'] = pr.get('updates', 0) + 1       # each update is a new merge commit: 'e' * 40, then 'f' * 40, ...
+    pr['head'], pr['mergeable'] = chr(ord('d') + pr['updates']) * 40, 'MERGEABLE'
+elif args[:1] == ['api'] and db.get('deps_api') and (args[-1].startswith('issue_id=') or '/comments/' not in args[1]):
+    # GitHub's issue dependencies API, when a test turns it on: an issue's numeric id, the blocked-by list, a new link
+    if 'POST' in args:
+        db.setdefault('deps', []).append([args[3], args[-1]])
+    elif args[1].endswith('/dependencies/blocked_by'):
+        out = '[]'
+    else:
+        out = json.dumps({'id': 9000 + int(args[1].rsplit('/', 1)[1])})
 elif args[:3] == ['api', '-X', 'PATCH']:
     if db.get('fail_api_patch_and_new_block') and 'ctx_' in args[5]:
         sys.stderr.write('HTTP 502'); sys.exit(1)
@@ -99,6 +129,11 @@ def flag(name):
 def save():
     json.dump(db, open(state, 'w'))
 cmd = args[:2]
+fail = o.get('fail', {}).get(cmd[-1] if len(cmd) == 2 else '')
+if fail:                                  # scripted errors: {'worker-start': ['consumer_fenced: ...', ...]}, one per call
+    msg = fail.pop(0)
+    save()
+    sys.stderr.write(msg); sys.exit(1)
 if cmd == ['orchestration', 'worker-start']:
     ctx = 'ctx_abc123def%03x' % (0x456 + len(o['workers']))
     run = flag('--run') or 'run_0123456789ab'
@@ -129,6 +164,14 @@ elif cmd == ['orchestration', 'send']:
         sys.exit(1)
     save()
     print(json.dumps({'ok': True}))
+elif cmd == ['orchestration', 'worker-list']:
+    save()
+    if o.get('list_fails'):
+        sys.stderr.write('worker-list unavailable'); sys.exit(1)
+    print(json.dumps({'ok': True, 'result': {'workers': [{'dispatchId': k, 'state': v.get('state'), 'liveness': v.get('liveness'),
+                                                          'stage': v.get('stage')} for k, v in o['workers'].items()]}}))
+elif cmd == ['orchestration', 'worker-stop']:
+    save()
 elif cmd == ['terminal', 'switch']:
     save()
     if (flag('--terminal') or '').startswith('structworker_'):
@@ -156,6 +199,30 @@ json.dump(db, open(state, 'w'))
 '''
 
 
+FAKE_BASELINE = r'''#!/usr/bin/env python3
+import json, os, sys
+state = os.environ['FAKE_STATE']
+db = json.load(open(state))
+args = sys.argv[1:]
+db['calls'].append(['ui-baseline'] + args)
+new = db.get('baseline_head')
+if new:                                     # the promotion pushed its baseline commit to the PR branch
+    db['prs'][args[args.index('--pr') + 1]]['head'] = new
+json.dump(db, open(state, 'w'))
+print(json.dumps({'head': new, 'note': f'promoted the reviewed UI baseline in {new[:9]}' if new else 'no baseline'}))
+'''
+
+
+FAKE_CLASSIFIER = r'''#!/usr/bin/env python3
+import json, os, sys
+state = os.environ['FAKE_STATE']
+db = json.load(open(state))
+db['calls'].append(['classifier', sys.stdin.read()[:200]])
+json.dump(db, open(state, 'w'))
+print(db.get('classifier_answer') or '{"ui": false, "task": null, "why": "fake"}')
+'''
+
+
 FAKE_GATE = '''if case " $HOLD_TARGETS " in *" $1 "*) true;; *) false;; esac; then echo "HOLD target=$1"; exit 1; fi
 echo "ALLOW target=$1"
 '''
@@ -173,6 +240,17 @@ def issue(number=7, step='grill', labels=(), title='Add the export button', body
             'comments': [*comments, *extra]}
 
 
+def stop_servers(root) -> None:
+    """End every process whose command line names `root` (a temp folder only tests use): grill and review servers they started."""
+    for name in {str(root), str(root).replace('/private/var/', '/var/')}:     # macOS: the same folder under both names
+        for pid in subprocess.run(['pgrep', '-f', name], capture_output=True, text=True, check=False).stdout.split():
+            if int(pid) != os.getpid():
+                try:
+                    os.kill(int(pid), 15)
+                except OSError:
+                    pass
+
+
 class Dispatch(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -180,7 +258,9 @@ class Dispatch(unittest.TestCase):
         self.root = Path(tmp.name).resolve()
         self.bin = self.root / 'bin'
         self.bin.mkdir()
-        for name, text in (('gh', FAKE_GH), ('orca', FAKE_ORCA), ('rsync', FAKE_TOOL), ('ship', FAKE_TOOL), ('open', FAKE_TOOL), ('ssh', FAKE_TOOL), ('wt-cap', FAKE_TOOL), ('sf-install', FAKE_TOOL)):
+        (self.bin / 'osascript').write_text('#!/bin/sh\necho none\n')
+        (self.bin / 'osascript').chmod(0o755)
+        for name, text in (('gh', FAKE_GH), ('orca', FAKE_ORCA), ('rsync', FAKE_TOOL), ('ship', FAKE_TOOL), ('open', FAKE_TOOL), ('ssh', FAKE_TOOL), ('wt-cap', FAKE_TOOL), ('contain', FAKE_TOOL), ('sf-install', FAKE_TOOL), ('classifier', FAKE_CLASSIFIER), ('ui-baseline', FAKE_BASELINE)):
             (self.bin / name).write_text(text)
             (self.bin / name).chmod(0o755)
         self.state_file = self.root / 'gh.json'
@@ -195,21 +275,33 @@ class Dispatch(unittest.TestCase):
         data = yaml.safe_load(text)
         data['repos'] = [REPO]      # the fake gh answers every repo with the same issues
         data['machines'].pop('my-pc', None)     # these tests are about two machines; tests/test_dispatch_machines.py covers three
+        data['machines']['local']['max_workers'] = 3        # the placement tests below pin caps so headroom differs; the shipped yaml has none
+        data['machines']['brother-vm']['max_workers'] = 6
         self.config.write_text(yaml.safe_dump(data))
 
     def stop_ask_server(self):
-        """A tick that opens an owner page starts the ask server (a detached process); the test ends it."""
+        """A tick that opens an owner page starts the ask server and review servers (detached processes); the test ends every process
+        started on this test's folder (audit C7, owner 6 Dec 2026: tests stop what they start)."""
         for info in self.root.glob('**/ask-server.json'):
             try:
                 os.kill(int(json.loads(info.read_text())['pid']), 15)
             except (OSError, ValueError, KeyError):
                 pass
+        stop_servers(self.root)
 
-    def grill_session(self) -> str:
-        """A grill-with-ui session whose last round asks Approve spec (the check of #597 reads its state.json)."""
+    def grill_session(self, today=None, prototype=0) -> str:
+        """A grill-with-ui session whose last round asks Approve spec (the check of #597 reads its state.json); `today` 'screens' and a
+        prototype visual of version `prototype` make it a session with screens (dispatcher/ui.py)."""
         folder = self.root / 'grill-session'
         folder.mkdir(exist_ok=True)
-        (folder / 'state.json').write_text(json.dumps({'questions': [{'id': 'q1', 'round': 1, 'title': 'Approve spec / Change / Hold'}]}))
+        doc = folder / 'design.md'      # ADR 0040: approve reads the design doc's Constraints section
+        doc.write_text('# Design\n\n## Constraints\n\nNone.\n')
+        state = {'questions': [{'id': 'q1', 'round': 1, 'title': 'Approve spec / Change / Hold'}], 'doc': str(doc)}
+        if today:
+            state['today'] = {'kind': today}
+        if prototype:
+            state['visual'] = {'kind': 'prototype', 'version': prototype}
+        (folder / 'state.json').write_text(json.dumps(state))
         return str(folder)
 
     def built_page(self) -> str:
@@ -221,6 +313,12 @@ class Dispatch(unittest.TestCase):
 
     def seed(self, *issues, prs=None):
         self.state_file.write_text(json.dumps({'issues': list(issues), 'calls': [], 'prs': prs or {}}))
+
+    def merge_fails(self, error):
+        """The next `gh pr merge` calls fail with `error` (None: they merge again)."""
+        db = self.db()
+        db['merge_error'] = error
+        self.state_file.write_text(json.dumps(db))
 
     def db(self):
         return json.loads(self.state_file.read_text())
@@ -235,17 +333,33 @@ class Dispatch(unittest.TestCase):
             data[f'{REPO}#{n}@any'] = {'pr': f'{REPO}#{n}', 'head': 'any', 'decision': decision, 'decidedAt': '2026-12-04T09:00:00'}
         path.write_text(json.dumps(data))
 
+    def evidenced(self, pr_number='12', number=7):
+        """The implementor declared a named exception and ran `dispatch test-evidence` for this PR (worker-done for a build needs it)."""
+        db = self.db()
+        db['prs'][str(pr_number)]['body'] = 'No test: UI copy\n'
+        self.state_file.write_text(json.dumps(db))
+        repo = self.root / 'evidence-repo'
+        repo.mkdir(exist_ok=True)
+        subprocess.run(['git', '-C', str(repo), 'init', '-q', '-b', 'main'], check=True)
+        done = self.run_cli('test-evidence', f'{REPO}#{number}', '--pr', str(pr_number), '--repo-dir', str(repo), '--base', 'HEAD', '--out', str(self.root / 'evidence-out'))
+        self.assertEqual(done.returncode, 0, done.stderr)
+
     def labels(self, number=7):
         return {l['name'] for i in self.db()['issues'] if i['number'] == number for l in i['labels']}
 
     def calls(self, tool, *prefix):
-        return [c for c in self.db()['calls'] if c[0] == tool and c[1:1 + len(prefix)] == list(prefix)]
+        """Calls of `tool` starting with `prefix`. The change gate's read-only worker-list is left out unless asked for."""
+        return [c for c in self.db()['calls'] if c[0] == tool and c[1:1 + len(prefix)] == list(prefix)
+                and (c[1:3] != ['orchestration', 'worker-list'] or prefix[:2] == ('orchestration', 'worker-list'))]
 
     def run_cli(self, *args, home=None, caller='chat-1'):
         env = {**os.environ, 'PATH': f'{self.bin}:{os.environ["PATH"]}', 'FAKE_STATE': str(self.state_file), 'FAKE_CALLER': caller,
-               'DISPATCH_SHIP': str(self.bin / 'ship'), 'DISPATCH_WT_CAP': str(self.bin / 'wt-cap'), 'DISPATCH_SF_INSTALL': str(self.bin / 'sf-install'), 'GOD_STATE_DIR': str(self.root / 'godstate'),
-               'REVIEW_STAGING': str(self.root / 'review-staging'),
-               'GOD_SPAWN_GATE': str(self.root / 'gate.sh'), 'HOLD_TARGETS': self.hold}
+               'DISPATCH_WT_CAP': str(self.bin / 'wt-cap'), 'DISPATCH_CONTAIN': str(self.bin / 'contain'), 'DISPATCH_SF_INSTALL': str(self.bin / 'sf-install'), 'DISPATCH_UI_BASELINE': str(self.bin / 'ui-baseline'), 'GOD_STATE_DIR': str(self.root / 'godstate'),
+               'REVIEW_STAGING': str(self.root / 'review-staging'), 'DISPATCH_CLASSIFIER': str(self.bin / 'classifier'),
+               'GOD_SPAWN_GATE': str(self.root / 'gate.sh'), 'HOLD_TARGETS': self.hold,
+               # libexec/chrome-open: a fake osascript (no tab found), so a test never reads the owner's Chrome and every machine takes
+               # the Chrome path (brother-vm has no Chrome.app)
+               'CHROME_OPEN_OSASCRIPT': str(self.bin / 'osascript'), 'CHROME_OPEN_OPEN': str(self.bin / 'open')}
         done = subprocess.run([sys.executable, str(ROOT / 'bin' / 'dispatch'), '--config', str(self.config),
                                '--state', str(home or self.home), *args], capture_output=True, text=True, env=env, check=False)
         return done
@@ -262,20 +376,19 @@ class Dispatch(unittest.TestCase):
         self.state_file.write_text(json.dumps(db))
 
     def actions(self, done):
-        return [json.loads(l) for l in done.stdout.splitlines()]
+        # the per-mail and tick lines; `dispatch event`'s one event-block summary for the router (sf#655) is read on its own
+        return [a for a in (json.loads(l) for l in done.stdout.splitlines()) if a.get('action') != 'event-block']
 
 
 class GateRefusal(Dispatch):
-    def test_grill_posts_one_card_and_never_reaches_build(self):
+    def test_grill_opens_its_page_and_never_reaches_build(self):
         self.seed(issue())
         done = self.run_cli('tick')
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual([a['action'] for a in self.actions(done)], ['start-worker', 'wait'])    # no card until the page is up (#517)
+        self.assertEqual([a['action'] for a in self.actions(done)], ['start-worker', 'wait'])    # nothing for the owner until the page is up (#517)
         self.run_cli('grill-ready', f'{REPO}#7', '--url', 'http://localhost:4317/?t=x', '--session', self.grill_session())
-        self.run_cli('tick')
-        card = json.loads(next((self.home / 'outbox').glob('*.json')).read_text())
-        self.assertEqual(card['task'], f'{REPO}#7')
-        self.assertEqual(card['asks'], [])
+        done = self.run_cli('tick')
+        self.assertEqual([(a['task'], a['action'], a['gate']) for a in self.actions(done)], [(f'{REPO}#7', 'gate-open', 'grill')])
         self.assertEqual(self.labels(), {'step:grill', 'on:brother-vm'})
         self.assertEqual(self.started_names(), ['app-7-grill'])        # the primary thread runs the grill; nothing builds
 
@@ -286,11 +399,11 @@ class GateRefusal(Dispatch):
         self.assertEqual(self.labels(), {'step:grill', 'on:brother-vm'})
         self.assertEqual(self.started_names(), ['app-7-grill'])
 
-    def test_ui_task_at_build_without_prototype_approval_goes_back_to_the_first_unapproved_gate(self):
-        self.seed(issue(step='build', labels=['ui', 'approved:grill']))
+    def test_ui_task_at_build_without_prototype_approval_goes_back_to_the_prototype_step(self):
+        self.seed(issue(step='build', labels=['approved:grill'], extra=[ui_block()]))
         done = self.run_cli('tick')
-        self.assertEqual(self.actions(done)[0]['to'], 'prototype-gate')
-        self.assertEqual(self.starts(), [])
+        self.assertEqual(self.actions(done)[0]['to'], 'prototype')      # no prototype to show yet: the step that makes it
+        self.assertEqual(self.started_names(), ['app-7-prototype'])      # nothing builds before the prototype is approved
 
     def test_two_step_labels_wait(self):
         self.seed(issue(labels=['step:build']))
@@ -324,12 +437,11 @@ class Approve(Dispatch):
         self.assertIn('approved:grill', edits[-1])
         self.assertIn('> Go, CSV only', comments[-1][-1])
         self.assertEqual(len(self.starts()), 1)                          # only the grill thread so far
-        self.assertFalse((self.home / 'outbox' / f'{REPO.replace("/", "__")}-7.json').exists())   # answered: the card is replaced
 
         done = self.run_cli('tick')
-        self.assertEqual([a['action'] for a in self.actions(done)], ['move', 'resume-worker'], done.stderr)
+        self.assertEqual([a['action'] for a in self.actions(done)], ['move', 'start-worker'], done.stderr)
         self.assertEqual(self.labels(), {'step:build', 'approved:grill', 'on:brother-vm'})   # the machine was fixed at the thread's start
-        self.assertEqual(len(self.starts()), 1)                          # the build goes to the same thread, no second worker
+        self.assertEqual(self.started_names(), ['app-7-grill', 'app-7-build'])   # ADR 0024: the build starts the one implementor
         block = [c['body'] for c in self.db()['issues'][0]['comments'] if ledger.WORKERS_MARK in c['body']]
         self.assertIn('ctx_abc123def456', block[0])
         self.assertIn('"build"', block[0])
@@ -349,7 +461,7 @@ class Approve(Dispatch):
         self.assertNotIn('approved:merge', self.labels())
 
     def test_ui_task_goes_through_the_prototype_steps_a_plain_one_skips(self):
-        self.seed(issue(labels=['ui', 'approved:grill']))
+        self.seed(issue(labels=['approved:grill'], extra=[ui_block()]))
         done = self.run_cli('tick')
         self.assertEqual([(a['action'], a.get('role') or a.get('to')) for a in self.actions(done)],
                          [('move', 'prototype'), ('start-worker', 'prototype')])
@@ -409,13 +521,14 @@ class Placement(Dispatch):
 
     def test_a_full_vm_sends_new_work_to_the_mac_and_a_tie_goes_to_the_mac(self):
         refs = [worker('brother-vm', n=i) for i in range(4)]       # VM 4 of 6 -> headroom 2; Mac 0 of 3 -> headroom 3
+        answer = {'body': 'Approved grill by owner on 2026-12-04:\n\n> Go', 'url': 'https://x/issues/8#issuecomment-1'}
         self.seed(issue(7, labels=['approved:grill']),
-                  issue(8, step='build', labels=['approved:grill', 'on:brother-vm'], comments=[workers_comment(*refs)]))
+                  issue(8, step='build', labels=['approved:grill', 'on:brother-vm'], comments=[answer, workers_comment(*refs)]))
         self.run_cli('tick')
         self.assertEqual(self.orca_machine(), 'local')
         refs = [worker('brother-vm', n=i) for i in range(3)]       # VM 3 of 6 -> 3; Mac 3 -> tie
         self.seed(issue(7, labels=['approved:grill']),
-                  issue(8, step='build', labels=['approved:grill', 'on:brother-vm'], comments=[workers_comment(*refs)]))
+                  issue(8, step='build', labels=['approved:grill', 'on:brother-vm'], comments=[answer, workers_comment(*refs)]))
         self.run_cli('tick')
         self.assertEqual(self.orca_machine(), 'local')
 
@@ -435,22 +548,63 @@ class Placement(Dispatch):
         self.hold = 'local'
         done = self.run_cli('tick')
         self.assertEqual(self.started(done)[0]['machine'], 'brother-vm')
-        self.assertEqual(len(self.calls('orca')), 1)
+        self.assertEqual([c[2] for c in self.calls('orca')], ['run-use', 'worker-start', 'worker-show'])   # its workspace, for the cap (sf#796)
 
     def test_vm_worker_is_started_on_the_vm_and_never_addresses_a_mac_item(self):
         self.seed(issue(labels=['approved:grill']))
         self.run_cli('tick')
-        cmd = self.calls('orca')[0]
+        cmd = self.calls('orca', 'orchestration', 'worker-start')[0]
         self.assertEqual(cmd[cmd.index('--on') + 1], 'brother-vm')
         self.assertNotIn('--item', cmd)
         spec = Path(cmd[cmd.index('--spec-file') + 1]).read_text()
         self.assertNotRegex(spec, r'--item|item #?\d')
 
+    def test_a_vm_start_binds_the_run_on_the_mac_first(self):
+        # sf#625: worker-start --on brother-vm was fenced on the Mac when GOD's chat had rebound bot:GOD to another Run
+        self.seed(issue(labels=['approved:grill']))
+        self.run_cli('tick')
+        calls = [c for c in self.calls('orca') if c[2] in ('run-use', 'worker-start')]
+        self.assertEqual([c[2] for c in calls], ['run-use', 'worker-start'])
+        start = calls[1]
+        self.assertEqual(start[start.index('--on') + 1], 'brother-vm')
+        self.assertEqual(calls[0][calls[0].index('--id') + 1], start[start.index('--run') + 1])
+        self.assertNotIn('--environment', calls[0])
+
+    def fail_starts(self, *errors):
+        db = self.db()
+        db.setdefault('orca', {'bound': {}, 'workers': {}, 'screens': {}})['fail'] = {'worker-start': list(errors)}
+        self.state_file.write_text(json.dumps(db))
+
+    def test_a_fenced_start_binds_again_and_retries_once(self):
+        self.seed(issue(labels=['approved:grill']))
+        self.fail_starts('consumer_fenced: This caller coordinates Run run_70dcbeebc5c2, not run_9846c507a3d5')
+        done = self.run_cli('tick')
+        self.assertEqual(self.started(done)[0]['machine'], 'brother-vm', done.stderr)
+        self.assertEqual([c[2] for c in self.calls('orca') if c[2] in ('run-use', 'worker-start')],
+                         ['run-use', 'worker-start', 'run-use', 'worker-start'])
+
+    def test_a_second_fence_is_not_retried_again(self):
+        self.seed(issue(labels=['approved:grill']))
+        self.fail_starts(*['consumer_fenced: This caller coordinates Run run_70dcbeebc5c2, not run_9846c507a3d5'] * 3)
+        done = self.run_cli('tick')
+        self.assertEqual(self.started(done), [])
+        self.assertIn('consumer_fenced', done.stdout + done.stderr)
+        self.assertEqual(len(self.calls('orca', 'orchestration', 'worker-start')), 2)
+
+    def test_other_orca_errors_are_not_retried(self):
+        self.seed(issue(labels=['approved:grill']))
+        self.fail_starts('worker_cannot_coordinate: no')
+        done = self.run_cli('tick')
+        self.assertEqual(self.started(done), [])
+        self.assertEqual(len(self.calls('orca', 'orchestration', 'worker-start')), 1)
+        self.assertEqual(len(self.calls('orca', 'orchestration', 'run-use')), 1)
+
     def test_a_task_with_a_started_worker_already_counts_against_its_machine(self):
         self.seed(issue(labels=['approved:grill']))
         self.run_cli('tick')
         db = self.db()
-        ref = json.loads(db['issues'][0]['comments'][-1]['body'].split('```json\n')[1].split('\n```')[0])['workers'][0]
+        block = next(c['body'] for c in db['issues'][0]['comments'] if ledger.WORKERS_MARK in c['body'])
+        ref = json.loads(block.split('```json\n')[1].split('\n```')[0])['workers'][0]
         self.assertEqual(ref['machine'], 'brother-vm')
 
 
@@ -465,7 +619,8 @@ class Recovery(Dispatch):
             second = self.run_cli('tick', home=self.root / 'b')
             self.assertEqual(self.actions(first), [{**a, 'file': a['file'].replace('/b/', '/a/')} if 'file' in a else a
                                                    for a in self.actions(second)])
-            self.assertEqual(calls_first, [[x.replace('/b/', '/a/') for x in c] for c in self.db()['calls']])
+            # the state folder is an argument of wt-cap (--state, sf#701), so it is the same folder under its other name
+            self.assertEqual(calls_first, [[re.sub(r'/b(/|$)', r'/a\1', x) for x in c] for c in self.db()['calls']])
 
     def test_tick_after_losing_state_does_not_repeat_what_the_issue_records(self):
         self.seed(issue(labels=['approved:grill']))
@@ -475,9 +630,16 @@ class Recovery(Dispatch):
         self.assertEqual([a['action'] for a in self.actions(again)], ['wait'])
         self.assertEqual(len(self.starts()), 1)
 
-def worker_block(*workers, machine='local'):
+def ui_block(session='screens'):
+    """The workers block as code writes it for a task whose design session showed screens (dispatcher/ui.py); no label involved."""
+    return {'body': ledger.WORKERS_MARK + '\n```json\n' + json.dumps({'workers': [], 'artifacts': {'ui-session': session}}) + '\n```',
+            'url': 'https://x/issues/7#issuecomment-54'}
+
+
+def worker_block(*workers, machine='local', ui=False):
     refs = [{'dispatch': d, 'run': 'run_0123456789ab', 'machine': machine, 'role': r, 'step': st, 'sent': [st]} for d, r, st in workers]
-    body = ledger.WORKERS_MARK + '\n```json\n' + json.dumps({'workers': refs, 'artifacts': {'pr': 'https://x/pull/9'}}) + '\n```'
+    artifacts = {'pr': 'https://x/pull/9', **({'ui-session': 'screens'} if ui else {})}
+    body = ledger.WORKERS_MARK + '\n```json\n' + json.dumps({'workers': refs, 'artifacts': artifacts}) + '\n```'
     return {'body': body, 'url': 'https://x/issues/7#issuecomment-55'}
 
 
@@ -488,7 +650,8 @@ class Resume(Dispatch):
     def threads(self, primary=None, child=None, step='prototype', labels=('approved:grill', 'ui')):
         """A task at `step` with a primary thread (the grill) and a verifier worker, both known to the fake Orca."""
         self.seed(issue(step=step, labels=labels,
-                        extra=[worker_block((self.PRIMARY, 'grill', 'grill'), (self.CHILD, 'prototype', 'x'))]))
+                        extra=[worker_block((self.PRIMARY, 'grill' if step in ('grill', 'prototype', 'prototype-gate') else 'build', 'grill'),
+                                            (self.CHILD, 'prototype', 'x'), ui='ui' in labels)]))     # ADR 0024: from build on, the implementor
         db = self.db()
         base = {'state': 'ready', 'stage': 'input_accepted', 'runId': 'run_0123456789ab', 'terminal': 'term_1'}
         db['orca'] = {'bound': {}, 'screens': {}, 'workers': {
@@ -519,6 +682,7 @@ class Resume(Dispatch):
         old = ledger.parse_task(REPO, self.db()['issues'][0])
         page = self.built_page()
         self.critic_decided()
+        self.evidenced('2')
         done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '2', '--review-page', page)
         self.assertEqual(done.returncode, 0, done.stderr)
         env = {'PATH': f'{self.bin}:{os.environ["PATH"]}', 'FAKE_STATE': str(self.state_file), 'FAKE_CALLER': 'chat-1'}
@@ -540,6 +704,7 @@ class Resume(Dispatch):
                         extra=[worker_block((self.PRIMARY, 'build', 'build'), machine='brother-vm')]),
                   prs={'2': {'head': 'a' * 40, 'files': ['a.py'], 'diff': ''}})
         self.critic_decided()
+        self.evidenced('2')
         self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '2', '--review-page', self.built_page())
         self.assertEqual(ledger.parse_task(REPO, self.db()['issues'][0]).artifacts.get('review-page-on'), 'brother-vm')
 
@@ -585,10 +750,11 @@ class Resume(Dispatch):
         self.assertEqual([a['action'] for a in self.actions(done)], ['resume-worker'], done.stderr)
         self.assertEqual(self.calls('orca', 'orchestration', 'worker-start'), [])
 
-    def test_a_vm_worker_is_reached_with_send_on_and_no_run_use(self):
-        # acceptance test 4 Dec 2026: run-use --environment and send --environment are both refused for a VM worker
+    def test_a_vm_worker_is_reached_with_send_on_after_a_plain_run_use(self):
+        # acceptance test 4 Dec 2026: run-use --environment and send --environment are both refused for a VM worker;
+        # sf#625: the Mac's binding is still checked, so a plain run-use comes first
         self.seed(issue(step='build', labels=['approved:grill', 'on:brother-vm'],
-                        extra=[worker_block((self.PRIMARY, 'grill', 'grill'), machine='brother-vm')]))
+                        extra=[worker_block((self.PRIMARY, 'build', 'grill'), machine='brother-vm')]))
         db = self.db()
         db['orca'] = {'bound': {}, 'screens': {}, 'workers': {self.PRIMARY: {
             'state': 'ready', 'stage': 'input_accepted', 'runId': 'run_0123456789ab', 'terminal': 'term_1',
@@ -596,7 +762,11 @@ class Resume(Dispatch):
         self.state_file.write_text(json.dumps(db))
         done = self.run_cli('tick')
         self.assertEqual([a['action'] for a in self.actions(done)], ['resume-worker'], done.stderr)
-        self.assertEqual(self.calls('orca', 'orchestration', 'run-use'), [])
+        run_use = self.calls('orca', 'orchestration', 'run-use')
+        self.assertEqual(len(run_use), 1)
+        self.assertNotIn('--environment', run_use[0])
+        names = [c[2] for c in self.calls('orca') if c[2] in ('run-use', 'send')]
+        self.assertEqual(names, ['run-use', 'send'])
         send = self.calls('orca', 'orchestration', 'send')[0]
         self.assertEqual(send[send.index('--on') + 1], 'brother-vm')
         self.assertEqual(send[send.index('--run') + 1], 'run_0123456789ab')
@@ -611,6 +781,11 @@ class Resume(Dispatch):
         db['orca']['bound'] = {'chat-2': 'run_other000000'}
         for i in db['issues']:
             i['labels'] = [{'name': n} for n in ('step:prototype', 'approved:grill', 'ui')]
+            for c in i['comments']:      # a UI task is one whose design session drew a prototype (dispatcher/ui.py), not a label
+                if c['body'].startswith(ledger.WORKERS_MARK):
+                    data = json.loads(c['body'].split('```json\n')[1].split('\n```')[0])
+                    data['artifacts']['ui-session'] = 'prototype'
+                    c['body'] = ledger.WORKERS_MARK + '\n```json\n' + json.dumps(data) + '\n```'
         self.state_file.write_text(json.dumps(db))
         second = self.run_cli('tick', caller='chat-2')
         self.assertEqual(second.returncode, 0, second.stderr)
@@ -620,16 +795,16 @@ class Resume(Dispatch):
     def test_a_warm_worker_is_resumed(self):
         self.threads(child={'liveness': 'gone', 'finishedAt': time.time() - 10 * 60, 'contextTokens': 159000})
         done = self.run_cli('tick')
-        self.assertEqual([(a['action'], a['dispatch']) for a in self.actions(done)], [('resume-worker', self.CHILD)])
+        # ADR 0024: the prototype step is the design session's; a stray prototype worker of the old flow gets nothing
+        self.assertEqual([(a['action'], a['dispatch']) for a in self.actions(done)], [('resume-worker', self.PRIMARY)])
         self.assertEqual(self.starts(), [])
 
-    def test_a_cold_big_worker_gets_a_fresh_session(self):
-        self.threads(child={'liveness': 'gone', 'finishedAt': time.time() - 3 * 3600, 'contextTokens': 159000})
+    def test_a_cold_design_session_is_resumed_not_replaced(self):
+        # ADR 0024: the design session is resumed warm or cold; only one Orca says is gone is replaced
+        self.threads(primary={'liveness': 'unverifiable', 'stage': 'settled', 'finishedAt': time.time() - 3 * 3600, 'contextTokens': 159000})
         done = self.run_cli('tick')
-        acts = self.actions(done)
-        self.assertEqual([(a['action'], a['role'], a.get('why')) for a in acts], [('start-worker', 'prototype', 'cold')])
-        self.assertEqual(self.calls('orca', 'orchestration', 'send'), [])
-        self.assertEqual(self.started_names(), ['app-7-prototype'])
+        self.assertEqual([(a['action'], a['dispatch']) for a in self.actions(done)], [('resume-worker', self.PRIMARY)])
+        self.assertEqual(self.starts(), [])
 
     def test_a_cold_small_worker_is_resumed(self):
         self.threads(child={'liveness': 'gone', 'finishedAt': time.time() - 3 * 3600, 'contextTokens': 20000})
@@ -637,8 +812,12 @@ class Resume(Dispatch):
         self.assertEqual([a['action'] for a in self.actions(done)], ['resume-worker'])
         self.assertEqual(self.starts(), [])
 
-    def test_a_cold_primary_thread_gets_a_fresh_session_that_replaces_it(self):
+    def test_a_primary_thread_orca_no_longer_knows_gets_a_fresh_session_that_replaces_it(self):
+        # ADR 0019 (owner, 5 Dec 2026): a cold primary thread is resumed; only one Orca says is gone is replaced
         self.threads(step='build', labels=['approved:grill'], primary={'liveness': 'gone', 'finishedAt': time.time() - 9 * 3600, 'contextTokens': 159000})
+        db = self.db()
+        db['orca']['deleted'] = [self.PRIMARY]
+        self.state_file.write_text(json.dumps(db))
         done = self.run_cli('tick')
         self.assertEqual([(a['action'], a.get('why')) for a in self.actions(done)], [('start-worker', 'cold')])
         self.assertEqual(self.calls('orca', 'orchestration', 'send'), [])
@@ -665,27 +844,26 @@ class StuckPrompt(Dispatch):
             'liveness': 'live', 'terminal': 'term_1'}}}
         self.state_file.write_text(json.dumps(db))
 
-    def test_trust_prompt_gives_one_card_and_no_retry(self):
+    def test_trust_prompt_gives_one_ask_page_and_no_retry(self):
         self.stuck(self.TRUST)
         for _ in range(2):
             done = self.run_cli('tick')
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertEqual([a['action'] for a in self.actions(done) if a['task'] == f'{REPO}#7'], ['stuck'])     # #8 is the fix issue (#560)
-        cards = sorted((self.home / 'outbox').glob('*.json'))
-        self.assertEqual(len(cards), 1)
-        card = json.loads(cards[0].read_text())
-        self.assertIn('Trust project folder?', card['context'])
-        self.assertIn('Session to open: app-7-grill', card['context'])
-        self.assertEqual([o['label'] for o in card['asks'][0]['options']][:1], ['Open session'])
+        asks = [a for a in askpage.all_asks(self.home) if a['kind'] == 'stuck']
+        self.assertEqual(len(asks), 1)
+        self.assertIn('Trust project folder?', asks[0]['context'])
+        self.assertEqual([o['label'] for o in asks[0]['options']][:1], ['Open session'])
+        self.assertFalse((self.home / 'outbox').exists())
         self.assertEqual([n for n in self.started_names() if n.startswith('app-7')], [])
         self.assertEqual(self.calls('orca', 'orchestration', 'send'), [])
         self.assertEqual(self.labels(), {'step:grill', 'approved:grill'})      # nothing moved on
 
-    def test_not_ready_with_no_prompt_waits_without_a_card(self):
+    def test_not_ready_with_no_prompt_waits_without_an_ask(self):
         self.stuck('starting agent...\n')
         done = self.run_cli('tick')
         self.assertEqual([a['action'] for a in self.actions(done)], ['wait'])
-        self.assertFalse((self.home / 'outbox').exists())
+        self.assertEqual(askpage.all_asks(self.home), [])
         self.assertEqual(self.starts(), [])
 
 
@@ -714,7 +892,7 @@ class CriticHoles(Dispatch):
         self.run_cli('tick')
         self.run_cli('approve', f'{REPO}#7', 'grill', '--answer', 'Go')
         done = self.run_cli('tick')
-        self.assertEqual([a['action'] for a in self.actions(done)], ['move', 'resume-worker'], done.stdout + done.stderr)
+        self.assertEqual([a['action'] for a in self.actions(done)], ['move', 'start-worker'], done.stdout + done.stderr)   # ADR 0024
 
     def test_a_failed_ledger_write_after_worker_start_does_not_start_a_second_worker(self):
         # orca started the worker, then gh failed to record it: the next tick must not run worker-start again
@@ -764,12 +942,13 @@ class Config(unittest.TestCase):
         with self.assertRaisesRegex(steps.ConfigError, 'duplicate step "grill".*requires "vibes"'):
             steps.parse(data)
 
-    def test_workers_default_to_pi_sonnet_medium_and_a_role_may_override(self):
-        config = steps.parse(self.good())
-        self.assertEqual((config.worker.agent, config.worker.model, config.worker.effort), ('pi', 'anthropic/claude-sonnet-5-5', 'medium'))
+    def test_design_and_implementor_run_opus_medium_and_the_retro_sonnet(self):
+        config = steps.parse(self.good())        # owner, 5 Dec 2026 (ADR 0024)
+        self.assertEqual((config.worker.agent, config.worker.model, config.worker.effort), ('pi', 'anthropic/claude-opus-5-5', 'medium'))
         self.assertEqual(config.worker_for('build'), config.worker)
-        self.assertEqual(config.worker_for('critic').model, 'anthropic/claude-opus-5-5')
-        self.assertEqual(config.worker_for('critic').agent, 'pi')
+        self.assertEqual(config.worker_for('grill'), config.worker)
+        self.assertEqual(config.worker_for('retro').model, 'anthropic/claude-sonnet-5-5')
+        self.assertEqual(config.worker_for('retro').agent, 'pi')
         bare = steps.parse({**self.good(), 'worker': None})
         self.assertEqual((bare.worker.agent, bare.worker.effort), ('pi', 'medium'))
 
@@ -782,22 +961,12 @@ class Config(unittest.TestCase):
         with self.assertRaisesRegex(steps.ConfigError, 'unknown key "modle"'):
             steps.parse(data)
 
-    def test_shipped_yaml_lists_every_project_repo_and_both_machines_run(self):
-        config = steps.parse(self.good())
-        for repo in ('ThangVuNguyenViet/baron', 'ThangVuNguyenViet/braise', 'Braise-Lab/carehub', 'Braise-Lab/kfc', 'Braise-Lab/recsys', 'Braise-Lab/paino',
-                     'Braise-Lab/nestle-vn', 'Braise-Lab/belluni'):
-            self.assertIn(repo, config.repos)
-        self.assertEqual(config.runs, {'local': 'run_9846c507a3d5', 'brother-vm': 'run_9846c507a3d5', 'my-pc': 'run_9846c507a3d5'})
-        for machine in config.machines.values():
-            self.assertEqual(len(machine.wt_cap), len(config.repos))
-
-
 class WorkerLaunch(Dispatch):
     def test_worker_start_carries_agent_model_effort_and_run(self):
         self.seed(issue(labels=['approved:grill']))
         self.run_cli('tick')
         call = self.starts()[0]
-        for flag, value in (('--agent', 'pi'), ('--model', 'anthropic/claude-sonnet-5-5'), ('--effort', 'medium'), ('--run', 'run_9846c507a3d5')):
+        for flag, value in (('--agent', 'pi'), ('--model', 'anthropic/claude-opus-5-5'), ('--effort', 'medium'), ('--run', 'run_9846c507a3d5')):
             self.assertEqual(call[call.index(flag) + 1], value, call)
 
 

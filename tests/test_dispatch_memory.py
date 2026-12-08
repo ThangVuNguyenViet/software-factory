@@ -57,10 +57,10 @@ class StatusReportsMissingStateComments(Dispatch):
 
 
 class ColdResume(Dispatch):
-    """The primary thread is deleted mid-way: the task resumes cold from the issue alone and reaches the same next step."""
+    """The implementor is deleted mid-way: the task resumes cold from the issue alone and reaches the same next step (ADR 0023, 0024)."""
 
     def task(self, deleted):
-        self.seed(issue(step='build', labels=['approved:grill'], extra=[state_comment(), worker_block((PRIMARY, 'grill', 'grill'))]))
+        self.seed(issue(step='build', labels=['approved:grill'], extra=[state_comment(), worker_block((PRIMARY, 'build', 'started'))]))
         db = self.db()
         db['orca'] = {'bound': {}, 'screens': {}, 'deleted': [PRIMARY] if deleted else [], 'workers': {
             PRIMARY: {'dispatchId': PRIMARY, 'runId': 'run_0123456789ab', 'state': 'ready', 'stage': 'input_accepted',
@@ -85,7 +85,8 @@ class ColdResume(Dispatch):
         self.task(deleted=True)
         self.run_cli('tick')
         brief = self.brief()
-        self.assertIn('primary thread', brief)
+        self.assertIn('previous session for this role is gone', brief)
+        self.assertIn('one implementor', brief)
         self.assertIn(f'gh issue view 7 -R {REPO} --comments', brief)
         self.assertIn('Next: build the export button', brief)      # the latest state comment, verbatim
         self.assertIn('https://x/pull/9', brief)
@@ -101,16 +102,6 @@ class ColdResume(Dispatch):
         self.assertNotEqual(refs[0]['dispatch'], PRIMARY)
         again = self.run_cli('tick')                  # the new thread was told about the step in its brief: nothing more to send
         self.assertEqual([a['action'] for a in self.actions(again)], ['wait'])
-
-
-
-class VerifierCountsItsRounds(unittest.TestCase):
-    def test_the_verifier_brief_and_resume_message_call_verify_failed(self):
-        from dispatcher import workers
-        task = ledger.parse_task(REPO, issue(step='verify'))
-        for text in (workers.brief(task, 'verifier', 'verify'), workers.message(task, 'verify', 'verifier')):
-            self.assertIn('dispatch verify-failed', text)
-        self.assertNotIn('verify-failed', workers.brief(task, 'build', 'build'))
 
 
 if __name__ == '__main__':

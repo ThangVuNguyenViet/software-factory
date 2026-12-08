@@ -1,12 +1,13 @@
-"""#517: the grill is a design session on a grill-with-ui page (ADR 0020, 0021, 0022). The dispatcher posts a one-line card once the
-thread says its page is up, one approval covers the grill, the prototype and the spec, and the skills describe the same session."""
+"""#517: the grill is a design session on a grill-with-ui page (ADR 0020, 0021, 0022). The dispatcher opens the page and lists it on the
+waiting list once the thread says it is up (#646: no card), one approval covers the grill, the prototype and the spec, and the skills
+describe the same session."""
 
 import json
 import re
 import unittest
 
 from tests.test_dispatch_tracer import REPO, ROOT, Dispatch, issue
-from dispatcher import cards, fmt, workers, ledger
+from dispatcher import askpage
 
 URL = 'http://localhost:4317/?t=abc'
 
@@ -43,72 +44,108 @@ class ResearchAndRealPrototype(unittest.TestCase):
             self.assertIn('ui gate', text, path)
 
 
-class GrillCard(Dispatch):
-    def card(self):
-        return json.loads(next((self.home / 'outbox').glob('*.json')).read_text())
+class GrillPage(Dispatch):
+    def waiting(self):
+        return [i['url'] for i in json.loads(askpage.waiting_file(self.home).read_text())['items']]
 
-    def test_no_card_until_the_thread_says_its_page_is_up(self):
+    def test_nothing_waits_on_the_owner_until_the_thread_says_its_page_is_up(self):
         self.seed(issue())
         done = self.run_cli('tick')
         self.assertEqual([a['action'] for a in self.actions(done)], ['start-worker', 'wait'])
-        self.assertEqual(list((self.home / 'outbox').glob('*.json')), [])
+        self.assertEqual(self.waiting(), [])
+        self.assertEqual(self.calls('open'), [])
 
-    def test_grill_ready_gives_one_line_and_the_link_and_no_questions(self):
+    def test_grill_ready_opens_the_page_lists_it_and_logs_the_gate_once(self):
         self.seed(issue())
         self.run_cli('tick')
         done = self.run_cli('grill-ready', f'{REPO}#7', '--url', URL, '--session', self.grill_session())
         self.assertEqual(done.returncode, 0, done.stderr)
         done = self.run_cli('tick')
-        self.assertEqual([a['action'] for a in self.actions(done)], ['post-card'])
-        card = self.card()
-        self.assertEqual(card['context'].splitlines()[0], 'Grill ready: Add the export button')
-        self.assertEqual(card['asks'], [])
-        self.assertIn(URL, card['refs'])
-        self.assertEqual(fmt.check_card(card), [])
+        self.assertEqual([(a['action'], a.get('gate'), a.get('url')) for a in self.actions(done)], [('gate-open', 'grill', URL)])
+        self.assertEqual(self.waiting(), [URL])
+        self.assertFalse((self.home / 'outbox').exists())
 
-    def test_the_card_is_not_rewritten_on_the_next_tick(self):
+    def test_the_gate_is_not_logged_again_on_the_next_tick(self):
         self.seed(issue())
         self.run_cli('tick')
         self.run_cli('grill-ready', f'{REPO}#7', '--url', URL, '--session', self.grill_session())
         self.run_cli('tick')
-        again = self.actions(self.run_cli('tick'))
-        self.assertEqual(again[0]['written'], False)
-
-    def test_grill_card_function_has_no_asks_even_without_a_page(self):
-        task = ledger.parse_task(REPO, issue())
-        self.assertEqual(cards.gate_card(task, 'grill')['asks'], [])
+        self.assertEqual(self.actions(self.run_cli('tick')), [])       # nothing changed: the change gate skips the task
+        path = self.home / 'state' / 'fingerprints.json'
+        data = json.loads(path.read_text())
+        data['full_at'] = 0                                             # the full pass ticks it; the page is already open
+        path.write_text(json.dumps(data))
+        self.assertEqual(self.actions(self.run_cli('tick')), [])
+        self.assertEqual(self.waiting(), [URL])
 
 
 class OneApproval(Dispatch):
-    def test_approving_a_ui_design_session_records_the_prototype_approval_too(self):
-        self.seed(issue(labels=['ui']))
+    def test_approving_a_design_session_that_drew_a_prototype_records_the_prototype_approval_too(self):
+        self.seed(issue())
         self.run_cli('tick')
-        done = self.run_cli('approve', f'{REPO}#7', 'grill', '--answer', 'Approve spec')
+        done = self.run_cli('approve', f'{REPO}#7', 'grill', '--answer', 'Approve spec', '--session', self.grill_session('screens', prototype=2))
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(self.labels(), {'step:grill', 'ui', 'approved:grill', 'approved:prototype', 'on:brother-vm'})
+        self.assertEqual(self.labels(), {'step:grill', 'ui', 'approved:grill', 'approved:prototype', 'on:brother-vm'})   # ui: written, never read
 
-    def test_the_next_tick_goes_straight_to_the_build(self):
+    def test_a_session_that_only_showed_todays_screens_is_not_ui_by_that(self):
+        # paino#144, 6 Dec 2026: a research survey whose page showed today's app went to the prototype step
+        self.seed(issue(title='Survey how piano apps draw the keyboard', body='Which apps draw a keyboard; sources linked.'))
+        self.run_cli('tick')
+        self.run_cli('approve', f'{REPO}#7', 'grill', '--answer', 'Approve spec', '--session', self.grill_session('screens'))
+        self.assertNotIn('ui', self.labels())
+        done = self.run_cli('tick')
+        self.assertNotIn(('move', 'prototype'), [(a['action'], a.get('to')) for a in self.actions(done)], done.stderr)
+
+    def test_a_ui_task_whose_session_drew_no_prototype_goes_through_the_prototype_step(self):
+        self.seed(issue())
+        self.run_cli('tick')
+        db = self.db()
+        db['classifier_answer'] = '{"ui": true, "why": "adds a button"}'
+        (self.root / 'gh.json').write_text(json.dumps(db))
+        self.run_cli('approve', f'{REPO}#7', 'grill', '--answer', 'Approve spec', '--session', self.grill_session('screens'))
+        self.assertNotIn('approved:prototype', self.labels())
+        done = self.run_cli('tick')
+        self.assertEqual([(a['action'], a.get('to') or a.get('role')) for a in self.actions(done) if a['action'] != 'classify'][:2],
+                         [('move', 'prototype'), ('resume-worker', 'prototype')], done.stderr)
+
+    def test_a_ui_label_set_by_hand_changes_nothing(self):
         self.seed(issue(labels=['ui']))
         self.run_cli('tick')
         self.run_cli('approve', f'{REPO}#7', 'grill', '--answer', 'Approve spec')
+        self.assertNotIn('approved:prototype', self.labels())
         done = self.run_cli('tick')
-        self.assertEqual([a['action'] for a in self.actions(done)], ['move', 'move', 'move', 'resume-worker'], done.stderr)
+        self.assertIn(('move', 'build'), [(a['action'], a.get('to')) for a in self.actions(done)], done.stderr)
+
+    def test_the_next_tick_goes_straight_to_the_build(self):
+        self.seed(issue())
+        self.run_cli('tick')
+        self.run_cli('approve', f'{REPO}#7', 'grill', '--answer', 'Approve spec', '--session', self.grill_session('screens', prototype=1))
+        done = self.run_cli('tick')
+        self.assertEqual([a['action'] for a in self.actions(done)], ['move', 'move', 'move', 'start-worker'], done.stderr)
         self.assertEqual(self.labels() & {'step:build'}, {'step:build'})
-        self.assertEqual(len(self.starts()), 1)          # no prototype worker
+        self.assertEqual(self.started_names(), ['app-7-grill', 'app-7-build'])   # no prototype worker; the implementor starts (ADR 0024)
+        path = self.home / 'state' / 'fingerprints.json'
+        path.unlink()                                     # the next tick reads everything again
+        again = self.run_cli('tick')
+        self.assertNotIn('revert', [a['action'] for a in self.actions(again)], again.stdout)   # acceptance 5 Dec: it went back to the prototype
+        self.assertIn('step:build', self.labels())
+
+    def test_a_change_on_the_prototype_gate_voids_the_design_session_approval(self):
+        from dispatcher import ledger, steps
+        config = steps.load_config(self.config)
+        approved = [{'body': 'Approved prototype by owner on 2026-12-05:\n\n> Approve spec'},
+                    {'body': 'dispatch: prototype -> prototype-gate: prototype approved in the design session (ADR 0021)'}]
+        self.assertEqual(ledger.answered_gates(approved, config), {'prototype'})
+        back = approved + [{'body': 'dispatch: prototype-gate -> prototype: owner Change: bigger buttons'}]
+        self.assertEqual(ledger.answered_gates(back, config), set())
+        guard = approved + [{'body': 'dispatch: build -> prototype: build set without approval; back at the gate'}]
+        self.assertEqual(ledger.answered_gates(guard, config), {'prototype'})
 
     def test_a_task_without_screens_records_only_the_grill_approval(self):
         self.seed(issue())
         self.run_cli('tick')
         self.run_cli('approve', f'{REPO}#7', 'grill', '--answer', 'Approve spec')
         self.assertNotIn('approved:prototype', self.labels())
-
-
-class PrimaryBrief(unittest.TestCase):
-    def test_the_brief_runs_the_design_session_on_a_grill_page(self):
-        text = workers.PRIMARY_BRIEF
-        for needle in ('grill-with-ui', 'wait mode', 'grill-ready', 'Approve spec', 'approve'):
-            self.assertIn(needle, text)
-        self.assertNotIn('each round is also a card', text)
 
 
 class SkillsMatchTheSession(unittest.TestCase):
