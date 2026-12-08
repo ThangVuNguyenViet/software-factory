@@ -112,11 +112,15 @@ def check(repo_dir: str, repo: str, pr, gh=None, default_branch: str = 'main') -
     if gh is None:
         gh = _gh
     url = (_git(repo_dir, 'remote', 'get-url', 'origin', ok=True) or '').lower()
-    if not url or repo.lower() not in re.sub(r'\.git/?$', '', url).replace(':', '/'):
+    slug = re.search(r'[:/]([^/:]+/[^/]+?)(?:\.git)?/?$', url)
+    if not slug or slug.group(1) != repo.lower():
         return None
     info = json.loads(gh('pr', 'view', str(pr), '-R', repo, '--json', 'baseRefName,headRefName,headRefOid') or '{}')
     base, branch, head = info.get('baseRefName') or default_branch, info.get('headRefName'), info.get('headRefOid')
-    _git(repo_dir, 'fetch', '-q', 'origin', *dict.fromkeys(b for b in (base, default_branch, branch) if b), ok=True)
+    if _git(repo_dir, 'fetch', '-q', 'origin', *dict.fromkeys(b for b in (base, default_branch) if b), ok=True) is None:
+        return None             # stale refs would give a false answer: the check did not run
+    if branch:
+        _git(repo_dir, 'fetch', '-q', 'origin', branch, ok=True)     # the head may already be here (the worker's own checkout)
     if not head or _git(repo_dir, 'cat-file', '-e', f'{head}^{{commit}}', ok=True) is None:
         return None
     base_ref, main_ref = f'origin/{base}', f'origin/{default_branch}'

@@ -222,7 +222,7 @@ def fix_scope(base, head):
 def over_guide(facts, rules=None):
     """What this PR is over in the size guide (lines, files, risky paths), or None. Guidance only."""
     rules = rules or guide()
-    lines = (facts.get('additions') or 0) + (facts.get('deletions') or 0)
+    lines = facts['ownLines'] if facts.get('ownLines') is not None else (facts.get('additions') or 0) + (facts.get('deletions') or 0)
     files = [f.get('path', '') if isinstance(f, dict) else str(f) for f in facts.get('files') or []]
     count = facts.get('changedFiles') or len(files)
     why = []
@@ -569,8 +569,9 @@ def main(argv=None):
         return 0
 
     bleed = scope_bleed(repo, number, a.repo_dir)
+    if bleed is not None and facts:
+        facts = {**facts, 'ownLines': bleed.own_lines}
     if bleed is not None:
-        facts = {**(facts or {}), 'ownLines': bleed.own_lines}
         if bleed:
             print(f'WARNING: scope bleed: {bleed.message()} Judge the size from the own change ({bleed.own_lines} changed lines), not '
                   'from GitHub\'s diff.', file=sys.stderr)

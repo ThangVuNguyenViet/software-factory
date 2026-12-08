@@ -240,6 +240,12 @@ def upkeep(task, tasks, gh, default_branch: str = 'main') -> Upkeep:
     base_pr = task.artifacts.get('stack-base-pr')
     base_repo = on.split('#')[0]
     try:
+        mine = json.loads(gh('pr', 'view', pr_of(task), '-R', task.repo, '--json', 'state') or '{}').get('state')
+    except Exception:        # unreadable now: upkeep goes on as before; a merged PR's own landed check comes later in the tick
+        mine = None
+    if mine in ('MERGED', 'CLOSED'):     # merged into its base or closed: the tick's landed check owns it (critic of PR #892)
+        return Upkeep('none')
+    try:
         got = json.loads(gh('pr', 'view', str(base_pr), '-R', base_repo, '--json', 'headRefOid,state,baseRefName,headRefName') or '{}')
     except Exception:
         return Upkeep('none')
