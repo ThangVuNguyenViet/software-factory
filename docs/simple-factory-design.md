@@ -74,3 +74,4 @@ GOD's job is made small enough for Haiku, instead of moving GOD to a bigger mode
 - One command per kind of request: `work "<owner words>"` starts an Opus worker at once (ad hoc, no grill, no owner gate) for anything that is not a product feature; `idea "<owner words>"` files a product task; `status` prints the truth for every task (live or dead page, worker alive, machine) in one table.
 - GOD never says "I can't": every request maps to one of those commands. GOD never turns a fix, a check or a "verify" into a design session.
 - The judgement (diagnosis, design, root cause) is always the Opus worker's, never GOD's.
+- Built 8 Dec 2026: `~/.orca/bots/god/bin/god` (work, idea, status) and a 366-word SOUL.md (was 1,544; backup SOUL.md.pre-haiku3-20261208). The core (step 3) keeps `god` as GOD's only seam: when `dispatch` commands change, `god` changes with them and SOUL.md does not.
