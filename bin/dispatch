@@ -54,6 +54,11 @@
   dispatch should-fix <task> [--pr N] (--manifest F | --item "P2 | what | where" ...)
                                                                the critic's Should-Fix list goes on the issue (#664; filing them after the merge
                                                                is frozen by ADR 0046)
+  dispatch bench freeze|run|compare [--base REF] [--head REF] [--at REF] [--task T]
+                                                               replay benchmarks (#661): the fixed past decisions in benchmarks/replay.jsonl asked
+                                                               again with the prompts, SOUL and models of pinned factory commits; compare names
+                                                               what a change broke and fixed (run it before a change to dispatcher.yaml, a brief
+                                                               or the SOUL merges; --task records it for the PR head)
   dispatch stats [--since 24h]                                 ticks, quiet ticks, wake-ups and sessions per task, classifier calls (dispatcher/gate.py)
 
 The tick's change gate (dispatcher/gate.py): a task whose fingerprint (issue, PR head and GitHub's mergeable state, its workers' Orca state) is the same as at a quiet
@@ -61,7 +66,7 @@ tick is skipped; a full pass every 15 minutes ignores it. Where code cannot deci
 a cheap model is asked once per issue (dispatcher/classify.py) and its answer kept in the task's artifacts; facts override it.
 Whether a task has screens is decided by code (dispatcher/ui.py), never by the `ui` label.
 
-ADR 0046 freezes the learning and reporting jobs (retro, judge, bench, weekly metrics, outcome checks, trust), folding and fix filing:
+ADR 0046 freezes the learning and reporting jobs (retro, judge, weekly metrics, outcome checks, the wiki lint), folding and fix filing:
 a failed run goes back to the task's own session (a transient one resumes it once), and nothing is filed.
 
 A task is a GitHub issue labelled step:<name>. A task cannot pass an owner gate without approved:<gate> (dispatcher/ledger.py move);
@@ -84,7 +89,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 try:
-    from dispatcher import adopt as adoptmod, askgrill, askpage, pagekeeper, askrelay, checks, classify, dryrun, feedback, gate, outcome, reach, trust, fixes, fmt, focus, frontdesk, host, install, launchd, ledger, merge, metrics, pages, place, prs, reviewsession, weekly, needsyou, route as routemod, sdlcsync, shouldfix, sessions, status, steps, sync, ui, workers, wtcap, machines as machinecheck  # noqa: E402
+    from dispatcher import adopt as adoptmod, askgrill, askpage, pagekeeper, bench, askrelay, checks, classify, dryrun, feedback, gate, outcome, reach, trust, fixes, fmt, focus, frontdesk, host, install, launchd, ledger, merge, metrics, pages, place, prs, reviewsession, weekly, needsyou, route as routemod, sdlcsync, shouldfix, sessions, status, steps, sync, ui, workers, wtcap, machines as machinecheck  # noqa: E402
 except Exception as import_error:   # a python without yaml or with a broken pyexpat: say so instead of a traceback
     from dispatcher import doctor as _doctor    # noqa: E402
     print(_doctor.report()[1] + f'\nimport failed: {import_error}', file=sys.stderr)
@@ -218,6 +223,9 @@ def tick(config, state: Path) -> int:
     full = dryrun.active() or gate.full_due(data, now)
     unlabelled = []
     tasks = ledger.load(config.repos, config, cache=None if dryrun.active() else Path(state) / 'state' / 'issue-cache', unlabelled=unlabelled)
+    every = tasks          # ADR 0046: a held repo's tasks are not acted on (no worker, page or issue); its pages and asks are left as they are
+    tasks = [t for t in tasks if t.repo not in config.hold]
+    unlabelled = [(repo, i) for repo, i in unlabelled if repo not in config.hold]
     reach.forget()                         # a machine is probed afresh each tick: one that answers again takes work again
     WAITING.clear()
     STOPPED_NOW.clear()
@@ -287,13 +295,13 @@ def tick(config, state: Path) -> int:
     if not dryrun.active():
         gate.save(state, {'tasks': kept, 'full_at': now if full else data.get('full_at', 0)})
         gate.log(state, 'tick', **counts, full=full, woke=woke)
-        close_answered_asks(state, tasks)
+        close_answered_asks(state, every)
         if not dryrun.active():
             clean_outbox(state)
         askpage.write_waiting(state, list(WAITING) + outage_lines(state, waited))
-        needsyou.write_links(state, tasks)      # sf#786: GOD's router links each task's item to its live session and PR
-        keep_pages(state, tasks)
-        tidy_pages(state, tasks)
+        needsyou.write_links(state, every)      # sf#786: GOD's router links each task's item to its live session and PR
+        keep_pages(state, every)
+        tidy_pages(state, every)
     return code
 
 
@@ -981,6 +989,68 @@ def self_merge(task, config):
     say(task, 'self-approve', gate='merge', head=task.head[:12])
     return task
 
+def change_kind(task) -> str:
+    """The PR's kind of change for earned autonomy (dispatcher/trust.py), from its files; risky = the critic size guide's risky paths."""
+    files = [f.get('path', f) if isinstance(f, dict) else f for f in (prs.facts(task.repo, task.artifacts['pr']).get('files', []) if task.artifacts.get('pr') else [])]
+    globs = (_raw_config().get('critic') or {}).get('risky') or []
+    risky = any(ui.matches(f, globs) for f in files)
+    return trust.kind_of(files, [f for f in (task.artifacts.get('ui-files') or '').split(',') if f], risky), files
+
+
+def trusted_merge(task, config, state: Path):
+    """Earned autonomy: a PR of a kind the owner said to skip merges after CI and a passing critic decision, without the review page.
+    Returns the task with approved:merge recorded, or unchanged."""
+    if task.step != 'merge-gate' or 'merge' in task.approvals or not task.artifacts.get('pr') or dryrun.active():
+        return task
+    passed = task.critic == 'small' or (task.patch and task.artifacts.get('verified-patch') == task.patch)
+    if not passed:
+        return task
+    kind, _ = change_kind(task)
+    if not trust.skips(state, task.repo, kind) or not ci_green(task):
+        return task
+    task = ledger.record_approval(task, 'merge', f'Merged without review: {task.repo} {kind} PRs are trusted (earned autonomy, the owner said Skip it)',
+                                  'trust', config)
+    askpage.create(state, f'unreviewed:{task.id}', 'unreviewed', f'Merged without review: {fmt.clip(task.title, 90)}',
+                   askpage.options_of(['Keep | it stays merged', 'Revert | opens a revert PR (gh pr revert)']),
+                   f'A {kind} PR in {task.repo}, merged after CI and a passing critic decision because you said to skip the review page for '
+                   f'this kind. It is listed here for a day.', task.id, task.title, issue_links(task), 0, True,
+                   extra={'pr': str(task.artifacts['pr']), 'repo': task.repo, 'until': time.time() + 24 * 3600})
+    say(task, 'trusted-merge', kind=kind)
+    return task
+
+
+def bench_cmd(config, state: Path, args) -> int:
+    """#661: replay benchmarks (dispatcher/bench.py). compare --task records the result on the task for the commit it replayed."""
+    ask = lambda kind, model, system, text: classify.ask(state, 'bench', f'bench-{kind}', text, model=model, system=system)
+    try:
+        if args.what == 'freeze':
+            print(json.dumps({'added': bench.freeze(state, Path(args.suite), args.repo or config.repos), 'suite': args.suite}))
+            return 0
+        if args.what == 'run':
+            print(json.dumps(bench.run(state, Path(args.suite), Path(args.factory), args.at, ask), indent=1))
+            return 0
+        task = None
+        if args.task:
+            task = next((t for t in ledger.load([args.task.partition('#')[0]], config) if t.id == args.task), None)
+            if task is None:
+                print(f'dispatch: bench: {args.task} has no step label or is not open', file=sys.stderr)
+                return 2
+        got = bench.compare(state, Path(args.suite), Path(args.factory), args.base, args.head, ask)
+    except bench.BenchError as err:
+        print(f'dispatch: bench: {err}', file=sys.stderr)
+        return 2
+    got['line'] = bench.summary(got)
+    if task is not None:
+        ledger.record_artifacts(task, {'bench': got['line'], 'bench-head': got['head']['sha']})
+        pr = args.pr or task.artifacts.get('pr')
+        pr_head = prs.facts(task.repo, pr).get('headRefOid') if pr else None
+        if pr_head and pr_head != got['head']['sha']:
+            print(f'dispatch: note: replayed {got["head"]["sha"][:8]}, but PR #{pr} is at {pr_head[:8]}: push first, or run it again '
+                  'after the push, so the result counts for the PR head', file=sys.stderr)
+    print(json.dumps(got, indent=1))
+    return 0
+
+
 def read_pr(task):
     """At verify and merge-gate, read the PR the worker reported: head, files, patch-id and the critic-decide record."""
     if task.step not in ('verify', 'merge-gate') or not task.artifacts.get('pr'):
@@ -1533,6 +1603,7 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
             continue
         if verdict == 'wait':
             return 0
+        task = trusted_merge(task, config, state)       # earned autonomy: a trusted kind needs no review page
         task = self_merge(task, config)                 # software-factory work: merges on green checks at its verified head
         act = steps.next_action(task, config, time.time())
         if isinstance(act, steps.Move):
@@ -2013,6 +2084,16 @@ def main(argv=None) -> int:
     ap_launchd.add_argument('--plist-dir')
     ap_launchd.add_argument('--dry-run', action='store_true', help='the dry-run agent: ticks with --dry-run, its own label')
     ap_launchd.add_argument('--no-load', action='store_true', help='write the plist only; launchctl is not called')
+    ap_bench = sub.add_parser('bench', help='replay benchmarks: fixed past decisions asked again at pinned factory commits (#661)')
+    ap_bench.add_argument('what', choices=['freeze', 'run', 'compare'])
+    ap_bench.add_argument('--suite', default=str(Path(__file__).resolve().parent.parent / 'benchmarks' / 'replay.jsonl'))
+    ap_bench.add_argument('--factory', default=str(Path(__file__).resolve().parent.parent), help='the software-factory checkout whose commits are replayed')
+    ap_bench.add_argument('--at', default='HEAD', help='run: the commit whose prompts are asked')
+    ap_bench.add_argument('--base', default='origin/main', help='compare: the commit before the change')
+    ap_bench.add_argument('--head', default='HEAD', help='compare: the commit with the change')
+    ap_bench.add_argument('--task', help='compare: record the result on this task (owner/repo#n) for its PR head')
+    ap_bench.add_argument('--pr', help='compare --task: the PR number (default: the one recorded for the task); a head other than its head is said')
+    ap_bench.add_argument('--repo', action='append', default=[], help='freeze: only these repos (default: every repo in dispatcher.yaml)')
     ap_vf = sub.add_parser('verify-failed')
     ap_vf.add_argument('task')
     ap_vf.add_argument('--why', required=True)
@@ -2198,6 +2279,8 @@ def main(argv=None) -> int:
                               'deep_dives': routemod.open_deep_dives(Path(args.state), args.repo, workers.status_or_gone, config.warm_minutes)},
                              indent=1))
             return 0
+        if args.cmd == 'bench':
+            return bench_cmd(config, Path(args.state), args)
         if args.cmd == 'replay-routes':
             result = routemod.replay(Path(args.state), lambda text: classify.ask(Path(args.state), 'replay', 'route-replay', text))
             kept = Path(args.state) / 'state' / 'route-replay.json'     # #652: the weekly page shows the last score
@@ -2308,6 +2391,12 @@ def main(argv=None) -> int:
                     print(f'dispatch: worker-done refused: run ~/Workspace/software-factory/bin/critic-decide --pr {task.repo}#{pr} '
                           '--decision big|small --why "<size and risk>" first; verify waits on it', file=sys.stderr)
                     return 2
+            if args.role == 'build' and pr and task.repo == config.home_repo:
+                hit = bench.watched([f.get('path', '') if isinstance(f, dict) else f for f in pr_files])
+                if hit and task.artifacts.get('bench-head') != prs.facts(task.repo, pr).get('headRefOid'):
+                    # #661: advisory, like every check here since 3 Dec 2026; the result goes on the task and the state comment
+                    print(f'dispatch: note: the PR changes {", ".join(hit[:4])} and no replay benchmark is recorded for its head: run '
+                          f'`bin/dispatch bench compare --task {task.id}` in the PR checkout before the merge', file=sys.stderr)
             # a VM worker that leaves out --machine still has its page fetched: the task's on:<machine> label says where it ran
             machine = args.machine or task.machine or 'local'
             found = {'pr': args.pr, 'review-page': args.review_page,

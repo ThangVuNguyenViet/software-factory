@@ -1,6 +1,7 @@
 ---- MODULE MergeGate ----
 EXTENDS Naturals
 \* outside: bin/dispatch#stack_upkeep - stacked PRs follow their own base, not main
+\* outside: bin/dispatch#trusted_merge - earned autonomy skips the page; the check still runs first
 \* outside: bin/dispatch#self_merge - software-factory work records approved:merge at a verified head with green checks; the check still runs first
 \* outside: bin/dispatch#adopt_hand_merge - a PR merged by hand: the task follows it to done
 \* outside: bin/dispatch#updating_with_main - reads the hand-back so the held page's Send back and Hold go through; they leave by the lifecycle model's edges
