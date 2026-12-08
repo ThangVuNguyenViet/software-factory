@@ -50,6 +50,16 @@ _Avoid_: grill (for the session), open task
 Two or more PRs where each sits on the branch of the one below it, because its ticket is blocked by that one. The owner merges them bottom-up; when one merges, the PR above is retargeted to main (owner, 6 Dec 2026; ADR 0028).
 _Avoid_: chain, train (the train is the old merge queue)
 
+A PR in a stack takes main only through its base: the dispatcher brings the base up to date with main first, then the PR above merges its base; it never merges main itself while its base is open (owner, 8 Dec 2026, sf#873; ADR 0044).
+
+**Own change**:
+What a task's PR changes by itself: the diff of its commits that are on neither main nor its base. A task is done when its own change is on main, never when its PR merged into another branch (owner, 8 Dec 2026, sf#873).
+_Avoid_: real diff, net change
+
+**Scope bleed**:
+A PR whose diff against its base shows files outside its own change, because its base is behind main or another task's branch was merged in (PR #688: 4,513 / 4,593 lines for a small change). `worker-done` refuses it; the merge check and `critic-decide` warn (owner, 8 Dec 2026, sf#873).
+_Avoid_: diff noise, drift
+
 **Blocked-by edge**:
 A dependency between two tickets that the dispatcher reads: GitHub's own blocked-by link, or the issue's "Blocked by" section (ADR 0028). The only form of dependency that holds a build.
 _Avoid_: dependency note, soft dependency
@@ -223,3 +233,19 @@ _Avoid_: local-only, Mac job
 **Orca outage**:
 A machine whose Orca runtime does not answer the Mac (`remote_runtime_unavailable`, `runtime_timeout`), so nothing running there can be read or reached; its tasks wait and nothing is filed (ADR 0034, owner 7 Dec 2026).
 _Avoid_: tick error, factory bug
+
+**Account refusal**:
+A worker's turn ended because the AI provider refused the model call for that machine's account (a 401 or 403 permission or authentication error, such as "OAuth authentication is currently not allowed for this organization", or the model plugin reporting every account cooling down). The worker and its work are intact; it cannot think until the account works again. It is waited out and resumed, never asked "are you waiting?" and never filed (owner, 8 Dec 2026, sf#881; ADR 0043).
+_Avoid_: crash, factory bug, worker ended without worker_done
+
+**Required check**:
+The one CI check a repo names as its merge condition (`dispatcher.yaml` `required_checks`; carehub: "CareHub required checks", which sums up Typecheck and changed tests, Lint and Browser journey). The dispatcher merges a PR of that repo (docs-only PRs aside) only when the check is green on the head that merges, or on the owner's word after 4 hours of CI down (owner, 7 Dec 2026, sf#805; 8 Dec 2026, sf#878; ADR 0044).
+_Avoid_: status, build, CI passing
+
+**CI down**:
+The required check cannot go green because nothing runs it: it (or the jobs it sums up) sat queued 30 minutes with no runner, or the jobs were cancelled or timed out without a step running. Said once per head; the merge waits for a runner or the CI fallback (sf#787), and after 4 hours the owner is asked whether to merge without the check; never a build round (owner, 8 Dec 2026, sf#878; ADR 0044).
+_Avoid_: failed check, red
+
+**Baseline commit**:
+The commit that makes a UI PR's reviewed after-screens the screen baseline, pushed on the PR branch after the owner's Merge. It is a new head, so the merge waits for its own required check (owner, 8 Dec 2026, sf#878).
+_Avoid_: golden update
