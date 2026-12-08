@@ -1,7 +1,9 @@
 """The merge seam: runs the merge, only after ledger.require_merge_allowed. Every repo merges with `gh pr merge <n> -R <repo> --merge`,
-never pinned to a head (owner, 7 Dec 2026; sf#782 retired `bin/ship merge`). A PR with screen pairs gets its UI baseline promoted first,
-a step of its own before the merge (libexec/ui_baseline.py): the reviewed after images become the baseline in one commit pushed to the PR
-branch, and the merge carries it. A promotion that cannot run is a note and the merge goes on without it."""
+never pinned to a head (owner, 7 Dec 2026; sf#782 retired `bin/ship merge`). A PR with screen pairs gets its UI baseline promoted on the
+owner's Merge, a step of its own before the merge (libexec/ui_baseline.py, called by bin/dispatch): the reviewed after images become the
+baseline in one commit pushed to the PR branch, and the merge carries it. For a repo that names a required check (dispatcher.yaml
+required_checks), the merge waits until that check is green on the head that merges, the baseline commit included (sf#878, ADR 0044).
+A promotion that cannot run is a note and the merge goes on without it."""
 from __future__ import annotations
 
 import json
@@ -53,11 +55,8 @@ def wait_for_head(repo: str, number, sha: str, sleep=time.sleep) -> bool:
     return False
 
 
-def run(repo: str, number, screens: bool = False) -> dict:
-    """The baseline promotion when the PR has screen pairs, then the merge. Returns the promotion's {'head', 'note'}."""
-    baseline = promote_baseline(repo, number) if screens else {'head': None, 'note': None}
-    if baseline.get('head') and not wait_for_head(repo, number, baseline['head']):
-        raise MergeError(f'the baseline commit {baseline["head"][:9]} is not on PR #{number} yet; the merge runs again next tick')
+def run(repo: str, number) -> None:
+    """The merge (the baseline promotion is bin/dispatch's step before it, sf#878)."""
     cmd = command(repo, number)
     done = subprocess.run(cmd, capture_output=True, text=True, check=False)
     said = (done.stderr or done.stdout).strip()
@@ -67,7 +66,6 @@ def run(repo: str, number, screens: bool = False) -> dict:
         said = (done.stderr or done.stdout).strip()
     if done.returncode and 'already merged' not in said.lower():     # a tick that merged and stopped before it closed the task
         raise MergeError(f'{" ".join(cmd)}: {said[:600]}')
-    return baseline
 
 
 CONFLICT_WORDS = ('conflicts with', 'CONFLICT', 'cannot be cleanly created', 'merge conflict')   # gh's 'not mergeable: the base branch policy' is no conflict
@@ -164,6 +162,7 @@ def _waits_on(other, task) -> bool:
 
 
 CHECKS_WAIT = 'waits for its required check'    # never a quiet wait: the change gate ticks it again until the check settles (bin/dispatch)
+STEP_READ = ('CANCELLED', 'TIMED_OUT', 'STALE')  # a job that ended so: GitHub's jobs API says whether a step of it started
 QUEUE_DOWN_SECONDS = 30 * 60                     # sf#878: queued this long with no runner is CI down (sf#787's fallback takes it)
 NEVER_RAN = ('CANCELLED', 'STALE')               # with no step count from the jobs API, a job that ended so is taken as never started
 _EPOCH_2000 = 946684800
@@ -222,6 +221,54 @@ def _run_id(check: dict) -> str:
     return url[at:].split('/')[3] if at >= 0 else f'workflow:{check.get("workflowName") or ""}'
 
 
+def _job(check: dict) -> str:
+    url = str(check.get('detailsUrl') or '')
+    return url.rsplit('/job/', 1)[1].split('/')[0].split('?')[0] if '/job/' in url else ''
+
+
+def checks_of(repo: str, number, cache: Optional[Path] = None) -> tuple:
+    """(head, rollup): the PR's head as GitHub has it and its status rollup, each job that ended cancelled, timed out or stale given
+    `steps`, how many of its steps started (GitHub's jobs API; a finished job never changes, so the count is kept in `cache`).
+    ('', []) when GitHub does not answer."""
+    from .ledger import GhError, gh
+    try:
+        got = json.loads(gh('pr', 'view', str(number), '-R', repo, '--json', 'headRefOid,statusCheckRollup') or '{}')
+    except (GhError, ValueError):
+        return '', []
+    if not isinstance(got, dict):
+        return '', []
+    rollup = [c for c in got.get('statusCheckRollup') or [] if isinstance(c, dict)]
+    try:
+        known = json.loads(cache.read_text()) if cache and cache.exists() else {}
+    except (OSError, ValueError):
+        known = {}
+    fresh = False
+    for check in rollup:
+        job = _job(check)
+        if not job or str(check.get('status') or '').upper() != 'COMPLETED' or str(check.get('conclusion') or '').upper() not in STEP_READ:
+            continue
+        if job not in known:
+            try:
+                known[job] = len(json.loads(gh('api', f'repos/{repo}/actions/jobs/{job}') or '{}').get('steps') or [])
+            except (GhError, ValueError, AttributeError):
+                continue
+            fresh = True
+        check['steps'] = known[job]
+    if fresh and cache:
+        try:
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_text(json.dumps(dict(list(known.items())[-2000:])))
+        except OSError:
+            pass
+    return got.get('headRefOid') or '', rollup
+
+
+def _said(check: dict) -> str:
+    """One check as the build worker reads it: its name, its result and its log."""
+    link = check.get('detailsUrl') or check.get('targetUrl')
+    return f'{_name(check)}: {_state(check)[1]}' + (f' ({link})' if link else '')
+
+
 def _newest(checks: list) -> dict:
     return max(enumerate(checks), key=lambda ic: (_time(ic[1].get('startedAt')) or 0, ic[0]))[1]
 
@@ -240,19 +287,19 @@ def _read(rollup, name: str, seen: Optional[float]) -> tuple:
             return 'running', f'{name} is running', None
         if state == 'failed':
             if _is_status(newest):          # the CI fallback's result (sf#787): it ran the checks itself
-                return 'failed', f'{name}: {words}', None
+                return 'failed', _said(newest), None
             # owner, 8 Dec 2026 (sf#878 Q1 A): read the jobs it sums up; only a job that ran and failed is a failed check
             sums = [c for c in checks if c is not newest and not _is_status(c) and _run_id(c) == _run_id(newest)
                     and _state(c)[0] == 'failed' and str(c.get('conclusion') or '').upper() not in ('SKIPPED', 'NEUTRAL')]
             broke = [c for c in sums if ran(c)]
             if broke:
-                return 'failed', f'{name}: {words}; ' + ', '.join(f'{_name(c)}: {_state(c)[1]}' for c in broke), None
+                return 'failed', f'{name}: {words}; ' + ', '.join(_said(c) for c in broke), None
             if sums or not ran(newest):
                 never = sums or [newest]
                 since = min([t for t in (_time(c.get('startedAt')) for c in never) if t] or [seen or 0]) or None
                 return 'outage', (f'{name}: {words}, but ' + ', '.join(_name(c) for c in never)
                                   + ' never ran (cancelled or timed out with no step started)'), since
-            return 'failed', f'{name}: {words}', None
+            return 'failed', _said(newest), None
         queued = [newest]
     else:
         if any(_state(c)[0] == 'running' for c in checks):

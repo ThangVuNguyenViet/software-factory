@@ -256,9 +256,10 @@ def promote(task: Task, ref: WorkerRef, old: WorkerRef) -> Task:
 
 CONFLICT_NOTE = 'merge conflict with main'          # #622/#633: merge-gate -> build when the approved PR conflicts with main
 HEAD_MOVED_NOTE = 'the head moved before the merge'  # merge-gate -> verify when the PR moved under the merge
-# the dispatcher's own returns, never an owner decision: the owner's answers stand and they count toward no rework cap (owner, 6 Dec 2026:
-# no cap on conflict hand-backs)
-GUARD_NOTES = ('set without approval', 'has no approved prototype', CONFLICT_NOTE, HEAD_MOVED_NOTE)
+CHECKS_FAILED_NOTE = 'required check failed'         # sf#878: merge-gate -> build when a job the repo's required check sums up ran and failed
+# the dispatcher's own returns, never an owner decision: the owner's answers stand (owner, 6 Dec 2026: no cap on conflict hand-backs; 8 Dec
+# 2026, sf#878 Q6 B: "your Merge stands; the fixed head merges once its check is green"). A failed check still counts as a rework round.
+GUARD_NOTES = ('set without approval', 'has no approved prototype', CONFLICT_NOTE, HEAD_MOVED_NOTE, CHECKS_FAILED_NOTE)
 
 
 def answered_gates(comments, config: stepmod.Config) -> set:

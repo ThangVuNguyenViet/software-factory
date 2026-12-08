@@ -10,6 +10,11 @@ repos:
   - Braise-Lab/paino
   - Braise-Lab/nestle-vn
   - Braise-Lab/braise-ai
+# sf#878, ADR 0044 (owner, 7 and 8 Dec 2026): the merge waits until the repo's required check is green on the head that merges; a job that
+# ran and failed goes back to build, queued 30 minutes or jobs cancelled without running is CI down, said once. GitHub Free has no branch
+# protection here, so the dispatcher reads it (dispatcher/merge.py). Only the repos named here (Q8 A: carehub only, others added by name).
+required_checks:
+  Braise-Lab/carehub: CareHub required checks
 machines:
   # run: the dispatcher Run for this machine (run_...), passed to worker-start --run when set; no max_workers: only the spawn gate (RAM, CPU, disk) limits a machine (owner, 6 Dec 2026);
   # gate: its spawn gate script (default $GOD_SPAWN_GATE, else ~/.orca/bots/god/bin/spawn-gate.sh), run as `sh <gate> <machine>`.

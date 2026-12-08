@@ -280,7 +280,7 @@ def tick(config, state: Path) -> int:
             code |= tick_task(task, config, state, tasks, rows)
             said = TASK_ACTIONS.get(task.id, [])
             # a wait on something outside the task (a machine to free up, a critic decision in a file) is never quiet
-            quiet = bool(said) and all(a in gate.QUIET and not w.startswith(('held', 'verify waits', UNKNOWN_WAIT, merge.TURN_WAIT)) for a, w in said)
+            quiet = bool(said) and all(a in gate.QUIET and not w.startswith(('held', 'verify waits', UNKNOWN_WAIT, merge.TURN_WAIT, merge.CHECKS_WAIT)) for a, w in said)
             kept[task.id] = {'fp': fp, 'quiet': quiet, 'waiting': WAITING[waiting_before:]}
         except (ledger.GhError, workers.OrcaError, ledger.GateRefused, merge.MergeError, pages.PageError, focus.FocusError) as err:
             if workers.cannot_coordinate(err):
@@ -664,6 +664,110 @@ def try_branch_update(task, state: Path, seen: str):
 
 
 UNKNOWN_WAIT = 'GitHub has not said yet'     # never a quiet wait: the change gate ticks it again next time (critic, PR #718)
+CI_DOWN_ASK_SECONDS = 4 * 3600      # owner, 8 Dec 2026 (sf#878 Q5 B): CI down this long on a PR with his Merge -> one ask page per head
+
+
+def checks_seen_key(task) -> str:
+    return f'checks-seen-{(task.head or "")[:12]}'
+
+
+def ci_down_key(task) -> str:
+    return f'ci-down-{(task.head or "")[:12]}'
+
+
+def ci_asked_key(task) -> str:
+    return f'ci-asked-{(task.head or "")[:12]}'
+
+
+def unchecked_key(head: str) -> str:
+    return f'ci-unchecked-{(head or "")[:12]}'
+
+
+def baseline_key(head: str) -> str:
+    return f'baseline-{(head or "")[:12]}'
+
+
+def required_checks(task, config, state: Path):
+    """sf#878, ADR 0044 (owner, 7 Dec 2026: "the merge waits until CareHub required checks are green on that head, and a queue that does
+    not start is reported"): the repo's required check (dispatcher.yaml required_checks) on the PR head. Returns (task, verdict, why):
+    'green' (or a repo with none, or a docs-only PR: Q7 B) may merge; 'handed': a job it sums up ran and failed, so the PR went back to
+    build this tick, the owner's Merge standing (Q6 B); 'wait': it runs or is queued, merge nothing; 'down' (CI down: queued 30 minutes,
+    or its jobs cancelled without running, Q1 A): said once per head in the tick log and recorded as ci-down-<head> for the CI fallback
+    (sf#787), one line on the waiting list while it lasts, and after 4 hours on a PR with his Merge one page asks him whether to merge
+    without the check (Q5 B)."""
+    name = (config.required_checks or {}).get(task.repo)
+    pr = task.artifacts.get('pr')
+    if not name or not pr or not task.head or task.docs_only:
+        return task, 'green', ''
+    head, rollup = merge.checks_of(task.repo, pr, state / 'job-steps.json')
+    if head != task.head:
+        return task, 'wait', f'{UNKNOWN_WAIT} what {name} says on head {task.head[:8]}'
+    seen = task.artifacts.get(checks_seen_key(task))
+    now = time.time()
+    verdict, why = merge.required_check(rollup, name, now, float(seen) if seen else None)
+    if verdict == 'green':
+        return task, 'green', why
+    if not seen:
+        task = ledger.record_artifacts(task, {checks_seen_key(task): str(int(now))})
+    if verdict == 'failed':
+        PR_CACHE.pop(task.id, None)
+        task = ledger.move(task, 'build', f'{ledger.CHECKS_FAILED_NOTE}: {why} (PR #{pr}, head {task.head[:8]})', config)
+        if not dryrun.active():
+            reviewsession.stop(state, task)
+        say(task, 'checks-failed', to='build', pr=pr, head=task.head[:12], why=why[:300])
+        return task, 'handed', why
+    if verdict != 'down':
+        return task, verdict, why
+    if not task.artifacts.get(ci_down_key(task)):
+        # STUB(sf#787): the CI fallback runs the repo's checks on our own machines for a task with ci-down-<head>
+        task = ledger.record_artifacts(task, {ci_down_key(task): why[:200]})
+        say(task, 'ci-down', pr=pr, head=task.head[:12], check=name, why=why)
+    WAITING.append({'key': f'ci-down:{task.id}', 'task': task.id, 'title': task.title, 'url': '',
+                    'what': f'CI down: {name} cannot run on PR #{pr} ({why}). It merges once a runner or the CI fallback turns it green'})
+    since = merge.down_since(rollup, name, float(seen) if seen else None)
+    if ('merge' in task.approvals and since is not None and now - since >= CI_DOWN_ASK_SECONDS and not dryrun.active()
+            and not task.artifacts.get(unchecked_key(task.head)) and not task.artifacts.get(ci_asked_key(task))):
+        hours = int((now - since) // 3600)
+        askpage.create(state, f'ci-unchecked:{task.id}:{task.head[:12]}', 'ci-unchecked',
+                       f'CI has been down for {hours} hours on "{fmt.clip(task.title, 80)}". Merge it without its check?',
+                       askpage.options_of([f'Keep waiting (recommended) | it merges once a runner or the CI fallback turns {name} green',
+                                           f'Merge without the check | PR #{pr} merges now on its current commit with {name} unread; '
+                                           'a new commit reads its check again']),
+                       f'You approved the merge of PR #{pr}. The repo merges only when {name} is green on the commit that merges, and '
+                       f'nothing has run that check for {hours} hours: {why}. Merging without it is how PR #1199 broke main on 7 Dec. '
+                       'Waiting keeps it queued; the CI fallback, once it runs, posts the result and the merge goes on by itself.',
+                       task.id, task.title, issue_links(task), extra={'step': task.step, 'about': askpage.about(task), 'head': task.head})
+        task = ledger.record_artifacts(task, {ci_asked_key(task): str(int(now))})
+        say(task, 'ci-ask', pr=pr, head=task.head[:12], hours=hours)
+    return task, 'down', why
+
+
+def promote_for_merge(task, config, state: Path):
+    """The UI baseline on the owner's Merge, once per approved head (sf#782): the reviewed after images become the baseline in one commit
+    pushed to the PR branch. For a repo that names a required check, the merge then waits for that commit's own check (owner, 8 Dec 2026,
+    sf#878 Q2 A); else it merges once GitHub shows the commit. Returns (task, ready): False when the merge waits for a later tick."""
+    pr = task.artifacts['pr']
+    if not task.artifacts.get('ui-files') or task.docs_only or task.artifacts.get(baseline_key(task.head)):
+        return task, True
+    got = merge.promote_baseline(task.repo, pr)
+    new = got.get('head')
+    marks = {baseline_key(task.head): (new or 'none')[:12]}
+    if new and new != task.head:
+        marks[baseline_key(new)] = new[:12]        # the baseline commit is the reviewed screens: it needs no baseline of its own
+    task = ledger.record_artifacts(task, marks)
+    if got.get('note'):
+        say(task, 'baseline', note=got['note'][:300])
+    if not new or new == task.head:
+        return task, True
+    PR_CACHE.pop(task.id, None)
+    name = (config.required_checks or {}).get(task.repo)
+    if name:
+        say(task, 'wait', why=f'{merge.CHECKS_WAIT}: the baseline commit {new[:9]} waits for its own {name}')
+        return task, False
+    if not merge.wait_for_head(task.repo, pr, new):
+        say(task, 'wait', why=f'{UNKNOWN_WAIT} whether the baseline commit {new[:9]} is on PR #{pr}; the merge runs next tick')
+        return task, False
+    return replace(task, head=new), True
 
 
 def pre_merge_check(task, config, state: Path):
@@ -678,7 +782,10 @@ def pre_merge_check(task, config, state: Path):
         say(task, 'wait', why=f'{UNKNOWN_WAIT} whether PR #{pr} merges cleanly into main; looking again next tick')
         return task, 'wait'
     if got == 'clean':
-        return task, 'clean'
+        if 'merge' in task.approvals:      # with his Merge the merge step reads the required check, once per tick
+            return task, 'clean'
+        task, checks, _ = required_checks(task, config, state)     # sf#878: a failed check goes back before the page opens
+        return task, ('handed' if checks == 'handed' else 'clean')
     task, update = try_branch_update(task, state, 'pre-merge')
     if update == 'updated':
         return task, 'wait'
@@ -816,13 +923,13 @@ def close_answered_asks(state: Path, tasks) -> None:
     for ask in askpage.open_asks(state):
         task = by_id.get(ask.get('task') or '')
         kind = ask.get('kind')
-        if kind in ('stopped', 'gate', 'stuck', 'ask', 'merge-failed'):
+        if kind in ('stopped', 'gate', 'stuck', 'ask', 'merge-failed', 'ci-unchecked'):
             if kind == 'stuck' and task is not None and task.primary and reach.down(task.primary.machine):
                 continue        # its machine does not answer this tick (8 Dec 2026): the ask stays until it can be looked at
             if kind == 'stuck' and task is not None and not (task.primary and workers.status_or_gone(task.primary).awaiting_agent):
                 askpage.mark_answered(state, ask['id'], 'Answered elsewhere')
                 continue
-            if task is None or (kind == 'merge-failed' and task.step != ask.get('step')) or (kind == 'stopped' and not task.stopped and task.id not in STOPPED_NOW) or (kind == 'gate' and task.step != ask.get('step')) \
+            if task is None or (kind in ('merge-failed', 'ci-unchecked') and task.step != ask.get('step')) or (kind == 'stopped' and not task.stopped and task.id not in STOPPED_NOW) or (kind == 'gate' and task.step != ask.get('step')) \
                     or (kind == 'ask' and ask.get('ask_id') in task.ask_answers):
                 askpage.mark_answered(state, ask['id'], 'Answered elsewhere')
 
@@ -1594,8 +1701,17 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
             if after:
                 say(task, 'wait', why=after)
                 return 0
-            try:      # every repo: gh pr merge --merge, never pinned; a PR with screen pairs gets its baseline commit first (sf#782)
-                baseline = merge.run(task.repo, task.artifacts['pr'], screens=bool(task.artifacts.get('ui-files')) and not task.docs_only)
+            task, ready = promote_for_merge(task, config, state)      # a PR with screen pairs gets its baseline commit first (sf#782)
+            if not ready:
+                return 0
+            task, checks, why = required_checks(task, config, state)     # sf#878: never a merge before the required check is green
+            if checks == 'handed':
+                continue
+            if checks != 'green' and not (checks == 'down' and task.artifacts.get(unchecked_key(task.head))):
+                say(task, 'wait', why=f'{merge.CHECKS_WAIT}: {why}')
+                return 0
+            try:      # every repo: gh pr merge --merge, never pinned (sf#782)
+                merge.run(task.repo, task.artifacts['pr'])
             except merge.MergeError as err:
                 task, go_on = merge_failed(task, err, config, state)
                 if go_on:
@@ -1605,9 +1721,7 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
             task = ledger.finish(task, act.reason)
             focus.close(state, task)
             reviewsession.stop(state, task)
-            if baseline.get('note'):
-                say(task, 'baseline', note=baseline['note'][:300])
-            say(task, 'merge', head=baseline.get('head') or task.head, via='gh')
+            say(task, 'merge', head=task.head, via='gh', **({'unchecked': True} if checks == 'down' else {}))
             after_merge(task, config, state, tasks)   # outcome checks later; the retro (ADR 0025): friction always, one in five of the rest
             send_sdlc(task, config, state)
             end_sessions(task)
@@ -1806,6 +1920,9 @@ def carry_out_ask(config, state: Path, ask_id: str, ask: dict, label: str, text:
                 ledger.record_artifacts(task, {ask['merge_key']: None})
             elif label == 'Send back':
                 ledger.move(task, 'build', f'the merge failed: {ask.get("context", "")[-300:]}', config)
+        elif kind == 'ci-unchecked' and task is not None and task.step == ask.get('step') and label == 'Merge without the check':
+            # owner, 8 Dec 2026 (sf#878 Q5 B): his yes merges that head only; a new head reads its check again
+            ledger.record_artifacts(task, {unchecked_key(ask.get('head') or ''): answer})
         elif kind == 'trust':
             trust.answer(state, ask['repo'], ask['change_kind'], label)
         elif kind == 'unreviewed' and label == 'Revert':
