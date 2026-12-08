@@ -49,7 +49,8 @@
                                                                the product repos' pre-push hook (libexec/push-guard) refuses any other push
   dispatch dream [--pending|--brief|--done]                    the nightly "GOD dream" automation: --pending is its precheck (exit 0 only on new owner
                                                                feedback), --brief its prompt, --done stamps the run (dispatcher/feedback.py)
-  dispatch metrics [--since 7d] [--tasks]                       #652: per-repo metrics (Warp's four numbers, flow efficiency, first-time-right) and the biggest problems, JSON
+  dispatch metrics [--since 7d] [--tasks]                       #652: per-repo metrics (Warp's four numbers, flow efficiency, first-time-right), the biggest problems
+                                                               and (#679) the judge's labels per repo and its outliers (key judge), JSON
   dispatch weekly                                              #652: write the weekly metrics page now, file its three problems as step:grill issues, open it
   dispatch judge-record <owner/repo#n> --efficiency L --spec-fit L --efficiency-why T --spec-fit-why T [--worker CTX]
                                                                the sampled judge's labels for a merged task (dispatcher/judge.py, #660): kept in
@@ -107,6 +108,7 @@ from dispatcher import contain  # noqa: E402
 from dispatcher import hotfiles  # noqa: E402
 from dispatcher import resume  # noqa: E402
 from dispatcher import refusal  # noqa: E402
+from dispatcher import selfrun  # noqa: E402
 
 
 TASK_ACTIONS = {}    # task id -> [(action, why)] said this tick, for the change gate
@@ -1058,6 +1060,37 @@ def trusted_merge(task, config, state: Path):
     return task
 
 
+def self_gates(task, config):
+    """software-factory work never waits on the owner (owner, 8 Dec 2026, dispatcher/selfrun.py): a design session that reported done
+    without running approve has its grill approved, and the prototype gate passes with the grill, so no prototype step or page runs."""
+    if not selfrun.factory(task.repo) or dryrun.active():
+        return task
+    if task.step == 'grill' and 'grill' not in task.approvals and task.design is not None and task.design.done and task.body.strip():
+        task = ledger.record_approval(task, 'grill', 'Approve spec (the design session answered its own grill; software-factory work)',
+                                      selfrun.BY, config)
+        say(task, 'self-approve', gate='grill')
+    if 'grill' in task.approvals and 'prototype' not in task.approvals:
+        task = ledger._approve(task, 'prototype', 'No prototype: software-factory work (owner, 8 Dec 2026)', selfrun.BY, None)
+        say(task, 'self-approve', gate='prototype')
+    return task
+
+
+def self_merge(task, config):
+    """software-factory work at the merge gate: approved:merge is recorded by code once the head is verified and its checks are green; no
+    review page opens. Otherwise unchanged (the step machine waits, never opening a page)."""
+    if not selfrun.factory(task.repo) or task.step != 'merge-gate' or 'merge' in task.approvals or dryrun.active() \
+            or not task.artifacts.get('pr') or task.docs_only:
+        return task
+    if not selfrun.verified(task):
+        return task
+    if selfrun.merge_blocker(task, ci_green(task)):
+        return task             # the step machine waits with no page; the Merge branch checks again before any merge
+    task = ledger.record_artifacts(task, {'self-merge-head': task.head})
+    task = ledger.record_approval(task, 'merge', selfrun.merge_answer(task), selfrun.BY, config)
+    say(task, 'self-approve', gate='merge', head=task.head[:12])
+    return task
+
+
 def outcomes_and_trust(config, state: Path) -> None:
     """Housekeeping: due outcome checks, the trust record, its offers, and the day-long "merged without review" list."""
     health = (_raw_config().get('health') or {})
@@ -1584,6 +1617,7 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
         return 0
     task = inherit_design(task, tasks, config)
     task = guess_ui(task, config, state)
+    task = self_gates(task, config)
     task, back = back_to_gate(task, config, f'{task.step} set without approval; back at the gate')
     if back:
         say(task, 'revert', to=back)
@@ -1618,6 +1652,7 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
             return adopt_hand_merge(task, done, config, state, tasks)
     for _ in range(len(config.steps) + 1):
         task = read_pr(task)
+        task = self_gates(task, config)
         if task.ui and 'prototype' not in task.approvals:     # the PR changes UI files and no prototype was approved
             task, back = back_to_gate(task, config, f'the PR changes UI files ({fmt.clip(task.artifacts.get("ui-files") or "", 200)}) '
                                                     'and has no approved prototype; the prototype comes first')
@@ -1631,6 +1666,7 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
         if verdict == 'wait':
             return 0
         task = trusted_merge(task, config, state)       # earned autonomy: a trusted kind needs no review page
+        task = self_merge(task, config)                 # software-factory work: merges on green checks at its verified head
         act = steps.next_action(task, config, time.time())
         if isinstance(act, steps.Move):
             task = ledger.move(task, act.to, act.note, config)
@@ -1638,6 +1674,11 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
             say(task, 'move', to=act.to)
         elif isinstance(act, steps.Merge):
             ledger.require_merge_allowed(task, task.docs_only)
+            if selfrun.factory(task.repo) and not task.docs_only:      # a red check or a head nobody verified still stops the merge
+                why = selfrun.stale_or_red(task, ci_green(task))
+                if why:
+                    say(task, 'wait', why=why)
+                    return 0
             waits = stack.merge_waits(task, tasks, ledger.gh)
             if waits:                   # the owner merges bottom-up (ADR 0028); his Merge stands and runs once the base merges
                 say(task, 'wait', why=waits)
@@ -2449,7 +2490,7 @@ def main(argv=None) -> int:
                           f'Verification run, Formal check or No test), then run `bin/dispatch test-evidence {task.id} --repo-dir <the PR branch checkout>`; '
                           'it checks each Red test from git and writes red.json for the review page', file=sys.stderr)
                     return 2
-                problem = checks.review_page_problem(args.review_page or task.artifacts.get('review-page'))
+                problem = None if selfrun.factory(task.repo) else checks.review_page_problem(args.review_page or task.artifacts.get('review-page'))
                 if problem:     # #597: a README that said "Review: none" once reached the Merge card
                     print(f'dispatch: worker-done refused: {problem}', file=sys.stderr)
                     return 2

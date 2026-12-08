@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import metrics
+from . import judge as judgemod, metrics
 
 WEEK = 7 * 24 * 3600
 REFILE_AFTER = 4 * WEEK
@@ -200,7 +200,7 @@ def gather(config, state, now: float, gh=None, small_max: int = 150, window: flo
         try:
             return issues(repo, since, gh, cache)
         except Exception as err:        # noqa: BLE001 - one unreadable repo leaves its row out, never the page
-            print(f'dispatch: weekly: {repo}: {str(err)[:200]}', flush=True)
+            print(f'dispatch: weekly: {repo}: {str(err)[:200]}', file=sys.stderr, flush=True)   # stdout is `dispatch metrics`' JSON
             return None
     with ThreadPoolExecutor(max_workers=4) as pool:
         per_repo = list(pool.map(read_repo, config.repos))
@@ -257,7 +257,8 @@ def gather(config, state, now: float, gh=None, small_max: int = 150, window: flo
         except Exception as err:        # noqa: BLE001 - the spend section is left out, never the page
             print(f'dispatch: spend: {str(err)[:200]}', file=sys.stderr, flush=True)
     return {'since': since, 'until': now, 'table': table, 'problems': metrics.biggest(week_facts), 'machines': machines,
-            'routing': routing, 'replay': replay, 'failed': failed_runs(config.home_repo, since, gh), 'spend': spent, 'facts': week_facts}
+            'routing': routing, 'replay': replay, 'failed': failed_runs(config.home_repo, since, gh), 'spend': spent, 'facts': week_facts,
+            'judge': judgemod.summary(Path(state), window, now, config.repos), 'judge_sample': getattr(config, 'judge_sample', 0)}     # #679: the sampled judge's labels per repo and its outliers
 
 
 def _trim(span: dict, since: float, until: float) -> dict:
@@ -345,6 +346,36 @@ def spend_section(sp: Optional[dict], before: Optional[dict] = None) -> str:
     return '<h2>Where the tokens went</h2>' + ''.join(lines)
 
 
+def _words(label: str) -> str:
+    return label.replace('-', ' ')
+
+
+def judge_parts(summary: dict, sample: int = 0) -> tuple:
+    """#679 (owner, 6 Dec 2026): the judge's outliers as cards under the three biggest problems, outside their ranking and never filed
+    (a retro already runs on each), and its labels per repo as counts in "What the judge said". Both empty with no judged task."""
+    e = html.escape
+    judged = {repo: s for repo, s in (summary or {}).items() if s.get('judged')}
+    cards = []
+    for s in judged.values():
+        for o in s.get('outliers') or []:
+            labels, why = o.get('labels') or {}, o.get('why') or {}
+            worst = [name for name, allowed in judgemod.LABELS.items() if labels.get(name) == allowed[-1]]
+            repo, _, number = o['task'].partition('#')
+            reasons = ''.join(f'<p>{e(_words(name))} {e(labels[name])}: {e(why.get(name) or "")}</p>' for name in worst)
+            cards.append(f'<div class="grill-card problem"><div class="rank">!</div><div><h3><a href="https://github.com/{e(repo)}/issues/'
+                         f'{e(number)}">{e(o["task"])}</a> judged {e(" and ".join(labels[n] for n in worst))}</h3>{reasons}'
+                         '<p class="small">A retro runs on this task; it is not filed again here.</p></div></div>')
+    outliers = (f'<h3 style="margin-top:18px">The judge\'s outliers</h3><div class="problems">{"".join(cards)}</div>') if cards else ''
+    rows = ''.join(f'<tr><th>{e(repo)}</th><td>{s["judged"]}</td>' + ''.join(
+        '<td>' + ', '.join(f'{(s.get(name) or {}).get(v, 0)} {e(_words(v))}' for v in allowed) + '</td>' for name, allowed in judgemod.LABELS.items())
+        + '</tr>' for repo, s in judged.items())
+    about = f'About one merge in {sample} gets the judge; i' if sample else 'I'
+    table = (f'<h2>What the judge said</h2><p class="meta">{about}t reads the session, the spec and the diff of a merged task.</p>'
+             '<div class="scroll"><table><tr><th>Repo</th><th>Judged</th><th>Efficiency</th><th>Spec fit</th></tr>'
+             f'{rows}</table></div>') if rows else ''
+    return outliers, table
+
+
 def render(data: dict, problems: list) -> str:
     e = html.escape
     week = time.strftime('%d %b', time.gmtime(data['since'])) + ' to ' + time.strftime('%d %b %Y', time.gmtime(data['until']))
@@ -390,12 +421,14 @@ def render(data: dict, problems: list) -> str:
                f'you redirected {rt.get("redirected_by_owner", 0)}.' + (f' The replay judge agrees with {right} of {cases} past decisions.' if cases else '') + '</p>')
     failed = ''.join(f'<tr><td>{e(k)}</td><td>{v}</td></tr>' for k, v in data['failed'].items())
     spent = spend_section(data.get('spend'), data.get('spend_before'))
-    tables = ('<h2>Per repo</h2><div class="scroll"><table><tr><th>Repo</th><th>Merged</th><th>Autonomy</th><th>Cycle median / p90</th>'
-              + ('<th>Cost per PR (median)</th>' if has_cost else '') +
-              '<th>Flow efficiency / without your wait</th><th>First-time-right spec / merge / CI</th>'
-              + ('<th>Outcomes after 1 and 7 days</th>' if has_out else '') + f'</tr>{"".join(rows)}</table></div>'
-              f'<h2>Time in each step, median / p90</h2><ol class="flow">{flow}</ol><div class="scroll"><table><tr><th>Repo</th>'
-              + ''.join(f'<th>{e(s)}</th>' for s in order) + f'</tr>{"".join(steps_rows)}</table></div>') if rows else ''
+    outliers, judged = judge_parts(data.get('judge'), data.get('judge_sample') or 0)
+    per_repo = ('<h2>Per repo</h2><div class="scroll"><table><tr><th>Repo</th><th>Merged</th><th>Autonomy</th><th>Cycle median / p90</th>'
+                + ('<th>Cost per PR (median)</th>' if has_cost else '') +
+                '<th>Flow efficiency / without your wait</th><th>First-time-right spec / merge / CI</th>'
+                + ('<th>Outcomes after 1 and 7 days</th>' if has_out else '') + f'</tr>{"".join(rows)}</table></div>') if rows else ''
+    step_times = (f'<h2>Time in each step, median / p90</h2><ol class="flow">{flow}</ol><div class="scroll"><table><tr><th>Repo</th>'
+                  + ''.join(f'<th>{e(s)}</th>' for s in order) + f'</tr>{"".join(steps_rows)}</table></div>') if rows else ''
+    tables = per_repo + judged + step_times
     return f'''<!doctype html>
 <html lang="en" class="grill-base"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Factory week {e(week)}</title>
@@ -415,6 +448,7 @@ main {{ max-width: 1100px; margin: 0 auto; padding: 24px 20px 60px; }}
 <div class="top"><h1>Factory week, {e(week)}</h1><button class="grill-btn" id="orca" type="button">Open in Orca</button></div>
 <p class="meta">Read from the issues, the dispatcher's log and each session's spend line. Each problem below is filed as a design task with its numbers.</p>
 <h2>The three biggest problems</h2><div class="problems">{"".join(cards)}</div>
+{outliers}
 {tables}
 {f'<h2>Machines</h2><div class="scroll"><table><tr><th>Machine</th><th>Tasks</th><th>Agent working</th><th>Waiting on the machine</th></tr>{m_rows}</table></div>' if m_rows else ''}
 {spent}
