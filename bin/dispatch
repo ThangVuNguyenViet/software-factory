@@ -30,6 +30,8 @@
                                                                a fresh session after a lost primary thread is briefed from it, the PR and git
   dispatch event [--file F]                                    one piece of mail or a nudge from the router (text on stdin): worker_done is recorded and a tick runs;
                                                                prints {"handled": true|false}; false = needs GOD's judgement (ask, escalation, decision_gate, owner text)
+  dispatch item-reply                                          the owner's comments in Orca's items mail (stdin): each one on a task's item goes to the task's
+                                                               live worker, or a review-page comment at the merge gate (sf#818); prints {handled, replies}
   dispatch page-event <session>                                handle a review or ask page's saved clicks (run by the page server on each click; the tick handles any left)
   dispatch review-answer <owner/repo#n> --head SHA --choice merge|send-back|hold [--note T]
                                                                what a button does: merge records approved:merge and merges at that head (a moved head is refused),
@@ -109,6 +111,7 @@ from dispatcher import hotfiles  # noqa: E402
 from dispatcher import joins  # noqa: E402
 from dispatcher import resume  # noqa: E402
 from dispatcher import selfrun  # noqa: E402
+from dispatcher import itemthread  # noqa: E402
 from dispatcher import signals  # noqa: E402
 
 
@@ -587,6 +590,16 @@ def stack_upkeep(task, tasks, state: Path):
     up = stack.upkeep(task, tasks, ledger.gh)
     if up.kind == 'none':
         return task
+    if up.kind == 'base-behind':      # sf#873: the base took main; the PR above gets its new head as a 'rebase' on a later tick
+        base = next((t for t in tasks if t.id == task.artifacts.get('stack-on')), None)
+        if up.artifacts.get('stack-base-update') == 'conflict' and base is not None and base.implementor is not None:
+            pr = task.artifacts.get('stack-base-pr')
+            tell(base, base.implementor, f'{base.id}: PR #{pr} is behind main and conflicts with it',
+                 f'Your PR #{pr} is behind main, and GitHub could not merge main into it: the merge conflicts. Merge origin/main into your '
+                 f'branch, resolve the conflicts, re-run the checks and push. {task.id} (PR #{stack.pr_of(task)}) is stacked on yours and '
+                 'takes main through it.', state, 'stack-base-main')
+        say(task, 'stack-base-behind', update=up.artifacts.get('stack-base-update'), base=task.artifacts.get('stack-base-pr'))
+        return ledger.record_artifacts(task, up.artifacts)
     ref = task.implementor
     if ref is not None:
         tell(task, ref, f'{task.id}: the stack base changed', up.text, state, 'stack')
@@ -1553,6 +1566,26 @@ def comment_on_review(config, state: Path, task_id: str, anchor: str, text: str)
     return {'ok': True}
 
 
+def item_reply(config, state: Path, task, text: str) -> dict:
+    """What the owner typed in the task's Needs-you item (sf#818): at the merge gate a comment on the review page, which the worker answers
+    on the page's thread; else a message to the task's primary thread. Never a decision: the gates stay buttons on the pages."""
+    if (task.step == 'merge-gate' or updating_with_main(task)) and any(p.get('task') == task.id for p in reviewsession.current(state)):
+        return comment_on_review(config, state, task.id, '', text)
+    ref = primary_ref(task)
+    if ref is None:
+        return {'ok': False}
+    body = state / 'bounced' / f'{task.repo.replace("/", "__")}-{task.number}-item-{int(time.time() * 1000)}.md'
+    body.parent.mkdir(parents=True, exist_ok=True)
+    body.write_text(f'The owner wrote this in the Needs-you item of {task.id}:\n\n{text}\n\n'
+                    'Take it as his words on the task, the same as an answer or comment on its page. It decides no gate: '
+                    'Approve spec and Merge stay the buttons on the pages.\n')
+    try:
+        workers.send(ref, f'The owner on the item: {task.title}'[:140], body, task_id=task.id)
+    except workers.OrcaError as err:
+        return {'ok': False, 'error': str(err)[:300]}
+    return {'ok': True}
+
+
 def open_worker(config, task_id: str) -> dict:
     repo, _, _ = task_id.partition('#')
     task = next((t for t in ledger.load([repo], config) if t.id == task_id), None)
@@ -1686,12 +1719,51 @@ def adopt_hand_merge(task, done: dict, config, state, tasks) -> int:
                   f'dispatch: PR #{task.artifacts["pr"]} was {note} with no owner Merge on record (approved:merge). Flagged for the owner.')
         say(task, 'flag', why='hand merge without approved:merge')
     task = ledger.finish(task, note)
+    needsyou.note(state, task.id, f'merged:{task.artifacts.get("pr")}', f'Merged PR #{task.artifacts.get("pr")} by hand.')    # sf#818
     focus.close(state, task)
     reviewsession.stop(state, task)
     say(task, 'merge', head=task.head, via='hand')
     after_merge(task, config, state, tasks)
     send_sdlc(task, config, state)
     end_sessions(task)
+    return 0
+
+
+MAIN = 'main'       # the default branch, as dispatcher/stack.py and dispatcher/merge.py take it
+
+
+def scope_bleed(task, pr, repo_dir: str):
+    """libexec/scope_bleed.py on the PR, in `repo_dir` (the worker's checkout); else the repo's clone on this machine. None when neither
+    is a checkout of the task's repo or git cannot read the head (said on stderr: the check did not run)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'libexec'))
+    import scope_bleed as sb
+    for where in dict.fromkeys([repo_dir or '.', str(install.checkout(task.repo))]):
+        try:
+            got = sb.check(where, task.repo, pr, gh=ledger.gh, default_branch=MAIN)
+        except Exception as err:        # noqa: BLE001 - a git or GitHub read failed: the check did not run, it refuses nothing
+            print(f'dispatch: note: the scope-bleed check could not read PR #{pr} in {where}: {str(err)[:200]}', file=sys.stderr)
+            continue
+        if got is not None:
+            return got
+    print(f'dispatch: note: no checkout of {task.repo} here (--repo-dir {repo_dir}), so the scope-bleed check did not run', file=sys.stderr)
+    return None
+
+
+def merged_elsewhere(task, done: dict) -> int:
+    """sf#873, ADR 0044 (owner, 8 Dec 2026, Q2 A): a PR merged into a branch other than main is not the task's merge (#688 merged into
+    #663's open branch and #679 closed with its code off main). The task stays open at its step; the issue says once where the change is;
+    the tick that finds its head on main finishes it (adopt_hand_merge)."""
+    pr, branch = task.artifacts['pr'], done['base']
+    mark = f'{pr}@{branch}'
+    if task.artifacts.get('merged-elsewhere') != mark:
+        under = prs.pr_of_branch(task.repo, branch)
+        where = f'{branch} (PR #{under})' if under else branch
+        ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body',
+                  f'dispatch: PR #{pr} merged into {where}, not {MAIN}, by {done.get("by") or "someone"} at {done.get("at") or "?"}. '
+                  f'The change is on {branch} only, so this task stays open; it is done when '
+                  f'{"PR #" + str(under) if under else branch} brings it to {MAIN}.')
+        task = ledger.record_artifacts(task, {'merged-elsewhere': mark})
+    say(task, 'wait', why=f'PR #{pr} merged into {branch}, not {MAIN}: done when the change reaches {MAIN}')
     return 0
 
 
@@ -1740,8 +1812,12 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
         if kind:
             return resume_lost(task, kind, config, state)
     if task.artifacts.get('pr') and task.step not in ('done',):
-        done = prs.merged(task.repo, task.artifacts['pr'])
+        done = prs.landed(task.repo, task.artifacts['pr'], MAIN)
+        if done and not done['on_main']:
+            return merged_elsewhere(task, done)
         if done:            # merged by hand (a worker, GOD's worker, the owner): the task moves on as if the dispatcher had merged it
+            if done.get('base') and done['base'] != MAIN:
+                done = {**done, 'by': f'{done.get("by") or "someone"} into {done["base"]}, which brought it to {MAIN}'}
             return adopt_hand_merge(task, done, config, state, tasks)
     for _ in range(len(config.steps) + 1):
         task = read_pr(task)
@@ -1791,6 +1867,7 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
                 return 0
             MERGED_NOW.add(task.repo)
             task = ledger.finish(task, act.reason)
+            needsyou.note(state, task.id, f'merged:{task.artifacts["pr"]}', f'Merged PR #{task.artifacts["pr"]}.')    # sf#818: the item hears of it
             focus.close(state, task)
             reviewsession.stop(state, task)
             if baseline.get('note'):
@@ -1940,6 +2017,7 @@ def answer_rework(config, state: Path, task, label: str) -> int:
     elif label == 'Close':
         ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', 'Owner answered "Close".')
         ledger.gh('issue', 'close', str(task.number), '-R', task.repo)
+        needsyou.note(state, task.id, 'closed', 'Closed.')     # sf#818: the closed issue is read no more
     else:
         ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'Owner answered "{label}".')
     print(json.dumps({'task': task.id, 'action': 'rework-answer', 'label': label, 'handled': True}))
@@ -2208,7 +2286,7 @@ def main(argv=None) -> int:
     ap_done.add_argument('--review-page')
     ap_done.add_argument('--machine', default=None)
     ap_done.add_argument('--preview', help='prototype step: the url of the page that shows the prototype')
-    ap_done.add_argument('--repo-dir', default='.', help='a conflict fix: the PR branch checkout, for its joins and tests (default: here)')
+    ap_done.add_argument('--repo-dir', default='.', help='the PR branch checkout: the scope-bleed check (build) and a conflict fix\'s joins and tests (default: here)')
     ap_sf = sub.add_parser('should-fix', help="the critic's Should-Fix list, filed as issues by the dispatcher after the merge (#664)")
     ap_sf.add_argument('task')
     ap_sf.add_argument('--pr', help='the PR number (default: the one recorded for the task)')
@@ -2304,6 +2382,7 @@ def main(argv=None) -> int:
     ap_event = sub.add_parser('event')
     ap_event.add_argument('--file')
     sub.add_parser('page-event').add_argument('session')
+    sub.add_parser('item-reply')
     ap_ans = sub.add_parser('review-answer')
     ap_ans.add_argument('task')
     ap_ans.add_argument('--head', required=True)
@@ -2411,6 +2490,11 @@ def main(argv=None) -> int:
             return 0
         if args.cmd == 'event':
             return event(config, Path(args.state), Path(args.file).read_text() if args.file else sys.stdin.read())
+        if args.cmd == 'item-reply':
+            state = Path(args.state)
+            tasks = ledger.load(config.repos, config, cache=state / 'state' / 'issue-cache')
+            print(json.dumps(itemthread.relay(state, sys.stdin.read(), tasks, lambda task, text: item_reply(config, state, task, text))))
+            return 0
         if args.cmd == 'page-event':
             for name in ('GRILL_HOME', 'GRILL_SESSION'):    # the page server's own; a tick this click starts serves pages in the usual home
                 os.environ.pop(name, None)
@@ -2588,6 +2672,11 @@ def main(argv=None) -> int:
                 problem = conflict_fix_problem(task, args.repo_dir, prs.facts(task.repo, pr).get('headRefOid') or '')
                 if problem:
                     print(f'dispatch: worker-done refused: {problem}', file=sys.stderr)
+                    return 2
+            if args.role == 'build' and pr:
+                bleed = scope_bleed(task, pr, args.repo_dir)
+                if bleed:       # sf#873, ADR 0044 (owner, 8 Dec 2026, Q4 A): the owner and the critic must read only the task's own change
+                    print(f'dispatch: worker-done refused: {bleed.message()}', file=sys.stderr)
                     return 2
             if args.role == 'build' and pr and not prs.docs_only(pr_files) and not task.artifacts.get('conflict-fix'):
                 if task.artifacts.get('test-evidence') != prs.facts(task.repo, pr).get('headRefOid'):

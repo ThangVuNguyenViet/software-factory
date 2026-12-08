@@ -42,6 +42,24 @@ class FakeGh:
         raise AssertionError(args)
 
 
+class BehindGh(FakeGh):
+    """GitHub's compare API says how far the base is behind main (`main`: its head sha and the count); update-branch is recorded."""
+
+    def __init__(self, main, **kw):
+        super().__init__(**kw)
+        self.main, self.updates = main, []
+
+    def __call__(self, *args):
+        if args[:1] == ('api',) and '/compare/' in args[-1]:
+            self.calls.append(args)
+            return json.dumps({'behind_by': self.main['behind'], 'base_commit': {'sha': self.main['sha']}})
+        if args[:3] == ('api', '-X', 'PUT'):
+            self.calls.append(args)
+            self.updates.append(args[3])
+            return ''
+        return super().__call__(*args)
+
+
 BLOCKED = '## What to build\n\nThe inbox.\n\n## Blocked by\n\n- #10\n\n## Acceptance criteria\n\n- [ ] works'
 
 
@@ -118,6 +136,28 @@ class Upkeep(unittest.TestCase):
         self.assertEqual(up.kind, 'rebase')
         self.assertIn('origin/me/b', up.text)
         self.assertEqual(stack.upkeep(self.stacked(**up.artifacts), [], gh).kind, 'none')
+
+    def test_a_base_behind_main_is_updated_with_main_once_per_main_head(self):
+        """sf#873: the stack takes main bottom-up. The base PR takes main (GitHub's branch update), never the PR above it; once per main
+        head per base (owner, 8 Dec 2026: "Keep the limit"). Its new head then reaches the PR above as a 'rebase'."""
+        main = {'sha': 'm' * 40, 'behind': 3}
+        gh = BehindGh(main, prs={'20': {'headRefOid': 'a' * 40, 'state': 'OPEN', 'baseRefName': 'main', 'headRefName': 'me/b'}})
+        up = stack.upkeep(self.stacked(), [], gh)
+        self.assertEqual(up.kind, 'base-behind')
+        self.assertEqual(gh.updates, [f'repos/{REPO}/pulls/20/update-branch'])
+        self.assertEqual(stack.upkeep(self.stacked(**up.artifacts), [], gh).kind, 'none')     # the same main head: not again
+        self.assertEqual(len(gh.updates), 1)
+        main['sha'] = 'n' * 40                                                                 # main moves: once more
+        self.assertEqual(stack.upkeep(self.stacked(**up.artifacts), [], gh).kind, 'base-behind')
+        self.assertEqual(len(gh.updates), 2)
+        main['behind'] = 0
+        self.assertEqual(stack.upkeep(self.stacked(), [], gh).kind, 'none')                    # a base level with main is left alone
+
+    def test_a_merged_base_is_never_updated(self):
+        gh = BehindGh({'sha': 'm' * 40, 'behind': 3}, prs={'20': {'headRefOid': 'a' * 40, 'state': 'MERGED', 'baseRefName': 'main',
+                                                                  'headRefName': 'me/b'}})
+        self.assertEqual(stack.upkeep(self.stacked(), [], gh).kind, 'retarget')
+        self.assertEqual(gh.updates, [])
 
     def test_the_owner_merges_bottom_up(self):
         base = task(10, step='merge-gate')
