@@ -115,7 +115,7 @@ CLEANERS_ALLOWED = {
 WRITE = re.compile(r'\.write_text\(|\.write_bytes\(|json\.dump\(|open\([^)]*[\'"][wa]b?\+?[\'"]|writeFileSync\(|appendFileSync\(|'
                    r'writeFile\(|appendFile\(|createWriteStream\(')
 CLEANER_MODULES = {'contain', 'proc', 'focus'}    # sweepers and keepers by job (docs/simple-factory-design.md, "What goes"), whatever their names
-CLEANER_NAME = re.compile(r'sweep|keeper|reap|orphan|wt.?cap|resume|tidy|prune|reconcile|cleanup|clean_up', re.I)
+CLEANER_NAME = re.compile(r'sweep|keeper|reap|orphan|wt.?cap|resume|tidy|prune|reconcile|cleanup|clean_up', re.IGNORECASE)
 
 
 def sources():
@@ -152,7 +152,7 @@ def cleaners() -> set:
     out = set()
     for p in sources():
         if p.stem in CLEANER_MODULES or CLEANER_NAME.search(p.stem) or re.search(r'^\s*(def|class|function|export function|async function)\s+\w*('
-                                                     + CLEANER_NAME.pattern + r')', text(p), re.I | re.M):
+                                                     + CLEANER_NAME.pattern + r')', text(p), re.IGNORECASE | re.MULTILINE):
             out.add(rel(p))
     return out
 
