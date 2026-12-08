@@ -1606,8 +1606,8 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
         if kind:
             return resume_lost(task, kind, config, state)
     if task.artifacts.get('pr') and task.step not in ('done',):
-        done = prs.merged(task.repo, task.artifacts['pr'])
-        if done and done.get('base') and done['base'] != MAIN and not prs.on_branch(task.repo, done.get('head'), MAIN):
+        done = prs.landed(task.repo, task.artifacts['pr'], MAIN)
+        if done and not done['on_main']:
             return merged_elsewhere(task, done)
         if done:            # merged by hand (a worker, GOD's worker, the owner): the task moves on as if the dispatcher had merged it
             if done.get('base') and done['base'] != MAIN:

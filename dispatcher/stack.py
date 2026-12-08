@@ -244,9 +244,10 @@ def upkeep(task, tasks, gh, default_branch: str = 'main') -> Upkeep:
     except Exception:
         return Upkeep('none')
     branch = task.artifacts.get('stack-base')
-    if got.get('state') == 'MERGED':
+    if got.get('state') in ('MERGED', 'CLOSED'):     # closed unmerged: the base was rescoped (#663, 8 Dec 2026); the PR stands on main
         gh('pr', 'edit', pr_of(task), '-R', task.repo, '--base', default_branch)
-        return Upkeep('retarget', f'Your base {on} (PR #{base_pr}) merged, and your PR #{pr_of(task)} now targets {default_branch}. Merge '
+        how = 'merged' if got.get('state') == 'MERGED' else 'was closed without merging (its work is not on main)'
+        return Upkeep('retarget', f'Your base {on} (PR #{base_pr}) {how}, and your PR #{pr_of(task)} now targets {default_branch}. Merge '
                                   f'origin/{default_branch} into your branch, resolve any conflicts, re-run the checks and push. The owner\'s '
                                   'answers on this task stand.', {'stack-retargeted': '1'})
     head = got.get('headRefOid')

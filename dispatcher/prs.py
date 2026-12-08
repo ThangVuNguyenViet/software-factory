@@ -29,6 +29,16 @@ def merged(repo: str, number) -> Optional[dict]:
             'head': got.get('headRefOid')}
 
 
+def landed(repo: str, number, default_branch: str = 'main') -> Optional[dict]:
+    """merged() plus 'on_main': the change is on the default branch (merged into it, or merged into another branch whose head then
+    reached it). A merged PR that is not on main is not its task's merge (sf#873, ADR 0044); None when the PR is not merged."""
+    done = merged(repo, number)
+    if done is None:
+        return None
+    into = done.get('base') or default_branch
+    return {**done, 'on_main': into == default_branch or on_branch(repo, done.get('head'), default_branch)}
+
+
 def on_branch(repo: str, sha: Optional[str], branch: str = 'main') -> bool:
     """`sha` is in `branch` (GitHub's compare: the branch is level with it or ahead). False when unreadable: the next tick looks again."""
     if not sha:
