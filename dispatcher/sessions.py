@@ -4,12 +4,15 @@ briefed in the owner's words, opened for him in Orca at once; its grill-with-ui 
 No issue, no steps, no gates. Every session is a line in <state>/sessions.jsonl. Plain code, no model call."""
 from __future__ import annotations
 
+import calendar
 import hashlib
 import json
 import re
+import socket
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Optional
 
 from . import focus, workers
 from .ledger import WorkerRef
@@ -109,18 +112,82 @@ def open_page(state: Path, session_id: str, url: str) -> dict:
 
 
 FOOTER = 'Filed with `dispatch file-change`'
+RECENT = 24 * 3600      # "within a day" (sf#920): any open file-change issue this young is compared, whatever it came from
+MAX_CANDIDATES = 15
+
+
+def _created(issue: dict) -> Optional[float]:
+    try:
+        return calendar.timegm(time.strptime(issue['createdAt'], '%Y-%m-%dT%H:%M:%SZ'))
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def same_cause_candidates(repo: str, from_line: str, issues, now: float) -> list:
-    """STUB(sf#920): the open issues a new filing could repeat."""
-    return []
+    """The open issues a new filing could repeat (sf#920), from code alone: issues of this repo filed by `file-change` that carry the same
+    From line (any age while open), or any other such issue filed in the last 24 hours; newest first, at most 15. Whether one is the same
+    cause is the cheap model's call."""
+    out = []
+    for i in issues:
+        if i.get('closed') or str(i.get('state') or 'OPEN').upper() != 'OPEN':
+            continue
+        url = (i.get('url') or '').lower()
+        if url and f'github.com/{repo.lower()}/issues/' not in url:
+            continue
+        body = i.get('body') or ''
+        if FOOTER not in body:
+            continue
+        made = _created(i)
+        if from_line in body.splitlines() or (made is not None and now - made <= RECENT):
+            out.append(i)
+    return sorted(out, key=lambda i: int(i['number']), reverse=True)[:MAX_CANDIDATES]
 
 
-def file_change(state: Path, repo: str, change: str, origin: str, files=(), parent=None, route=None, blocked_by=(), separate=False) -> dict:
+def _same_cause(state: Path, repo: str, change: str, where: str, gh, GhError):
+    """The open issue this filing repeats, and why; (None, None) when none does or the model gives no answer (a new issue is filed)."""
+    from . import classify, route as routemod
+    try:
+        listed = json.loads(gh('issue', 'list', '-R', repo, '--state', 'open', '--limit', '200', '--json', 'number,title,body,createdAt,url') or '[]')
+    except (GhError, ValueError):
+        return None, None
+    found = same_cause_candidates(repo, f'From: {where}.', listed, time.time())
+    if not found:
+        return None, None
+    got = classify.ask(state, f'{repo}#new', 'same-cause', classify.same_cause_prompt(change, where, found)) or {}
+    pick = next((i for i in found if str(i['number']) == str(got.get('issue')).lstrip('#')), None)
+    why = str(got.get('why') or 'no answer')[:300]
+    routemod.record(state, change, repo, int(pick['number']) if pick else 'new', why, f'file-change from {where}',
+                    facts=routemod.fold_facts([SimpleNamespace(number=i['number'], title=i.get('title', ''), body=i.get('body')) for i in found]),
+                    kind='same-cause')
+    return pick, (why if pick else None)
+
+
+def _link(state: Path, repo: str, into: dict, change: str, where: str, why: str, attached, gh) -> None:
+    """The report lands on the issue that owns its cause; its primary thread, when it has one, is told once (as fold tells it)."""
+    from . import ledger
+    n = into['number']
+    note = (f'Also reported from {where} ({why}). Linked here as the same cause instead of a new issue (sf#920); refile it with '
+            f'`dispatch file-change --separate` to run it as its own task.\n\n{change}'
+            + (f'\n\nAttached on {socket.gethostname()}:\n' + ''.join(f'- `{f}`\n' for f in attached) if attached else ''))
+    gh('issue', 'comment', str(n), '-R', repo, '--body', note)
+    try:
+        got = json.loads(gh('issue', 'view', str(n), '-R', repo, '--json', 'number,title,body,labels,comments') or '{}')
+        task = ledger.parse_task(repo, {'number': n, **got})
+    except (ledger.GhError, ValueError):
+        task = None
+    if task is None or task.primary is None:
+        return
+    msg = Path(state) / 'briefs' / f'{repo.replace("/", "__")}-{n}-same-cause-{int(time.time())}.md'
+    msg.parent.mkdir(parents=True, exist_ok=True)
+    msg.write_text(f'Task {task.id}: the same cause was reported again from {where} ({why}). Read it on #{n}. If it changes the design you '
+                   f'agreed with the owner, add it as one round on your design session page; otherwise build it into the same PR.\n')
+    workers.send(task.primary, f'{task.id}: the same cause reported again'[:140], msg, task_id=task.id)
+
+
+def file_change(state: Path, repo: str, change: str, origin: str, files=(), parent=None, route=None, blocked_by=(), separate=False, settled=False) -> dict:
     """`dispatch file-change`: a change that came out of a session becomes a step:grill issue in the owner's words, linked to where it came
     from, with the notes or screenshots named. The dispatcher starts it on its own (owner, 5 Dec 2026: every product change goes through
     an issue, the dispatcher and the task's primary thread)."""
-    import socket
     from .ledger import ensure_label, gh, GhError
     change = change.strip()
     if not change:
@@ -155,9 +222,23 @@ def file_change(state: Path, repo: str, change: str, origin: str, files=(), pare
         body = stack.section_body(body, ref, repo)
     if none:
         body = body.rstrip() + '\n\n## Blocked by\n\nNone (can start immediately)\n'
+    if not (parent or settled or separate):     # a planned split, a settled change and a --separate filing are their own task (sf#920)
+        into, why = _same_cause(state, repo, change, where, gh, GhError)
+        if into is not None:
+            url = into.get('url') or f'https://github.com/{repo}/issues/{into["number"]}'
+            try:
+                _link(state, repo, into, change, where, why, attached, gh)
+            except (GhError, workers.OrcaError) as err:
+                return {'ok': False, 'error': f'linking #{into["number"]}: {str(err)[:300]}'}
+            log_path(state).parent.mkdir(parents=True, exist_ok=True)
+            with log_path(state).open('a') as f:
+                f.write(json.dumps({'id': origin, 'linked': url, 'repo': repo, 'why': why, 'at': time.strftime('%Y-%m-%dT%H:%M:%S')}) + '\n')
+            return {'ok': True, 'url': url, 'linked': True, 'why': why}
+    labels = ['step:grill'] + (['separate'] if separate else [])
     try:
-        ensure_label(repo, 'step:grill')
-        url = gh('issue', 'create', '-R', repo, '--title', title, '--body', body, '--label', 'step:grill').strip().splitlines()[-1]
+        for label in labels:
+            ensure_label(repo, label)
+        url = gh('issue', 'create', '-R', repo, '--title', title, '--body', body, *[a for l in labels for a in ('--label', l)]).strip().splitlines()[-1]
     except GhError as err:
         return {'ok': False, 'error': str(err)[:300]}
     number = url.rstrip('/').rsplit('/', 1)[-1]

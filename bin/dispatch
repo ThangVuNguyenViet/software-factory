@@ -2532,10 +2532,14 @@ def main(argv=None) -> int:
             return 0
         if args.cmd == 'file-change':
             out = sessions.file_change(Path(args.state), args.repo, args.change, args.origin, args.file, parent=args.parent, blocked_by=args.blocked_by,
-                                       route=args.route or ('route_settled' if args.settled else None), separate=args.separate)
+                                       route=args.route or ('route_settled' if args.settled else None), separate=args.separate,
+                                       settled=args.settled)
             if not out.get('ok'):
                 print(json.dumps(out))
                 return 1
+            if out.get('linked'):       # sf#920: the same cause is already an open issue; the report is on it, nothing new is filed
+                print(json.dumps(out))
+                return 0
             print(out['url'])
             if args.settled or args.parent:
                 return settle(config, args, int(out['url'].rstrip('/').rsplit('/', 1)[-1]))
