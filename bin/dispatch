@@ -1430,12 +1430,19 @@ def prototype_ask(task, state: Path) -> None:
                    extra={'step': task.step, 'about': askpage.about(task), 'visual_url': task.artifacts.get('preview-link')})
 
 
+def home_machine(task, old, config) -> str:
+    """Where a fresh worker for a lost or cold one starts: the task's on:<machine> label (a task moved off a machine is relabelled), else
+    the old worker's machine; one not in dispatcher.yaml is the Mac (ADR 0046)."""
+    machine = task.machine or old.machine
+    return machine if machine in config.machines else place.LOCAL
+
+
 def resume_lost(task, kind, config, state, old=None) -> int:
     """sf#702 (ADR 0030): the worker the task waits on is lost. One fresh worker of its role starts on its machine (where the grill
     session folder is), briefed from the issue and told to drain the page's unread answers first; it replaces the lost one in the block,
     so the next tick finds it and starts nothing. The issue gets one line, which counts toward the rework cap."""
     old = old or resume.active(task, config)
-    machine = old.machine if old.machine in config.machines else place.LOCAL     # ADR 0046: a machine out of dispatcher.yaml moves to the Mac
+    machine = home_machine(task, old, config)
     if not reach.probe(machine)[0]:
         say(task, 'wait', why=f'held: the {old.role} worker is lost and {machine} does not answer; resumed when it does')
         return 0
@@ -1613,7 +1620,7 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
             st = primary_status if act.ref == primary else workers.status_or_gone(act.ref)
             if workers.choose(task, act.ref, st, time.time(), config.warm_minutes, config.small_context_tokens) == 'fresh':
                 is_primary = act.ref == primary
-                where = act.ref.machine if act.ref.machine in config.machines else place.LOCAL
+                where = home_machine(task, act.ref, config)
                 task, ref = start_pending(task, act.role, act.step, where, config, state, cold=is_primary)
                 if is_primary:      # ADR 0023: the fresh session is the task's primary thread now
                     task = ledger.promote(task, ref, act.ref)

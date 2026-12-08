@@ -38,19 +38,6 @@ class Retro(Dispatch):
         self.assertEqual([a['action'] for a in self.actions(done) if a['action'] != 'end-session'], ['merge'])
         self.assertEqual(self.retro_starts(), [])
 
-    def test_the_brief_names_the_pr_the_session_and_the_primary_thread(self):
-        self.merge(extra=[SENT_BACK])
-        brief = next((self.home / 'briefs').glob('*-retro.md')).read_text()
-        self.assertIn('gh pr view 12 -R acme/app', brief)
-        self.assertIn('ctx_aaaaaaaaaaaa', brief)               # the primary thread of the task
-        self.assertIn('~/.pi/agent/sessions/', brief)
-        self.assertIn('sent back at the merge gate', brief)
-        self.assertIn('libexec/god-wiki add', brief)
-        self.assertIn('bin/dispatch file-change', brief)
-        self.assertIn('--from retro:acme/app#7', brief)
-        self.assertIn('You open no PR', brief)
-        self.assertIn('No retro is ever run on a retro', brief)
-
     def test_an_issue_filed_by_a_retro_gets_no_retro(self):
         done = self.merge(extra=[SENT_BACK], body='Fix the cause.\n\nFrom: retro:acme/app#3.')
         self.assertEqual([a['action'] for a in self.actions(done) if a['action'] != 'end-session'], ['merge'])

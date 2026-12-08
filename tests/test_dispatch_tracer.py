@@ -279,9 +279,9 @@ class Dispatch(unittest.TestCase):
         import yaml
         data = yaml.safe_load(text)
         data['repos'] = [REPO]      # the fake gh answers every repo with the same issues
-        # these tests are about two machines (the shipped yaml has the Mac only since ADR 0046); tests/test_dispatch_machines.py covers three
+        data['machines'].pop('my-pc', None)     # these tests are about two machines; tests/test_dispatch_machines.py covers three
         data['machines']['local']['max_workers'] = 3        # the placement tests below pin caps so headroom differs; the shipped yaml has none
-        data['machines']['brother-vm'] = {**data['machines']['local'], 'max_workers': 6}
+        data['machines']['brother-vm']['max_workers'] = 6
         self.config.write_text(yaml.safe_dump(data))
 
     def stop_ask_server(self):

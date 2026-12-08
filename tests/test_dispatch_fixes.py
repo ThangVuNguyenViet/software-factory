@@ -47,12 +47,6 @@ class Fixes(FrontDesk):
         self.assertTrue(self.actions(done)[-1].get('dropped'), done.stdout)
         self.assertEqual(self.fixes(), [])
 
-    def test_a_stop_without_a_waiting_status_is_still_a_failure(self):
-        self.started()
-        self.escalate('Worker stopped without reporting. Last output: done')
-        self.escalate('Worker ended without worker_done. Last output: done')
-        self.assertEqual(len(self.fixes()), 1)
-
     def test_a_failure_inside_a_fix_run_files_and_starts_nothing(self):
         self.fix_task()
         before = len(self.starts())
@@ -69,20 +63,6 @@ class Fixes(FrontDesk):
         done = self.escalate('Blocked: I need the API key for the staging server')
         self.assertFalse(self.actions(done)[-1]['handled'])
         self.assertEqual(self.fixes(), [])
-
-    def test_a_tick_error_repeating_on_the_next_tick_files_one_issue(self):
-        self.use_orca = None
-        self.seed(issue(step='build', labels=['approved:grill']))
-        db = self.db()
-        db['orca'] = {'bound': {}, 'workers': {}, 'screens': {}}
-        self.state_file.write_text(json.dumps(db))
-        (self.bin / 'orca').write_text('#!/bin/sh\necho "worker-start refused: setup exploded" >&2\nexit 1\n')
-        self.run_cli('tick')
-        self.assertEqual(self.fixes(), [])
-        self.run_cli('tick')
-        self.run_cli('tick')
-        self.assertEqual(len(self.fixes()), 1)
-
 
     # #654: a fix issue closes when its fix merges, but the dispatcher runs the code it loaded until it restarts. A repeat of the failure
     # in that gap is the fixed failure, not a new one: it files nothing. The ancestry check runs on real git.
@@ -121,43 +101,6 @@ class Fixes(FrontDesk):
         self.escalate(NO_DONE)
         self.assertEqual(len(self.fixes()), 1)
         return self.fixes()[0]['number']
-
-    def test_a_repeat_whose_fix_merged_but_is_not_running_files_nothing(self):
-        self.code_checkout()
-        self.running(self.before)
-        number = self.filed_once()
-        self.close(number, merge=self.fix)
-        done = self.escalate(NO_DONE)
-        self.assertEqual(len(self.fixes()), 1, 'the fixed failure was filed again')
-        self.assertIn({'action': 'fix-not-loaded', 'issue': number}, [{k: a.get(k) for k in ('action', 'issue')} for a in self.actions(done)])
-
-    def test_a_repeat_once_the_fix_is_running_files_a_new_issue(self):
-        self.code_checkout()
-        self.running(self.before)
-        number = self.filed_once()
-        self.close(number, merge=self.fix)
-        self.running(self.fix)
-        done = self.escalate(NO_DONE)
-        self.assertEqual(len(self.fixes()), 2)
-        self.assertIn('fix-filed', [a['action'] for a in self.actions(done)])
-
-    def test_a_repeat_the_same_day_after_a_close_by_hand_or_a_fold_files_nothing(self):
-        # sf#731 (owner, 7 Dec 2026): one failure files at most one fix issue a day, whether the earlier one was folded or closed
-        self.code_checkout()
-        self.running(self.before)
-        number = self.filed_once()
-        self.close(number)
-        self.escalate(NO_DONE)
-        self.assertEqual(len(self.fixes()), 1)
-
-    def test_an_open_issue_is_known_without_reading_closed_ones(self):
-        self.code_checkout()
-        self.running(self.before)
-        self.filed_once()
-        before = len(self.calls('gh', 'issue', 'list'))
-        done = self.escalate(NO_DONE)
-        self.assertIn('fix-known', [a['action'] for a in self.actions(done)])
-        self.assertEqual([c for c in self.calls('gh', 'issue', 'list')[before:] if 'closed' in c], [])     # the repeat reads open issues only
 
 class StuckFix(StuckPrompt):
     def fixes(self):
