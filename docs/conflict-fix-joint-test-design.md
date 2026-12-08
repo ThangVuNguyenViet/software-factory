@@ -103,6 +103,12 @@ worker-done --role build --pr N                      # when task.artifacts['conf
 The old head is the one in the task's `conflict-<head12>` artifact. A worker-done that cannot read git (no checkout of the PR on this
 machine) prints a note and does not refuse.
 
+As built (PR for sf#874): the hand-back also records `conflict-head` (the full sha; the newest `conflict-<head12>` key is the fallback for
+an older hand-back) and reads the joins in this machine's checkout of the repo (`~/Workspace/<name>`, after fetching main and
+`pull/<n>/head`; no checkout, no joins). `of_merge` recomputes the merge of its two parents with `git merge-tree` (what remerge-diff does
+inside), so both readers name a join the same way; `where` is the enclosing class or function of the conflict block (`Task`, `Task.brief`).
+The refusal is `bin/dispatch#conflict_fix_problem` over `joins.untested`; the worker passes its checkout with `worker-done --repo-dir`.
+
 ## Verification
 
 - **Formal model: yes.** `models/conflict-join/Join.tla` (Mode today/proposed, MaxMain = 2) with rules ConflictJoinTested ("a PR whose
