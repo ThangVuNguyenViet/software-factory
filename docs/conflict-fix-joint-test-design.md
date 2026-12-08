@@ -5,7 +5,7 @@ main PR on its other side), the warm worker writes a **joint test** that runs th
 a conflict fix in code that adds or changes no test. No critic, no model call, and the merge is never blocked. Clean updates stay as they
 are, a gap named here. The flow is model-checked in `models/conflict-join/Join.tla`; the checked chart is
 [docs/conflict-fix-joint-test-visual.html](conflict-fix-joint-test-visual.html). Decided by the owner on the grill page, 8 Dec 2026
-(ADR 0045).
+(ADR 0045). Spec approved by the owner on the page, 8 Dec 2026 ("Approve spec", both proposed constraints kept).
 
 Size: small, one ticket (this issue, sf#874), one implementor: a joins reader, two lines in the conflict message, one refusal in
 worker-done, tests. Blocked by: none (sf#873 also adds a refusal to worker-done; a text overlap there is an ordinary conflict fix).
@@ -76,7 +76,7 @@ class Join:
     where: str                # the hunk header's function or class, '' when git names none
     main_side: str            # the main commit on the other side, as "PR #719 (#702)" when it is a merge of a PR, else the short sha + subject
 
-NOT_CODE = (...)              # lockfiles, generated files, migration snapshots and journals, *.md, docs/, plans/ (proposed constraint)
+NOT_CODE = (...)              # lockfiles, generated files, migration snapshots and journals, *.md, docs/, plans/ (constraint, kept)
 
 def is_code(path: str) -> bool
 def before_merge(repo_dir: str, head: str, main_ref: str) -> list[Join]
@@ -137,8 +137,8 @@ machine) prints a note and does not refuse.
 - `dispatch worker-done` refuses a conflict fix whose merge joined code when its new commits add or change no test, naming the joins (owner, 8 Dec 2026, Q2 A).
 - The joint-test check never blocks a merge and adds no critic (owner, 8 Dec 2026, Q2 A; sf#736, 7 Dec: no critic on a conflict fix).
 - A clean update of main gets no joint test and no worker (owner, 8 Dec 2026, Q3 A).
-- Conflicts only in lockfiles, generated files, migration snapshots and journals, and docs (`*.md`, `docs/`, `plans/`) do not count as joins in code (proposed).
-- A worker-done that cannot read the PR's git history notes it and does not refuse (proposed).
+- Conflicts only in lockfiles, generated files, migration snapshots and journals, and docs (`*.md`, `docs/`, `plans/`) do not count as joins in code (owner, 8 Dec 2026, spec round: kept).
+- A worker-done that cannot read the PR's git history notes it and does not refuse (owner, 8 Dec 2026, spec round: kept).
 
 ## Out of scope
 
