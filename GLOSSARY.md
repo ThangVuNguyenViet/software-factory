@@ -219,3 +219,7 @@ _Avoid_: local-only, Mac job
 **Orca outage**:
 A machine whose Orca runtime does not answer the Mac (`remote_runtime_unavailable`, `runtime_timeout`), so nothing running there can be read or reached; its tasks wait and nothing is filed (ADR 0034, owner 7 Dec 2026).
 _Avoid_: tick error, factory bug
+
+**Account refusal**:
+A worker's turn ended because the AI provider refused the model call for that machine's account (a 401 or 403 permission or authentication error, such as "OAuth authentication is currently not allowed for this organization", or the model plugin reporting every account cooling down). The worker and its work are intact; it cannot think until the account works again. It is waited out and resumed, never asked "are you waiting?" and never filed (owner, 8 Dec 2026, sf#881; ADR 0043).
+_Avoid_: crash, factory bug, worker ended without worker_done
