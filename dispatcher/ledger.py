@@ -337,13 +337,14 @@ def events_of(comments) -> tuple:
         body = (c.get('body') or '').strip()
         cid = re.search(r'issuecomment-(\d+)', c.get('url') or '')
         key = f'comment:{cid.group(1) if cid else n}'
-        approved = re.match(r'^Approved (\w+) by (\S+)', body)
+        approved = re.match(r'^Approved (\w+) by (.+?)(?: on \d{4}-\d\d-\d\d)?:', body)
         answer = OWNER_ANSWER.match(body)
         ask = re.match(re.escape(ASK_ANSWER_MARK) + r'(\w+) -->\nOwner answered: (.*)', body, re.S)
         stopped = STOPPED_LINE.match(body)
         if approved:
             name = GATE_NAMES.get(approved.group(1), approved.group(1).capitalize())
-            line = f'{name} approved.' if approved.group(2) == 'owner' else f'{name} approved by the {approved.group(2)}.'
+            by = re.sub(r'^(the )?owner\b.*', 'owner', re.sub(r'\s*\(.*', '', approved.group(2)))   # 'the owner in ctx_...' is the owner too
+            line = f'{name} approved.' if by == 'owner' else f'{name} approved by {_first_line(by, 80)}.'
         elif answer and answer.group(1) == 'Send back':
             line = f'Sent back: {_first_line(SENDBACK.match(body).group(1)) or "no note"}'
         elif answer and answer.group(1) in ('Hold', 'Close'):
@@ -352,12 +353,14 @@ def events_of(comments) -> tuple:
             said = _first_line(body[answer.end():])
             line = f'You answered "{answer.group(1)}"' + (f': {said}' if said else '.')
         elif ask:
+            key = f'ask:{ask.group(1)}'      # one answer, however many times its record was written
             line = f'You answered "{_first_line(asks.get(ask.group(1), ""), 90)}": {_first_line(ask.group(2))}'
         elif stopped:
             line = f'Stopped {stopped.group(1)}; waiting for you.'
         else:
             continue
-        out.append((key, line))
+        if key not in {k for k, _ in out}:
+            out.append((key, line))
     return tuple(out)
 
 
