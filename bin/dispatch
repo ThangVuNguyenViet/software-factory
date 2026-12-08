@@ -236,6 +236,7 @@ def tick(config, state: Path) -> int:
     full = dryrun.active() or gate.full_due(data, now)
     tasks = ledger.load(config.repos, config, cache=None if dryrun.active() else Path(state) / 'state' / 'issue-cache')
     reach.forget()                         # a machine is probed afresh each tick: one that answers again takes work again
+    wtcap.forget()                         # sf#827: a machine held for disk is cleaned once per tick, never in a loop
     WAITING.clear()
     STOPPED_NOW.clear()
     MERGED_NOW.clear()

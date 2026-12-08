@@ -29,8 +29,10 @@ def holds(state: Path) -> list:
     return list(dict.fromkeys(tasks + [p['session'] for p in askpage.open_pages(state) if p.get('session')]))
 
 
-def command(machine: str, repo: str, dry_run: bool, state: Path = None, held=()) -> list:
+def command(machine: str, repo: str, dry_run: bool, state: Path = None, held=(), disk_hold: bool = False, prune: bool = True) -> list:
     tail = ['--orca', '--save-leftovers', '~/.orca/bots/god/leftovers'] + (['--dry-run'] if dry_run else [])    # --orca: the Orca session goes with the worktree, right after the merge
+    # sf#827: the disk step alone (idle worktrees' build output, pnpm store prune), the normal pass having just run; one prune per machine
+    tail += ['--disk-hold', '--disk-hold-only'] + ([] if prune else ['--no-prune']) if disk_hold else []
     if machine == 'local':
         return [os.environ.get('DISPATCH_WT_CAP') or str(ROOT / 'libexec' / 'wt-cap'), '--repo', os.path.expanduser(repo), *tail,
                 *(['--state', str(state)] if state else [])]
@@ -40,20 +42,60 @@ def command(machine: str, repo: str, dry_run: bool, state: Path = None, held=())
     return ['ssh', machine, f'{sf}/libexec/wt-cap --repo {repo}' + ''.join(f' {t}' for t in tail)]
 
 
+def run_machine(name: str, machine, state: Path, held, log, dry_run: bool = False, disk_hold: bool = False) -> None:
+    """wt-cap on every repo of one machine; its output goes to `log`, a failure is one line on stderr."""
+    for i, repo in enumerate(machine.wt_cap):
+        cmd = command(name, repo, dry_run, state, held, disk_hold, prune=i == 0)
+        try:
+            done = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=180)
+            code, text = done.returncode, (done.stdout + done.stderr).strip()
+        except (OSError, subprocess.TimeoutExpired) as err:
+            code, text = 1, str(err)
+        log.write(f'{time.strftime("%Y-%m-%dT%H:%M:%S")} {name} {repo} exit={code}' + (' disk-hold' if disk_hold else '') + '\n'
+                  + ''.join(f'  {l}\n' for l in text.splitlines()))
+        if code:
+            print(f'dispatch: wt-cap {name} {repo}: {text[:200] or "exit " + str(code)}', file=sys.stderr, flush=True)
+
+
 def run(config, state: Path, dry_run: bool = False, skip=()) -> None:
     state.mkdir(parents=True, exist_ok=True)
     held = holds(state)
     with (state / 'wt-cap.log').open('a') as log:
         for name, machine in config.machines.items():
-            if name in skip:
-                continue
-            for repo in machine.wt_cap:
-                cmd = command(name, repo, dry_run, state, held)
-                try:
-                    done = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=180)
-                    code, text = done.returncode, (done.stdout + done.stderr).strip()
-                except (OSError, subprocess.TimeoutExpired) as err:
-                    code, text = 1, str(err)
-                log.write(f'{time.strftime("%Y-%m-%dT%H:%M:%S")} {name} {repo} exit={code}\n' + ''.join(f'  {l}\n' for l in text.splitlines()))
-                if code:
-                    print(f'dispatch: wt-cap {name} {repo}: {text[:200] or "exit " + str(code)}', file=sys.stderr, flush=True)
+            if name not in skip:
+                run_machine(name, machine, state, held, log, dry_run)
+
+
+_cleaned: dict = {}      # machine -> the gate's answer after this tick's disk-hold cleanup
+
+
+def forget() -> None:
+    """A new tick: no machine has been cleaned for a disk hold yet (bin/dispatch tick calls it with reach.forget)."""
+    _cleaned.clear()
+
+
+def disk_held(allowed: bool, line: str) -> bool:
+    """The spawn gate held this machine for its disk (`HOLD target=... disk_free=3GB (min 6GB)`), not for RAM or CPU."""
+    return not allowed and 'disk_free=' in line
+
+
+def clean_on_disk_hold(config, state, machine: str, ask, held_line: str, dry_run: bool = False) -> tuple:
+    """ADR 0038, sf#827 (owner, grill #665 Q3 A): the machine's gate held for disk. Run wt-cap on every repo of it at once and ask the
+    gate again (`ask` returns (allowed, line)); if it still holds for disk, run wt-cap --disk-hold-only (build output of idle worktrees,
+    then pnpm store prune with the first repo only) and ask once more. Once per machine per tick: a later read in the same tick keeps the hold (`held_line`), no cleanup."""
+    if machine in _cleaned:
+        return False, held_line
+    _cleaned[machine] = True
+    if state is None:
+        return False, held_line         # no state folder (a bare capacity read): no log and no holds to pass, so no cleanup
+    root = Path(state)
+    root.mkdir(parents=True, exist_ok=True)
+    held = holds(root)
+    with (root / 'wt-cap.log').open('a') as log:
+        run_machine(machine, config.machines[machine], root, held, log, dry_run)
+        allowed, line = ask()
+        if disk_held(allowed, line):
+            run_machine(machine, config.machines[machine], root, held, log, dry_run, disk_hold=True)
+            allowed, line = ask()
+    print(f'dispatch: {machine} held for disk, cleaned; gate now: {line}', file=sys.stderr, flush=True)
+    return allowed, line
