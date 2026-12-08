@@ -41,6 +41,15 @@ class StopOfGodsWorker(Dispatch):
         self.assertEqual(len(self.asks_to(GODS)), 1)
         self.assertTrue(self.actions(done)[-1].get('asked'), done.stdout)
 
+    def test_a_second_silent_stop_after_the_ask_goes_to_gods_chat_not_a_fix_issue(self):
+        self.started()
+        self.run_stdin(REAL)
+        done = self.run_stdin(REAL)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.fixes(), [])
+        self.assertFalse(self.actions(done)[-1]['handled'], done.stdout)     # the router hands the mail to GOD's chat
+        self.assertEqual(len(self.asks_to(GODS)), 1)                         # asked once only
+
 
 if __name__ == '__main__':
     unittest.main()
