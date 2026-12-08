@@ -96,6 +96,11 @@ PRIMARY_BRIEF = ('You are this idea\'s design session (ADR 0024, 0026): you gril
                  'that opens the page in the owner\'s Chrome (through a tunnel from brother-vm). Never wait for the last round to call him. '
                  'When the owner approves the spec on the last round, run `bin/dispatch approve <task> grill --answer "Approve spec"`; it is '
                  'refused until that round is on the page, and it records the grill, prototype and spec approvals at once.\n'
+                 'Constraints (ADR 0040): the design doc and every ticket body carry a `## Constraints` section, one line per limit, '
+                 'filter, cap, expiry, redaction or staff-managed control the spec adds, each marked with the owner\'s words that decided '
+                 'it or `proposed`, or `None` when there are none. The Approve spec round shows each proposed line as its own yes/no '
+                 'question; a no is removed before filing. What counts as a constraint is your judgement; approve refuses a design doc '
+                 'without the section.\n'
                  'Ask the owner on the page, never by mail: nobody reads the loop terminal\'s mail, and a question sent there reaches the owner late as a card.\n'
                  '{research}'
                  'The prototype step and its Change answers arrive here as messages from the dispatcher.\n'
@@ -114,6 +119,9 @@ IMPLEMENTOR_BRIEF = ('You are this ticket\'s one implementor (ADR 0024), started
                      'file format or stops starting a process ships a fixture of the old on-disk files and a tick test over them; a change '
                      'that adds or moves a path a message takes between actors (a click, an answer, a reply) has one test from the sender '
                      'to what the owner sees.\n'
+                     'Constraints (ADR 0040): before you build a limit, filter, cap, expiry, redaction or staff-managed control the issue '
+                     'does not mark with the owner\'s words (a `proposed` line, or one you would add), raise all of them in one batched '
+                     '`bin/dispatch ask` of yes/no lines, once per task, and build the rest meanwhile.\n'
                      'Read first: gh issue view {n} -R {repo} --comments\n')
 
 
@@ -736,7 +744,8 @@ def stuck_prompt(ref: WorkerRef, st: Status) -> Optional[str]:
 
 def send(ref: WorkerRef, subject: str, body_file: Path, task_id=None) -> None:
     """Send the worker a message (the reasons its report was bounced): bind its Run first, every time (ADR 0004)."""
-    _send(ref.machine, ref.run, ['--to', f'dispatch:{ref.dispatch}', '--subject', subject, '--body-file', str(body_file)])
+    # --type handoff: a send without a type is a status note, which never wakes the worker (7 Dec 2026: a bounced report sat unread)
+    _send(ref.machine, ref.run, ['--to', f'dispatch:{ref.dispatch}', '--subject', subject, '--body-file', str(body_file), '--type', 'handoff'])
     _wake('send', task_id, why=subject[:200])
 
 

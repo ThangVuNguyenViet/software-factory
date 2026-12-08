@@ -2,6 +2,7 @@
 // The items mail is verbatim from GOD's Pi session (Orca 1.4.287), tail elided.
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { route, parseHeader } from '../god/router/core.mjs'
 
 const fake = (stdout, code = 0) => { const calls = []; return { calls, run: (args, stdin) => { calls.push({ args, stdin }); return { code, stdout } } } }
@@ -35,6 +36,42 @@ test('a delivery whose second mail is a question goes to the model as a whole (s
   const f = fake('{"task":"x#1","action":"worker-done","handled":true}\n{"action":"event","type":"ask","handled":false}\n')
   assert.equal(route(delivery, f.run).handled, false)
   assert.equal(f.calls.length, 1)
+})
+// sf#655: the real delivery from the issue (tests/fixtures/mail/655-block.txt). `dispatch event` ends its mail lines with one event-block
+// summary; the tick after it may print more lines, so the router finds the summary by its action, never by position.
+const BLOCK_655 = readFileSync(new URL('./fixtures/mail/655-block.txt', import.meta.url), 'utf8')
+const FOOTER = BLOCK_655.slice(BLOCK_655.indexOf('[Agent mail.'))
+const ASK = '──── From: TERM_B1 (term_b1) (ask) ────\nSubject: Which port should the review server use?\nPort 8080 is taken. 8081 or 9090?\n'
+const out = (...lines) => lines.map((l) => JSON.stringify(l)).join('\n') + '\n'
+const TICK = { task: 'o/r#3', action: 'wait', why: 'a worker runs' }
+test('the 655 delivery, every mail handled: the model gets nothing (sf#655)', () => {
+  const f = fake(out({ task: 'o/r#8', action: 'worker-done', handled: true }, { task: 'o/r#9', action: 'worker-done', handled: true },
+    { action: 'event', type: 'status', handled: true }, { action: 'event', type: 'status', handled: true },
+    { action: 'event', type: 'escalation', handled: true, dropped: true }, { action: 'event-block', mails: 5, handled: 5, rest: '' }, TICK))
+  const got = route(BLOCK_655, f.run)
+  assert.equal(got.handled, true)
+  assert.equal(got.text, undefined)
+  assert.deepEqual(f.calls, [{ args: ['event'], stdin: BLOCK_655 }])
+})
+test('the 655 delivery with a question in it: the model gets only the question and the footer (sf#655)', () => {
+  const block = BLOCK_655.replace('[Agent mail.', ASK + '[Agent mail.')
+  const f = fake(out({ task: 'o/r#8', action: 'worker-done', handled: true }, { action: 'event', type: 'ask', handled: false },
+    { action: 'event-block', mails: 6, handled: 5, rest: ASK + FOOTER }, TICK))
+  const got = route(block, f.run)
+  assert.equal(got.handled, false)
+  assert.equal(got.text, ASK + FOOTER)
+  assert.ok(!/worker_done|Waiting:/.test(got.text))
+})
+test('a single question continues to the model whole, as before (sf#655)', () => {
+  const ask = ASK + 'ctx_777777777777\n'
+  const got = route(ask, fake(out({ action: 'event', type: 'ask', handled: false }, { action: 'event-block', mails: 1, handled: 0, rest: ask })).run)
+  assert.equal(got.handled, false)
+  assert.equal(got.text, undefined)
+})
+test('a failing event with a summary keeps the whole input for the model (sf#655)', () => {
+  const got = route(BLOCK_655, fake(out({ action: 'event-block', mails: 5, handled: 4, rest: 'x' }), 1).run)
+  assert.equal(got.handled, false)
+  assert.equal(got.text, undefined)
 })
 test('a failing dispatch is not handled', () => {
   assert.equal(route('Orca nudge', fake('', 2).run).handled, false)

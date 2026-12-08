@@ -17,12 +17,15 @@ def built_page(folder: Path) -> Path:
     return folder
 
 
-def grill_session(folder: Path, final=True) -> Path:
+def grill_session(folder: Path, final=True, constraints='## Constraints\n\nNone.\n') -> Path:
+    """A grill-with-ui session folder; its state names the design doc (written beside it), which carries `constraints` (ADR 0040)."""
     folder.mkdir(parents=True, exist_ok=True)
     qs = [{'id': 'q1', 'round': 1, 'title': 'Which button?', 'options': [{'k': 'A', 'text': 'CSV'}]}]
     if final:
         qs.append({'id': 'q2', 'round': 2, 'title': 'Approve spec / Change / Hold', 'options': [{'k': 'A', 'text': 'Approve spec'}]})
-    (folder / 'state.json').write_text(json.dumps({'questions': qs}))
+    doc = folder / 'export-design.md'
+    doc.write_text('# Export\n\n## Decisions\n\nA CSV button.\n\n' + constraints)
+    (folder / 'state.json').write_text(json.dumps({'questions': qs, 'doc': str(doc)}))
     return folder
 
 
@@ -106,6 +109,40 @@ class GrillReadyCheck(Dispatch):
         grill_session(self.root / 's')      # the last round is added
         done = self.run_cli('approve', f'{REPO}#7', 'grill', '--answer', 'Approve spec')
         self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_approve_refuses_a_design_doc_without_a_constraints_section(self):
+        # ADR 0040 (sf#828, from carehub#1180): the owner sees each proposed constraint as a yes/no line before the build
+        self.seed(issue())
+        self.run_cli('tick')
+        session = grill_session(self.root / 's', constraints='')
+        self.run_cli('grill-ready', f'{REPO}#7', '--url', 'http://localhost:1/', '--session', str(session))
+        done = self.run_cli('approve', f'{REPO}#7', 'grill', '--answer', 'Approve spec')
+        self.assertEqual(done.returncode, 2)
+        self.assertIn('## Constraints', done.stderr)
+        self.assertIn('ADR 0040', done.stderr)
+        self.assertNotIn('approved:grill', self.labels())
+
+    def test_approve_accepts_constraints_none_and_marked_lines(self):
+        self.seed(issue())
+        self.run_cli('tick')
+        session = grill_session(self.root / 's', constraints='## Constraints\n\nNone.\n')
+        self.run_cli('grill-ready', f'{REPO}#7', '--url', 'http://localhost:1/', '--session', str(session))
+        done = self.run_cli('approve', f'{REPO}#7', 'grill', '--answer', 'Approve spec')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        marked = grill_session(self.root / 'm', constraints='## Constraints\n\n- At most 50 lines per buyer (owner, 7 Dec: "keep the cap")\n')
+        self.assertIsNone(checks.grill_page_problem(str(marked)))
+
+    def test_a_relative_doc_is_read_from_the_session_project(self):
+        project = self.root / 'project'
+        (project / 'docs').mkdir(parents=True)
+        (project / 'docs' / 'x-design.md').write_text('# X\n')
+        session = grill_session(self.root / 's')
+        state = json.loads((session / 'state.json').read_text())
+        state.update(doc='docs/x-design.md', project=str(project))
+        (session / 'state.json').write_text(json.dumps(state))
+        self.assertIn('## Constraints', checks.grill_page_problem(str(session)) or '')
+        (project / 'docs' / 'x-design.md').write_text('# X\n\n## Constraints\n\nNone.\n')
+        self.assertIsNone(checks.grill_page_problem(str(session)))
 
     def test_the_approve_question_must_be_in_the_last_round(self):
         session = grill_session(self.root / 's')

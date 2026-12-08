@@ -1653,12 +1653,19 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
 def event(config, state: Path, text: str) -> int:
     """Router -> dispatcher, no model. One Orca delivery may carry several mails (sf#656): each is handled in order, one JSON line each,
     so a Waiting note is kept before a stop report later in the same delivery is judged. A worker_done, heartbeat or nudge asks for a
-    tick, run once after the last mail."""
+    tick, run once after the last mail. After the mail lines, one event-block line tells the router what is left for GOD's model
+    (sf#655): the mails not handled, each with its header, plus Orca's note; '' when every mail was handled."""
     ticks = False
-    for piece in frontdesk.split_mail(text):
+    pieces, footer = frontdesk.split_delivery(text)
+    rest = []
+    for piece in pieces:
         line, tick_after = event_one(config, state, piece)
         print(json.dumps(line), flush=True)
+        if line.get('handled') is False:
+            rest.append(piece)
         ticks = ticks or tick_after
+    print(json.dumps({'action': 'event-block', 'mails': len(pieces), 'handled': len(pieces) - len(rest),
+                      'rest': ''.join(rest) + footer if rest else ''}), flush=True)
     if ticks:
         tick_now(config, state)     # sf#807: outside Orca (the router's hook) this wakes the loop instead
     return 0

@@ -130,6 +130,12 @@ export default function (pi: any) {
 
   pi.on("input", async (event: { text: string }) => {
     const result = route(event.text ?? "", dispatchSync)
+    if (!result.handled && result.text) {
+      // sf#655: the model gets only the mails the dispatcher left; the whole delivery's lines stay in router.log for "what happened"
+      mkdirSync(HOME, { recursive: true })
+      appendFileSync(join(HOME, "router.log"), `${new Date().toISOString()} ${result.log}`)
+      return { action: "transform", text: result.text }
+    }
     if (!result.handled) return { action: "continue" }
     // a handled mail leaves no model note: GOD answers "what happened" from this file (router_log)
     mkdirSync(HOME, { recursive: true })
