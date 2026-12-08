@@ -34,7 +34,7 @@ def in_orca() -> bool:
     return bool(os.environ.get('ORCA_TERMINAL_HANDLE') or os.environ.get('ORCA_AGENT_SESSION_ID'))
 
 
-def nap(state: Path, every: int, sleep=time.sleep, clock=time.time) -> None:
+def nap(state: Path, every: int, sleep=time.sleep, clock=time.time, since: float = None) -> None:
     """Sleep up to `every` seconds in 1-second steps; return early when loop.wake is written after the nap started (sf#807)."""
     start = clock()
     path = Path(state) / WAKE

@@ -172,6 +172,14 @@ class Nap(unittest.TestCase):
         host.nap(self.state, 60, sleep=self.sleep, clock=self.clock)
         self.assertEqual(sum(self.slept), 60)
 
+    def test_a_wake_written_during_the_rounds_tick_ends_the_nap_at_once(self):
+        # critic on #855 (P2): a click handled while the loop's tick ran wrote loop.wake before the nap; it waited the whole round
+        since = self.now - 20                       # the round (bind, tick, mail) started 20 s before the nap
+        host.wake(self.state)
+        os.utime(self.state / host.WAKE, (self.now - 5, self.now - 5))
+        host.nap(self.state, 60, sleep=self.sleep, clock=self.clock, since=since)
+        self.assertLessEqual(sum(self.slept), 1)
+
     def test_a_wake_from_before_the_nap_does_not_cut_it_short(self):
         host.wake(self.state)
         os.utime(self.state / host.WAKE, (self.now - 5, self.now - 5))
