@@ -35,16 +35,18 @@ def in_orca() -> bool:
 
 
 def nap(state: Path, every: int, sleep=time.sleep, clock=time.time, since: float = None) -> None:
-    """Sleep up to `every` seconds in 1-second steps; return early when loop.wake is written after the nap started (sf#807)."""
+    """Sleep up to `every` seconds in 1-second steps; return early when loop.wake was written after `since` (the round's start, so a
+    click handled while the round's tick ran counts; default: the nap's start) (sf#807)."""
     start = clock()
+    since = start if since is None else since
     path = Path(state) / WAKE
     while clock() - start < every:
-        sleep(min(1, every - (clock() - start)))
         try:
-            if path.stat().st_mtime >= start:
+            if path.stat().st_mtime >= since:
                 return
         except OSError:
             pass
+        sleep(min(1, every - (clock() - start)))
 
 
 def beat_file(state: Path) -> Path:
@@ -138,6 +140,7 @@ def loop(config, state: Path, tick, every: int = EVERY, rounds: int = 0, mail=No
     raised = 0
     last_housekeeping = None
     while True:
+        round_start = time.time()
         for err in bind_runs(config):
             print(f'dispatch loop: {err}', file=sys.stderr, flush=True)
         try:
@@ -158,7 +161,7 @@ def loop(config, state: Path, tick, every: int = EVERY, rounds: int = 0, mail=No
         n += 1
         if rounds and n >= rounds:
             return 0
-        nap(state, every)
+        nap(state, every, since=round_start)
         if update_code():         # new code or config on main: start again with it (same process id, same Orca terminal)
             print('dispatch loop: main moved; restarting with the new code', file=sys.stderr, flush=True)
             (restart or _reexec)()
