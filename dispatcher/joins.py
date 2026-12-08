@@ -77,11 +77,16 @@ def _main_side(repo_dir: str, base: str, main_ref: str, path: str) -> str:
     return f'PR #{m.group(1)}' if m else f'{sha} {subject[:60]}'
 
 
+def _conflicted(repo_dir: str, ours: str, theirs: str):
+    """(the tree git's merge of the two writes, with conflict markers; the conflicted paths)."""
+    out = _git(repo_dir, 'merge-tree', '--write-tree', '--name-only', '--no-messages', ours, theirs, ok=(0, 1))
+    tree, *paths = out.split('\n')
+    return tree.strip(), [p for p in dict.fromkeys(paths) if p]
+
+
 def before_merge(repo_dir: str, head: str, main_ref: str) -> List[Join]:
     """The joins merging `main_ref` into `head` would make; [] when it merges clean. Raises GitError when git cannot read them."""
-    out = _git(repo_dir, 'merge-tree', '--write-tree', '--name-only', '--no-messages', head, main_ref, ok=(0, 1))
-    tree, *paths = out.split('\n')
-    paths = [p for p in dict.fromkeys(paths) if p]
+    tree, paths = _conflicted(repo_dir, head, main_ref)
     if not paths:
         return []
     base = _git(repo_dir, 'merge-base', head, main_ref).strip()
@@ -89,7 +94,7 @@ def before_merge(repo_dir: str, head: str, main_ref: str) -> List[Join]:
     for path in paths:
         side = _main_side(repo_dir, base, main_ref, path)
         try:
-            places = _where(_git(repo_dir, 'show', f'{tree.strip()}:{path}'))
+            places = _where(_git(repo_dir, 'show', f'{tree}:{path}'))
         except GitError:            # deleted on one side, or a binary file: the file is the join
             places = []
         found += [Join(path, where, side) for where in places or ['']]
@@ -140,20 +145,41 @@ def is_test(path: str) -> bool:
 
 def tests_changed(repo_dir: str, old_head: str, new_head: str) -> List[str]:
     """Test files the fix itself added or changed: its own commits in old_head..new_head (the first-parent line, so main's commits a merge
-    brings in never count) and each merge's own resolution (its remerge-diff)."""
+    brings in never count) and each merge's own resolution (its remerge-diff), less the files that merge resolved from a conflict: taking
+    a side of a conflicted test is no joint test (critic, PR #891)."""
     found = []
     for row in _git(repo_dir, 'rev-list', '--first-parent', '--parents', f'{old_head}..{new_head}').splitlines():
         sha, *parents = row.split()
         if len(parents) > 1:
-            names = _git(repo_dir, 'show', '--remerge-diff', '--format=', '--name-only', '--diff-filter=d', sha)
+            names = _git(repo_dir, 'show', '--remerge-diff', '--format=', '--name-only', '--diff-filter=d', sha).splitlines()
+            conflicted = set(_conflicted(repo_dir, parents[0], parents[1])[1])
+            names = [n for n in names if n not in conflicted]
         else:
-            names = _git(repo_dir, 'diff-tree', '-r', '--root', '--no-commit-id', '--name-only', '--diff-filter=d', sha)
-        found += [n for n in names.splitlines() if n and is_test(n)]
+            names = _git(repo_dir, 'diff-tree', '-r', '--root', '--no-commit-id', '--name-only', '--diff-filter=d', sha).splitlines()
+        found += [n for n in names if n and is_test(n)]
     return list(dict.fromkeys(found))
 
 
+def _code(found: List[Join]) -> List[Join]:
+    return [j for j in found if is_code(j.path) and not is_test(j.path)]
+
+
 def untested(repo_dir: str, old_head: str, new_head: str, main_ref: str = 'origin/main') -> List[Join]:
-    """The code joins of the merges a fix made on its own line (old_head..new_head) when its new commits add or change no test; else []."""
-    merges = _git(repo_dir, 'rev-list', '--first-parent', '--merges', f'{old_head}..{new_head}').split()
-    found = [j for m in merges for j in of_merge(repo_dir, m) if is_code(j.path)]
-    return found if found and not tests_changed(repo_dir, old_head, new_head) else []
+    """The code joins a fix made when its new commits add or change no test; else []. A fix by merge: the merges on its own line
+    (old_head..new_head). A fix by rebase (old_head is no ancestor of new_head; critic, PR #891): the joins of old_head with the main it
+    was replayed on, and the tests that differ between that merge made by git and the new head."""
+    rebased = subprocess.run(['git', '-C', repo_dir, 'merge-base', '--is-ancestor', old_head, new_head], capture_output=True).returncode == 1
+    if not rebased:
+        merges = _git(repo_dir, 'rev-list', '--first-parent', '--merges', f'{old_head}..{new_head}').split()
+        found = _code([j for m in merges for j in of_merge(repo_dir, m)])
+        return found if found and not tests_changed(repo_dir, old_head, new_head) else []
+    ref = main_ref
+    if subprocess.run(['git', '-C', repo_dir, 'rev-parse', '--verify', '-q', f'{ref}^{{commit}}'], capture_output=True).returncode:
+        ref = main_ref.removeprefix('origin/')         # a checkout with no remote: the local branch
+    onto = _git(repo_dir, 'merge-base', new_head, ref).strip()
+    found = _code(before_merge(repo_dir, old_head, onto))
+    if not found:
+        return []
+    tree, conflicted = _conflicted(repo_dir, old_head, onto)
+    names = _git(repo_dir, 'diff', '--name-only', '--diff-filter=d', tree, new_head).splitlines()
+    return [] if any(is_test(n) and n not in conflicted for n in names) else found

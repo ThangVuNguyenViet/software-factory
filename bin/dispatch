@@ -633,11 +633,11 @@ def hand_back_conflict(task, why: str, config, state: Path, seen: str = 'merge')
 def conflict_joins(task) -> list:
     """The joins merging main into the PR's head makes, read in this machine's checkout of the repo; [] when there is none here."""
     checkout = ui.checkout(task.repo)
-    if not task.head or not (checkout / '.git').exists():
+    if not task.head or not (checkout / '.git').exists() or dryrun.active():
         return []
     try:
         pr = task.artifacts.get('pr')
-        base = (prs.facts(task.repo, pr).get('baseRefName') if pr else '') or 'main'
+        base = (prs.info(task.repo, pr).get('baseRefName') if pr else '') or 'main'
         return joins.before_merge(str(checkout), task.head, joins.main_in(str(checkout), base, pr))
     except (joins.GitError, ledger.GhError, ValueError) as err:
         print(f'dispatch: note: {task.id}: the joins of PR #{task.artifacts.get("pr")} could not be read in {checkout}: {str(err)[:200]}',
@@ -660,8 +660,9 @@ def conflict_fix_problem(task, repo_dir: str, new_head: str) -> str:
     try:
         if not old or not new_head:
             raise joins.GitError('the handed-back head or the new head is not known')
-        untested = joins.untested(repo_dir, old, new_head)
-    except joins.GitError as err:
+        base = (prs.info(task.repo, task.artifacts['pr']).get('baseRefName') if task.artifacts.get('pr') else '') or 'main'
+        untested = joins.untested(repo_dir, old, new_head, f'origin/{base}')
+    except (joins.GitError, ledger.GhError, ValueError) as err:
         print(f'dispatch: note: the joint-test check of this conflict fix was skipped: git could not read it in {repo_dir} ({err})',
               file=sys.stderr)
         return ''

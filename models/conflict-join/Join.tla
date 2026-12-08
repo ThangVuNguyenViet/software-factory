@@ -43,7 +43,7 @@ MergeConflicts == /\ pc = "gate" /\ stale = "conflict"
                   /\ pc' = "build"
                   /\ UNCHANGED <<main, stale, conflictJoined, tested, cleanJoined>>
 
-\* the warm worker merges main, resolves, runs the tests, pushes, told the joins and to write a joint test
+\* the warm worker merges main (or rebases onto it and force-pushes), resolves, runs the tests, pushes, told the joins and to write a joint test
 \* handler: dispatcher/workers.py#conflict_message
 \* it may or may not write a test that runs the two changes together
 WorkerResolves == /\ pc = "build"

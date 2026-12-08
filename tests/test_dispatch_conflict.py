@@ -112,6 +112,15 @@ class WorkerDone(ConflictFix):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn('joint-test check of this conflict fix was skipped', done.stderr)
 
+    def test_a_fix_by_rebase_with_no_test_is_refused_too(self):
+        # critic, PR #891: a rebase and force-push left no merge to read
+        self.checkout()
+        self.handed_back()
+        self.pushed(self.repo.rebase())
+        done = self.worker_done()
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn(JOIN, done.stderr)
+
 
 if __name__ == '__main__':
     import unittest
