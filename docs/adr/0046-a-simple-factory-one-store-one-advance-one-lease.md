@@ -40,3 +40,11 @@ GOD's job is made small enough for Haiku, instead of moving GOD to a bigger mode
 3. **The invariant tests limit the factory's own code, never a request.** One store, no cleaners and the line budget fail a PR that adds code; they never stop a worker from doing what the owner asked.
 4. **Root cause, not shortcuts.** Every fix names its root cause, and the earlier fixes of the same kind, in the PR body. A failure of a kind seen before is fixed by changing the design that allows it, not by one more guard. If the honest fix is bigger than the ticket, the worker says so and does the bigger fix (or asks once), instead of patching.
 5. **The spiral is measured.** The weekly line in the owner's report: commits, fix commits, and net lines in the factory. The target is fewer each week until Done-when holds.
+
+## Amended 8 Dec 2026: other machines stay (owner: "nope, I want other machines to work with us as well. But I thought those VM things are Orca features, those are first class features, no?")
+Rule 5 "one machine" is withdrawn. Other machines stay, used only the way Orca supports them (paired Orca servers, `worker-start --on <environment>`), with nothing of ours around it:
+- Orca starts and reaches the worker on the other machine; the dispatcher only picks which machine. No ssh reach checks, no ssh page tunnels, no rsync of review pages.
+- A worker on any machine gets everything from the issue and git; no brief points at a file on the Mac (cause of VM workers asking GOD to paste Mac files, 8 Dec).
+- Owner pages are served on the Mac only, built from what is pushed (the PR, the issue), never from a folder on another machine.
+- Only the dispatcher loop in its own Orca terminal calls Orca (decision 2 of the 8 Dec round, proposed), so no cross-machine Run binding from page servers or scripts.
+- Skills and rules reach other machines the way code does (git pull by sf-install), not by a per-tick rsync.
