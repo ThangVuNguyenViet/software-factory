@@ -22,7 +22,7 @@ CIStalls == phase = "waiting" /\ ci = "running" /\ ci' = "down" /\ UNCHANGED <<p
 \* a day in the queue: GitHub cancels the jobs and the summing job reports failure
 CICancels == phase = "waiting" /\ ci = "down" /\ ci' = "outage" /\ UNCHANGED <<phase, approved, said, promoted, wasted, mergedci, unchecked>>
 \* a runner comes back, or the CI fallback (sf#787) runs the checks on our machines and posts the result on the head
-\* handler: (sf#787) the CI fallback posts a commit status named after the required check
+\* (sf#787, not built yet: the CI fallback posts a commit status named after the required check; dispatcher/merge.py#required_check reads it)
 CIRecovers == phase = "waiting" /\ ci \in {"down", "outage"} /\ ci' \in {"green", "failed"} /\ UNCHANGED <<phase, approved, said, promoted, wasted, mergedci, unchecked>>
 
 \* handler: bin/dispatch#answer_review
@@ -31,16 +31,18 @@ OwnerMerge == phase = "waiting" /\ ~approved /\ approved' = TRUE /\ UNCHANGED <<
 IsDown == ci = "down" \/ (OUTAGE_IS_DOWN /\ ci = "outage")
 IsFailed == ci = "failed" \/ (~OUTAGE_IS_DOWN /\ ci = "outage")
 
-\* a tick reads a failed check: back to build, a rework round, the owner's Merge cleared; before his Merge it goes back before his page opens
-\* handler: bin/dispatch#required_checks, dispatcher/merge.py#required_check, dispatcher/workers.py#checks_message
+\* a tick reads a failed check (a job it sums up ran and failed): back to build, a rework round; before his Merge it goes back before his page opens
 \* owner, 8 Dec 2026 (sf#878 Q6 B): his Merge stands through the fix; the fixed head merges once green
-TickSeesFailed == CHECKS /\ phase = "waiting" /\ IsFailed
+\* with his Merge on a UI PR the code pushes the baseline commit before it reads the check (bin/dispatch#tick_task)
+Reads == ~approved \/ ~UI \/ promoted
+\* handler: bin/dispatch#required_checks, bin/dispatch#pre_merge_check, dispatcher/merge.py#required_check, dispatcher/merge.py#checks_of, dispatcher/workers.py#checks_message
+TickSeesFailed == CHECKS /\ phase = "waiting" /\ IsFailed /\ Reads
     /\ phase' = "fixing" /\ wasted' = (wasted \/ ci = "outage")
     /\ UNCHANGED <<ci, approved, said, promoted, mergedci, unchecked>>
 
 \* a tick reads CI down: said once per head on the waiting list and in the tick log, for the CI fallback; the merge waits
-\* handler: bin/dispatch#required_checks
-TickSeesDown == CHECKS /\ phase = "waiting" /\ IsDown /\ (said = 0 \/ Red = "CIDownSaidOnce") /\ said < 2
+\* handler: bin/dispatch#required_checks, dispatcher/merge.py#down_since
+TickSeesDown == CHECKS /\ phase = "waiting" /\ IsDown /\ Reads /\ (said = 0 \/ Red = "CIDownSaidOnce") /\ said < 2
     /\ said' = said + 1 /\ UNCHANGED <<phase, ci, approved, promoted, wasted, mergedci, unchecked>>
 
 \* the build worker fixes the cause and pushes a new head; its checks run again
@@ -49,8 +51,9 @@ WorkerFixes == phase = "fixing" /\ phase' = "waiting" /\ ci' = "running" /\ said
     /\ UNCHANGED <<approved, wasted, mergedci>>
 
 \* a PR with screen pairs: the reviewed after images become the baseline in one commit on the PR branch, a new head
-\* handler: dispatcher/merge.py#promote_baseline
-Promote == UI /\ phase = "waiting" /\ approved /\ ~promoted /\ (~CHECKS \/ ci = "green" \/ unchecked)
+\* on the owner's Merge, once per approved head, before the check is read (owner, 8 Dec 2026, Q2 A: "push the baseline commit on the owner's Merge")
+\* handler: bin/dispatch#promote_for_merge, dispatcher/merge.py#promote_baseline
+Promote == UI /\ phase = "waiting" /\ approved /\ ~promoted
     /\ promoted' = TRUE
     /\ (IF BASELINE_WAITS /\ ~unchecked THEN ci' = "running" /\ said' = 0 ELSE UNCHANGED <<ci, said>>)
     /\ UNCHANGED <<phase, approved, wasted, mergedci, unchecked>>
@@ -59,12 +62,12 @@ Promote == UI /\ phase = "waiting" /\ approved /\ ~promoted /\ (~CHECKS \/ ci = 
 CheckOfMergedHead == IF UI /\ ~BASELINE_WAITS THEN "running" ELSE ci
 
 \* owner, 8 Dec 2026 (sf#878 Q5 B): after 4 hours of CI down a one-question page asks him whether to merge without the check
-\* handler: bin/dispatch#required_checks, bin/dispatch#ask
-OwnerMergesUnchecked == CHECKS /\ phase = "waiting" /\ approved /\ IsDown /\ said = 1 /\ ~unchecked /\ unchecked' = TRUE
+\* handler: bin/dispatch#required_checks, bin/dispatch#carry_out_ask
+OwnerMergesUnchecked == CHECKS /\ phase = "waiting" /\ approved /\ IsDown /\ Reads /\ said = 1 /\ ~unchecked /\ unchecked' = TRUE
     /\ UNCHANGED <<phase, ci, approved, said, promoted, wasted, mergedci>>
 
 \* handler: bin/dispatch#tick_task, dispatcher/merge.py#run
-TryMerge == phase = "waiting" /\ approved /\ (~CHECKS \/ ci = "green" \/ (unchecked /\ IsDown) \/ Red = "NoMergeWithoutGreenCheck") /\ (~UI \/ promoted)
+TryMerge == phase = "waiting" /\ (approved \/ Red = "MergedOnlyOnMerge") /\ (~CHECKS \/ ci = "green" \/ (unchecked /\ IsDown) \/ Red = "NoMergeWithoutGreenCheck") /\ (~UI \/ promoted)
     /\ phase' = "merged" /\ mergedci' = CheckOfMergedHead
     /\ UNCHANGED <<ci, approved, said, promoted, wasted, unchecked>>
 

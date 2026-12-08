@@ -1,0 +1,18 @@
+{
+ "before": {
+  "today.cfg": "main before sf#878: the merge reads no check and the baseline head merges unchecked",
+  "pr817.cfg": "PR #817 as built: every non-green result goes back to build"
+ },
+ "proposed.cfg": {
+  "NoMergeWithoutGreenCheck": "red-NoMergeWithoutGreenCheck.cfg",
+  "MergedOnlyOnMerge": "red/MergedOnlyOnMerge.cfg",
+  "NoBuildRoundForCIOutage": "pr817.cfg",
+  "CIDownSaidOnce": "red-CIDownSaidOnce.cfg"
+ },
+ "proposed-noui.cfg": {
+  "NoMergeWithoutGreenCheck": "red-NoMergeWithoutGreenCheck.cfg",
+  "MergedOnlyOnMerge": "red/MergedOnlyOnMerge.cfg",
+  "NoBuildRoundForCIOutage": "pr817.cfg",
+  "CIDownSaidOnce": "red-CIDownSaidOnce.cfg"
+ }
+}
