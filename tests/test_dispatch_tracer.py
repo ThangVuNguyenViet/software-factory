@@ -294,7 +294,9 @@ class Dispatch(unittest.TestCase):
         prototype visual of version `prototype` make it a session with screens (dispatcher/ui.py)."""
         folder = self.root / 'grill-session'
         folder.mkdir(exist_ok=True)
-        state = {'questions': [{'id': 'q1', 'round': 1, 'title': 'Approve spec / Change / Hold'}]}
+        doc = folder / 'design.md'      # ADR 0040: approve reads the design doc's Constraints section
+        doc.write_text('# Design\n\n## Constraints\n\nNone.\n')
+        state = {'questions': [{'id': 'q1', 'round': 1, 'title': 'Approve spec / Change / Hold'}], 'doc': str(doc)}
         if today:
             state['today'] = {'kind': today}
         if prototype:
@@ -374,7 +376,8 @@ class Dispatch(unittest.TestCase):
         self.state_file.write_text(json.dumps(db))
 
     def actions(self, done):
-        return [json.loads(l) for l in done.stdout.splitlines()]
+        # the per-mail and tick lines; `dispatch event`'s one event-block summary for the router (sf#655) is read on its own
+        return [a for a in (json.loads(l) for l in done.stdout.splitlines()) if a.get('action') != 'event-block']
 
 
 class GateRefusal(Dispatch):

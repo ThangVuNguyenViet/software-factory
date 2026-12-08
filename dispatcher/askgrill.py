@@ -65,7 +65,7 @@ def create(state, ask: dict) -> Path:
     if picture:                 # the picture is the page body and the question sits beside it, as on a review page
         (session / 'review').mkdir(exist_ok=True)
         (session / 'review' / 'index.html').write_text(picture)
-        st['review'] = {'title': ask.get('title') or ask['question'], 'version': '1', 'at': now}
+        st['review'] = {'title': ask.get('title') or ask['question'], 'version': '1', 'at': now, 'kind': 'ask'}   # an ask has no PR: no "Comment on: the whole PR" line
     rs.write_new_state(session, st)
     (session / 'events.jsonl').touch()
     return session

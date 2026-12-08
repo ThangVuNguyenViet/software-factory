@@ -19,6 +19,34 @@ RESTARTS = 3                 # ensure-loop restarts within RESTART_WINDOW before
 RESTART_WINDOW = 3600
 WORKSPACE = 'folder:015bac1d-df1b-44e9-9c82-979fdabe88fc'   # GOD's home folder workspace in Orca (DISPATCH_LOOP_WORKSPACE)
 TITLE = 'GOD dispatcher'
+WAKE = 'loop.wake'           # sf#807: written by a process outside Orca; the sleeping loop ticks at once
+
+
+def wake(state: Path) -> None:
+    """sf#807: the loop ticks at once (see nap). Written by a process outside Orca that recorded something the tick carries out."""
+    Path(state).mkdir(parents=True, exist_ok=True)
+    (Path(state) / WAKE).write_text(f'{time.time()} {os.getpid()}\n')
+
+
+def in_orca() -> bool:
+    """Inside an Orca terminal or agent session: Orca lets this process coordinate a Run. Outside (the page server's hook, a shell,
+    launchd) Orca refuses run-use (stable_pane_required), so only the loop ticks (sf#807)."""
+    return bool(os.environ.get('ORCA_TERMINAL_HANDLE') or os.environ.get('ORCA_AGENT_SESSION_ID'))
+
+
+def nap(state: Path, every: int, sleep=time.sleep, clock=time.time, since: float = None) -> None:
+    """Sleep up to `every` seconds in 1-second steps; return early when loop.wake was written after `since` (the round's start, so a
+    click handled while the round's tick ran counts; default: the nap's start) (sf#807)."""
+    start = clock()
+    since = start if since is None else since
+    path = Path(state) / WAKE
+    while clock() - start < every:
+        try:
+            if path.stat().st_mtime >= since:
+                return
+        except OSError:
+            pass
+        sleep(min(1, every - (clock() - start)))
 
 
 def beat_file(state: Path) -> Path:
@@ -103,7 +131,7 @@ def loop(config, state: Path, tick, every: int = EVERY, rounds: int = 0, mail=No
     own mail (`mail`: a worker's question becomes a page in Chrome, #597), then beats. `failing(text)` is called once when the tick raised
     RAISES times in a row (the loop itself failing is a page, #605)."""
 
-    if not (os.environ.get('ORCA_TERMINAL_HANDLE') or os.environ.get('ORCA_AGENT_SESSION_ID')):
+    if not in_orca():
         print('dispatch loop: not inside an Orca terminal; worker-start would be refused. Use `dispatch ensure-loop`.', file=sys.stderr)
         return 2
     code_root = Path(os.environ.get('DISPATCH_CODE_ROOT') or ROOT)
@@ -112,6 +140,7 @@ def loop(config, state: Path, tick, every: int = EVERY, rounds: int = 0, mail=No
     raised = 0
     last_housekeeping = None
     while True:
+        round_start = time.time()
         for err in bind_runs(config):
             print(f'dispatch loop: {err}', file=sys.stderr, flush=True)
         try:
@@ -132,7 +161,7 @@ def loop(config, state: Path, tick, every: int = EVERY, rounds: int = 0, mail=No
         n += 1
         if rounds and n >= rounds:
             return 0
-        time.sleep(every)
+        nap(state, every, since=round_start)
         if update_code():         # new code or config on main: start again with it (same process id, same Orca terminal)
             print('dispatch loop: main moved; restarting with the new code', file=sys.stderr, flush=True)
             (restart or _reexec)()

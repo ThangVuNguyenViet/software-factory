@@ -128,6 +128,14 @@ _Avoid_: message (for the whole batch)
 Orca's mail "Worker stopped without reporting": a worker's turn ended and no worker_done came. A first stop report with no Waiting note asks the worker once; only a second silent one files a fix issue (owner, 6 Dec 2026, sf#656).
 _Avoid_: crash, failure
 
+**Held fix**:
+A tick error the dispatcher notes but does not file yet, because an open software-factory PR, or one merged but not yet loaded by the running dispatcher, changes a file named in the error's traceback (an error with no file, such as an Orca message, is held only while the task it names is a factory task in build). The error that comes back once that change runs files the fix issue (owner, 7 Dec 2026, sf#837; ADR 0041).
+_Avoid_: snoozed, suppressed
+
+**Gone worker**:
+A worker Orca no longer knows: its run is not found (`run_not_found`) or the workspace it ran in was removed. On a status read, a resume or a send alike, the task gets a fresh session briefed from the issue (ADR 0023), logged once, never a fix issue (owner, 7 Dec 2026, sf#837, #843, #844; ADR 0041).
+_Avoid_: dead worker, crashed worker, tick error
+
 **Waiting note**:
 A status mail whose subject starts with "Waiting:", sent by a worker just before it ends a turn to wait on a long run; a stop report for that worker in the next 6 hours is no news.
 _Avoid_: heartbeat

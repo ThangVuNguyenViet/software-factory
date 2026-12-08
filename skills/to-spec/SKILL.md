@@ -79,6 +79,10 @@ A list of testing decisions that were made. Include:
 - Which modules will be tested
 - Prior art for the tests (i.e. similar types of tests in the codebase)
 
+## Constraints
+
+One line per limit, filter, cap, expiry, redaction or staff-managed control the spec adds, each marked with the owner's words that decided it or `proposed`, or `None` when there are none (ADR 0040). Each `proposed` line is put to the user as its own yes/no question before the spec is approved; a "no" is removed.
+
 ## Out of Scope
 
 A description of the things that are out of scope for this spec.

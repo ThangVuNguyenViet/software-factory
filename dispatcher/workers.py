@@ -96,6 +96,11 @@ PRIMARY_BRIEF = ('You are this idea\'s design session (ADR 0024, 0026): you gril
                  'that opens the page in the owner\'s Chrome (through a tunnel from brother-vm). Never wait for the last round to call him. '
                  'When the owner approves the spec on the last round, run `bin/dispatch approve <task> grill --answer "Approve spec"`; it is '
                  'refused until that round is on the page, and it records the grill, prototype and spec approvals at once.\n'
+                 'Constraints (ADR 0040): the design doc and every ticket body carry a `## Constraints` section, one line per limit, '
+                 'filter, cap, expiry, redaction or staff-managed control the spec adds, each marked with the owner\'s words that decided '
+                 'it or `proposed`, or `None` when there are none. The Approve spec round shows each proposed line as its own yes/no '
+                 'question; a no is removed before filing. What counts as a constraint is your judgement; approve refuses a design doc '
+                 'without the section.\n'
                  'Ask the owner on the page, never by mail: nobody reads the loop terminal\'s mail, and a question sent there reaches the owner late as a card.\n'
                  '{research}'
                  'The prototype step and its Change answers arrive here as messages from the dispatcher.\n'
@@ -118,6 +123,9 @@ IMPLEMENTOR_BRIEF = ('You are this ticket\'s one implementor (ADR 0024), started
                      'file format or stops starting a process ships a fixture of the old on-disk files and a tick test over them; a change '
                      'that adds or moves a path a message takes between actors (a click, an answer, a reply) has one test from the sender '
                      'to what the owner sees.\n'
+                     'Constraints (ADR 0040): before you build a limit, filter, cap, expiry, redaction or staff-managed control the issue '
+                     'does not mark with the owner\'s words (a `proposed` line, or one you would add), raise all of them in one batched '
+                     '`bin/dispatch ask` of yes/no lines, once per task, and build the rest meanwhile.\n'
                      'Read first: gh issue view {n} -R {repo} --comments\n')
 
 
@@ -544,6 +552,22 @@ def own_run_refusal(err) -> bool:
     return bool(OWN_RUN.search(str(err)))
 
 
+NO_TERMINAL = re.compile(r'stable_pane_required|no_active_sender_terminal')
+
+
+def cannot_coordinate(err) -> bool:
+    """True when Orca refused because this process may not coordinate the Run: a worker's own Run (sf#703), or a caller with no live
+    Orca terminal (sf#807: the page server's tick sent --from bot:GOD). Never a fault in the task: the loop does the step next."""
+    return own_run_refusal(err) or bool(NO_TERMINAL.search(str(err)))
+
+
+WORKSPACE_REMOVED = re.compile(r"workspace Dispatch ctx_[0-9a-f]+'s worker ran in was removed")
+
+
+class WorkspaceGone(OrcaError):
+    """Orca refused a message: the worker's workspace was removed (sf#832). The task needs a fresh worker, not a fix issue."""
+
+
 def may_coordinate(run: str) -> bool:
     """One run-use as this caller. False on the own-Run refusal (Orca applies nothing); True when bound; another Orca error raises."""
     try:
@@ -725,8 +749,13 @@ def resume(task: Task, ref: WorkerRef, step: str, role: str, st: Status, state: 
     msgs.mkdir(parents=True, exist_ok=True)
     file = msgs / f'{task.repo.replace("/", "__")}-{task.number}-{ref.role}-{step}-message.md'
     file.write_text(message(task, step, role))
-    _send(ref.machine, run, ['--to', f'dispatch:{ref.dispatch}', '--subject', f'{task.id}: step {step}',
-                             '--body-file', str(file), '--type', 'dispatch'])
+    try:
+        _send(ref.machine, run, ['--to', f'dispatch:{ref.dispatch}', '--subject', f'{task.id}: step {step}',
+                                 '--body-file', str(file), '--type', 'dispatch'])
+    except OrcaError as err:
+        if WORKSPACE_REMOVED.search(str(err)) and not isinstance(err, MachineDown):
+            raise WorkspaceGone(str(err)) from err
+        raise
     _wake('resume', task.id, role=role, step=step, why=changed(task, step)[:200])
 
 
