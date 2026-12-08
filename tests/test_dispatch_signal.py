@@ -4,6 +4,7 @@ repository with Serious first, "still firing" after the merge starts one more fi
 owner. Only the loop closes a signal ticket, so the dispatcher's merge leaves it open."""
 
 import datetime
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -11,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tests'))
-from dispatcher import askpage, ledger, signals  # noqa: E402
+from dispatcher import askpage, ledger, needsyou, signals  # noqa: E402
 from test_dispatch_merge import block, issue, pr, worker  # noqa: E402
 from test_dispatch_tracer import REPO, Dispatch  # noqa: E402
 
@@ -148,6 +149,60 @@ class AfterTheMerge(Dispatch):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn(ledger.STOPPED, self.labels())
         self.assertEqual(self.starts() + self.calls('orca', 'orchestration', 'send'), [])
+
+
+# what the night watch writes on a signal ticket whose fix stalled before production (carehub services/night-watch/src/releases.mjs)
+STALLED = ('Night watch: PR #12 merged 7 hours ago and is not on production. Production runs r-41 (deployed 2026-12-08T01:00:00Z). '
+           'Signal tickets: #7.\n\nThe owner has been told. This ticket stays stuck until a release with the fix runs on production.')
+
+
+class ReleaseStalled(Dispatch):
+    """sf#898 (carehub#1238 Q5): the night watch labels a signal ticket release-stalled while its merged fix is not on production, and
+    takes the label off once it is. The dispatcher shows the task stuck in Needs you and on its status while the label is there, with the
+    night watch's latest comment as the why, and starts nothing for it."""
+    KEY = f'release-stalled:{REPO}#7'
+
+    def ticket(self, labels=('release-stalled',)):
+        return issue(step='done', labels=['approved:grill', 'approved:merge', *SIGNAL, *labels], body=body('Serious'),
+                     comments=[block([worker('build', 'build', done=True)], {'pr': '12', 'review-page': '/tmp/page'}), started(9, 1),
+                               note('Night watch: Release r-40 failed on production. It carries PR #11. Signal tickets: #7.', 30, 2),
+                               note(STALLED, 1, 3)])
+
+    def opens(self):
+        return [op for op in needsyou.plan(self.home) if op['op'] == 'open' and op['key'] == self.KEY]
+
+    def test_a_labelled_ticket_is_stuck_in_needs_you_and_on_status_with_the_night_watchs_latest_word(self):
+        self.seed(self.ticket(), prs={'12': {**pr(), 'state': 'MERGED'}})
+        done = self.run_cli('tick')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        opens = self.opens()
+        self.assertEqual(len(opens), 1, needsyou.plan(self.home))
+        self.assertEqual(opens[0]['task'], f'{REPO}#7')
+        self.assertIn('Stuck', opens[0]['line'])
+        self.assertIn('PR #12 merged 7 hours ago and is not on production', opens[0]['line'])
+        self.assertNotIn('r-40', opens[0]['line'])              # the latest comment, not an older one
+        self.assertEqual(self.starts() + self.calls('orca', 'orchestration', 'send'), [])     # the owner was told by the night watch
+        shown = self.run_cli('status')
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertIn('Stuck', shown.stdout)
+        self.assertIn('PR #12 merged 7 hours ago and is not on production', shown.stdout)
+
+    def test_the_line_goes_when_the_night_watch_takes_the_label_off(self):
+        self.seed(self.ticket(), prs={'12': {**pr(), 'state': 'MERGED'}})
+        self.assertEqual(self.run_cli('tick').returncode, 0)
+        self.assertEqual(len(self.opens()), 1)
+        needsyou.applied(self.home, [{'op': 'open', 'key': self.KEY, 'item': '5', 'task': f'{REPO}#7', 'ok': True}])
+        db = self.db()
+        db['issues'][0]['labels'] = [l for l in db['issues'][0]['labels'] if l['name'] != 'release-stalled']
+        self.state_file.write_text(json.dumps(db))
+        done = self.run_cli('tick')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.opens(), [])
+        self.assertIn({'op': 'close', 'key': self.KEY, 'item': '5', 'task': f'{REPO}#7'}, needsyou.plan(self.home))
+        shown = self.run_cli('status')
+        self.assertNotIn('Stuck', shown.stdout)
+        self.assertEqual(self.starts() + self.calls('orca', 'orchestration', 'send'), [])
+
 
 if __name__ == '__main__':
     unittest.main()
