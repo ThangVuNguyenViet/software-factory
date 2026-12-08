@@ -54,6 +54,18 @@ class Decisions(unittest.TestCase):
                   comment(3, 'Owner answered "Hold".'))
         self.assertEqual(self.sync(), [('44', 'Spec approved.'), ('44', 'Held.')])
 
+    def test_decisions_as_the_live_issues_write_them_read_as_one_line_each(self):
+        # carehub#1212 and #1267 (8 Dec 2026): a design session's approval names the owner and the session; an ask's answer record was
+        # written three times for one answer
+        ask = ('<!-- dispatch:ask id=k1 -->\n' + json.dumps({'question': 'May I add the R2 subscription?', 'options': []}))
+        answer = '<!-- dispatch:ask-answer id=k1 -->\nOwner answered: Yes, add it'
+        self.tick()
+        self.tick(comment(2, 'Approved grill by the owner in ctx_ae49807e763e on 2026-12-06:\n\n> agree'),
+                  comment(3, 'Approved prototype by dispatcher (software-factory work: no owner gate, owner 8 Dec 2026) on 2026-12-08:\n\n> x'),
+                  comment(4, ask), comment(5, answer), comment(6, answer), comment(7, answer))
+        self.assertEqual(self.sync(), [('44', 'Spec approved.'), ('44', 'Prototype approved by dispatcher.'),
+                                       ('44', 'You answered "May I add the R2 subscription?": Yes, add it')])
+
     def test_a_merge_is_posted_after_the_merge_closed_the_issue(self):
         self.tick()
         needsyou.note(self.state, 'a/b#7', 'merged:12', 'Merged PR #12.')     # the tick merged it; the issue is closed
