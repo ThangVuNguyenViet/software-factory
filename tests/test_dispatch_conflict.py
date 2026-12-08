@@ -57,6 +57,17 @@ class ConflictFix(Dispatch):
         return self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--repo-dir', str(repo_dir or self.repo.dir))
 
 
+class HandBack(ConflictFix):
+    def test_the_worker_is_told_where_its_change_meets_main_and_to_write_a_joint_test(self):
+        self.checkout()
+        self.handed_back()
+        sends = [c for c in self.calls('orca', 'orchestration', 'send') if 'dispatch:ctx_aaaaaaaaaaaa' in c]
+        self.assertEqual(len(sends), 1)
+        sent = Path(sends[0][sends[0].index('--body-file') + 1]).read_text()
+        self.assertIn(JOIN, sent)
+        self.assertIn('joint test', sent)
+
+
 class WorkerDone(ConflictFix):
     def test_a_code_join_with_no_new_or_changed_test_is_refused_naming_the_join(self):
         self.checkout()
