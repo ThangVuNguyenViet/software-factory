@@ -11,7 +11,9 @@ The decision is the implementor's, made by reading its own diff: size, and the r
 workflows, dataflow, auth, money, screens). The size guide is guidance, not a refusal (rule audit, owner 6 Dec 2026: trust the implementor's
 size call): a PR at or over dispatcher.yaml critic.small_max_lines changed lines or critic.small_max_files files, or one that touches a
 critic.risky path (migrations and schema, auth, payments, .github/workflows, infra, public API contracts), usually wants `big`; `small` on
-such a PR is recorded with a note saying what it is over, and the record keeps that as `guide`.
+such a PR is recorded with a note saying what it is over, and the record keeps that as `guide`. In a checkout of the repo (--repo-dir, or
+here) it also runs libexec/scope_bleed.py (sf#873, ADR 0044): the own change's size goes in the record as facts.ownLines, and a PR whose
+diff against its base shows files outside its own change, or merges another open PR's branch, gets a WARNING (never a refusal).
 
   small  records the decision and starts nothing. The review page says "Review: none".
   big    on a dispatcher task (the PR closes an issue with a step: label) starts nothing here: the dispatcher tells the task's primary
@@ -96,6 +98,30 @@ def pr_facts(repo, number):
         return json.loads(done.stdout), None
     except ValueError:
         return None, 'gh pr view printed no JSON'
+
+
+def scope_bleed(repo, number, repo_dir=None):
+    """libexec/scope_bleed.py on the PR in a checkout of `repo` (--repo-dir, else here, else ~/Workspace/<repo>): the own change's size
+    and any bleed (sf#873, ADR 0044). None when no checkout here can read it. A warning only, never a refusal."""
+    sys.path.insert(0, str(ROOT / 'libexec'))
+    import scope_bleed as sb
+    gh = os.environ.get('GH_CLI_COMMAND', 'gh')
+
+    def answer(*args):
+        done = run([gh, *args])
+        if done.returncode:
+            raise RuntimeError((done.stderr or done.stdout).strip()[:200])
+        return done.stdout
+
+    for where in dict.fromkeys(d for d in (repo_dir, '.', str(Path.home() / 'Workspace' / repo.split('/')[-1])) if d):
+        try:
+            got = sb.check(where, repo, number, gh=answer)
+        except (RuntimeError, ValueError) as e:
+            print(f'critic-decide: note: the scope-bleed check could not read {repo}#{number} in {where}: {e}', file=sys.stderr)
+            continue
+        if got is not None:
+            return got
+    return None
 
 
 def guide():
@@ -430,7 +456,7 @@ def main(argv=None):
     p.add_argument('--decision', choices=['big', 'small'], help='your own judgement of the PR, by size and risk')
     p.add_argument('--why', help='what the judgement rests on: size and risk, a sentence or two')
     p.add_argument('--fix-of', help='the head sha the critic read: decide a second critic for the Must-Fix push')
-    p.add_argument('--repo-dir', help='checkout whose ship.json names screens, tenant access and money (default: ~/Workspace/<repo>)')
+    p.add_argument('--repo-dir', help='checkout of the repo: its ship.json names screens, tenant access and money, and the scope-bleed check reads its git (default: here, then ~/Workspace/<repo>)')
     p.add_argument('--head', help='the PR head sha (default: the live head from gh)')
     p.add_argument('--branch', help='the PR branch (default: from gh)')
     p.add_argument('--implementor-dispatch', help='your own dispatch id (ctx_...), so Must-Fix comes back to you')
@@ -504,6 +530,12 @@ def main(argv=None):
             print(json.dumps(entry, indent=2))
         return 0
 
+    bleed = scope_bleed(repo, number, a.repo_dir)
+    if bleed is not None:
+        facts = {**(facts or {}), 'ownLines': bleed.own_lines}
+        if bleed:
+            print(f'WARNING: scope bleed: {bleed.message()} Judge the size from the own change ({bleed.own_lines} changed lines), not '
+                  'from GitHub\'s diff.', file=sys.stderr)
     if a.decision == 'small' and facts:
         over = over_guide(facts)
         if over:
@@ -515,7 +547,7 @@ def main(argv=None):
         'branch': branch,
         'decision': a.decision,
         'why': a.why.strip(),
-        'facts': {k: facts.get(k) for k in ('additions', 'deletions', 'changedFiles')} if facts else None,
+        'facts': {k: facts.get(k) for k in ('additions', 'deletions', 'changedFiles', 'ownLines') if k in facts} if facts else None,
         'guide': (over_guide(facts) or 'under') if facts else None,
         'implementorDispatch': a.implementor_dispatch,
         'decidedAt': datetime.datetime.now(datetime.UTC).isoformat(timespec='seconds'),
