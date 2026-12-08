@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tests'))
 from test_dispatch_merge import block, issue, pr, worker  # noqa: E402
-from test_dispatch_tracer import REPO, Dispatch  # noqa: E402
+from test_dispatch_tracer import Dispatch  # noqa: E402
 
 
 class HandMerge(Dispatch):
