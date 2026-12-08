@@ -150,8 +150,14 @@ class JudgeOnThePage(unittest.TestCase):
         self.assertNotIn("The judge's outliers", page)
         self.assertIn('<tr><th>a/b</th><td>1</td><td>1 efficient, 0 some waste, 0 wasteful</td><td>0 fit, 1 partial, 0 off spec</td></tr>',
                       page.partition('<h2>What the judge said</h2>')[2])
-        self.assertNotIn('<tr><th>a/b</th><td>1</td><td>1 efficient, 0 some waste, 0 wasteful</td><td>0 fit, 1 partial, 0 off spec</td></tr>',
-                      page.partition('<h2>What the judge said</h2>')[0])   # after the per-repo table, never before it
+
+    def test_the_judge_table_sits_after_the_per_repo_table_and_before_the_step_times(self):
+        data = page_data({'a/b': CLEAN})
+        data['table'] = {'a/b': {'merged': 1, 'autonomy': 1.0, 'cycle': {'median': 3600, 'p90': 3600}, 'cost': {},
+                                 'flow_efficiency': 0.5, 'flow_efficiency_no_owner': 0.8, 'first_time_right': {}, 'steps': {}}}
+        page = weekly.render(data, PROBLEMS)
+        self.assertLess(page.index('<h2>Per repo</h2>'), page.index('<h2>What the judge said</h2>'))
+        self.assertLess(page.index('<h2>What the judge said</h2>'), page.index('<h2>Time in each step'))
 
     def test_no_judged_task_shows_neither(self):
         for data in (page_data(), page_data({})):
@@ -183,9 +189,10 @@ class JudgeInvariants(unittest.TestCase):
         with tempfile.TemporaryDirectory() as state:
             judged(state, 'a/b#7', 'efficient', 'fit', days_ago=1, now=self.NOW)          # the newer row, written first (another machine's file)
             judged(state, 'a/b#7', 'wasteful', 'off-spec', days_ago=3, now=self.NOW)
+            judged(state, 'a/b#8', 'some-waste', 'fit', days_ago=2, now=self.NOW)        # another task of the same repo counts on its own
             s = judge.summary(Path(state), 7 * DAY, self.NOW)
-        self.assertEqual(s['a/b']['judged'], 1)
-        self.assertEqual(s['a/b']['efficiency'], {'efficient': 1, 'some-waste': 0, 'wasteful': 0})
+        self.assertEqual(s['a/b']['judged'], 2)
+        self.assertEqual(s['a/b']['efficiency'], {'efficient': 1, 'some-waste': 1, 'wasteful': 0})
         self.assertEqual(s['a/b']['outliers'], [])
 
     def test_the_same_issue_number_in_two_repos_counts_in_each(self):
@@ -219,15 +226,31 @@ class JudgeInvariants(unittest.TestCase):
         self.assertEqual(s['a/b']['efficiency']['efficient'], 1)
         self.assertEqual(s['a/b']['outliers'], [])
 
+    def test_a_malformed_row_is_left_out_and_the_rest_still_count(self):
+        with tempfile.TemporaryDirectory() as state:
+            judged(state, 'a/b#2', 'efficient', 'fit', now=self.NOW)
+            at = datetime.fromtimestamp(self.NOW - DAY, timezone.utc).isoformat(timespec='seconds')
+            with (Path(state) / judge.FILE).open('a') as handle:
+                for bad in (['a list'], 'a string', {'repo': 'a/b', 'labels': {}, 'at': at},
+                            {'task': 'a/b#4', 'repo': 'a/b', 'labels': ['wasteful'], 'at': at},
+                            {'task': 'a/b#5', 'repo': 'a/b', 'labels': {'efficiency': ['wasteful']}, 'at': at}):
+                    handle.write(json.dumps(bad) + '\n')
+            s = judge.summary(Path(state), 7 * DAY, self.NOW)
+        self.assertEqual(s['a/b']['judged'], 1)
+        self.assertEqual(s['a/b']['efficiency']['efficient'], 1)
+
 
 class MetricsCommand(Dispatch):
     def test_the_metrics_json_has_the_judges_summary_for_the_window(self):
         self.home.mkdir(parents=True, exist_ok=True)
         judged(self.home, f'{REPO}#9', 'wasteful', 'fit', 'ran the whole suite eleven times', days_ago=2)
-        judged(self.home, f'{REPO}#10', 'efficient', 'partial', days_ago=10)
-        done = self.run_cli('metrics', '--since', '7d')
+        judged(self.home, f'{REPO}#10', 'efficient', 'partial', days_ago=5)                   # inside the default week, outside --since 3d
+        done = self.run_cli('metrics', '--since', '3d')
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(json.loads(done.stdout).get('judge'), judge.summary(self.home, 7 * DAY))
+        self.assertEqual(json.loads(done.stdout).get('judge'), {REPO: {
+            'judged': 1, 'efficiency': {'efficient': 0, 'some-waste': 0, 'wasteful': 1}, 'spec-fit': {'fit': 1, 'partial': 0, 'off-spec': 0},
+            'outliers': [{'task': f'{REPO}#9', 'labels': {'efficiency': 'wasteful', 'spec-fit': 'fit'},
+                          'why': {'efficiency': 'ran the whole suite eleven times', 'spec-fit': ''}}]}})
 
 
 if __name__ == '__main__':
