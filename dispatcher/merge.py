@@ -162,6 +162,16 @@ def _waits_on(other, task) -> bool:
             or task.id in from_body(other))
 
 
+def required_check(rollup, name: str, now: float, seen: Optional[float] = None) -> tuple:
+    """STUB(sf#878): built in the next commit."""
+    return 'unbuilt', ''
+
+
+def down_since(rollup, name: str, seen: Optional[float] = None) -> Optional[float]:
+    """STUB(sf#878): built in the next commit."""
+    return 0.0
+
+
 MERGEABLE = {'MERGEABLE': 'clean', 'CONFLICTING': 'conflicting'}
 
 

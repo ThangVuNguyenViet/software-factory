@@ -1,0 +1,45 @@
+{
+ "headRefOid": "ce71b9270df4c97362076da498b7770ddfb69d97",
+ "statusCheckRollup": [
+  {
+   "__typename": "CheckRun",
+   "completedAt": "2026-12-08T04:59:31Z",
+   "conclusion": "CANCELLED",
+   "detailsUrl": "https://github.com/Braise-Lab/carehub/actions/runs/47753021118/job/146410046554",
+   "name": "Typecheck and changed tests",
+   "startedAt": "2026-12-07T04:59:30Z",
+   "status": "COMPLETED",
+   "workflowName": "PR checks"
+  },
+  {
+   "__typename": "CheckRun",
+   "completedAt": "2026-12-08T04:59:31Z",
+   "conclusion": "CANCELLED",
+   "detailsUrl": "https://github.com/Braise-Lab/carehub/actions/runs/47753021118/job/146410046240",
+   "name": "Lint ratchet",
+   "startedAt": "2026-12-07T04:59:30Z",
+   "status": "COMPLETED",
+   "workflowName": "PR checks"
+  },
+  {
+   "__typename": "CheckRun",
+   "completedAt": "2026-12-08T04:59:31Z",
+   "conclusion": "CANCELLED",
+   "detailsUrl": "https://github.com/Braise-Lab/carehub/actions/runs/47753021118/job/146410046536",
+   "name": "Browser journey",
+   "startedAt": "2026-12-07T04:59:30Z",
+   "status": "COMPLETED",
+   "workflowName": "PR checks"
+  },
+  {
+   "__typename": "CheckRun",
+   "completedAt": "2026-12-08T04:59:35Z",
+   "conclusion": "FAILURE",
+   "detailsUrl": "https://github.com/Braise-Lab/carehub/actions/runs/47753021118/job/147222058413",
+   "name": "CareHub required checks",
+   "startedAt": "2026-12-08T04:59:33Z",
+   "status": "COMPLETED",
+   "workflowName": "PR checks"
+  }
+ ]
+}
