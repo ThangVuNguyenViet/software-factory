@@ -62,7 +62,8 @@ elif args[:2] == ['pr', 'view']:
     pr = db['prs'][args[2]]
     out = json.dumps({'headRefOid': pr['head'], 'files': [{'path': p} for p in pr['files']], 'headRefName': pr.get('branch', 'feature'),
                       'state': pr.get('state', 'OPEN'), 'body': pr.get('body', ''), 'baseRefName': pr.get('base', 'main'),
-                      'mergeCommit': pr.get('mergeCommit'), 'mergeable': pr.get('mergeable', 'MERGEABLE')})
+                      'mergeCommit': pr.get('mergeCommit'), 'mergeable': pr.get('mergeable', 'MERGEABLE'),
+                      'statusCheckRollup': pr.get('checks', [])})
 elif args[:2] == ['pr', 'diff']:
     out = db['prs'][args[2]]['diff']
 elif args[:2] == ['pr', 'list']:
@@ -274,6 +275,7 @@ class Dispatch(unittest.TestCase):
         import yaml
         data = yaml.safe_load(text)
         data['repos'] = [REPO]      # the fake gh answers every repo with the same issues
+        data.pop('auto_gates', None)    # sf#868: the factory's own repo answers its gates itself; tests/test_dispatch_auto_gates.py sets it
         data['machines'].pop('my-pc', None)     # these tests are about two machines; tests/test_dispatch_machines.py covers three
         data['machines']['local']['max_workers'] = 3        # the placement tests below pin caps so headroom differs; the shipped yaml has none
         data['machines']['brother-vm']['max_workers'] = 6
