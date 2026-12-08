@@ -25,3 +25,9 @@ Most repeat fixes were drift between stores (GitHub, ledger, git, Orca, page ser
 
 ## Supersedes, in part
 ADRs that add a reconciler or sweeper for drift between stores (0023, 0030 workspace, 0033, 0034 outage, 0035 contain, 0036, 0038, 0041) are superseded as each module is deleted; each deletion PR names the ADR it retires.
+
+## GOD stays on Haiku (owner, 8 Dec 2026: "GOD needs to be Haiku")
+GOD's job is made small enough for Haiku, instead of moving GOD to a bigger model:
+- One command per kind of request: `work "<owner words>"` starts an Opus worker at once (ad hoc, no grill, no owner gate) for anything that is not a product feature; `idea "<owner words>"` files a product task; `status` prints the truth for every task (live or dead page, worker alive, machine) in one table.
+- GOD never says "I can't": every request maps to one of those commands. GOD never turns a fix, a check or a "verify" into a design session.
+- The judgement (diagnosis, design, root cause) is always the Opus worker's, never GOD's.

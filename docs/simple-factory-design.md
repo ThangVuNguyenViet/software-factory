@@ -68,3 +68,9 @@ Model the six states in TLA+ with the `statechart` skill and let TLC find the co
 ## Constraints
 - A worker handed work that shows no progress (no model turn, no commit) gets one nudge after 1 hour (sf#901, proposed).
 - Its lease expires after 3 hours with no progress, and a new worker starts on the same branch, briefed from the issue (sf#901, proposed).
+
+## GOD stays on Haiku (owner, 8 Dec 2026: "GOD needs to be Haiku")
+GOD's job is made small enough for Haiku, instead of moving GOD to a bigger model:
+- One command per kind of request: `work "<owner words>"` starts an Opus worker at once (ad hoc, no grill, no owner gate) for anything that is not a product feature; `idea "<owner words>"` files a product task; `status` prints the truth for every task (live or dead page, worker alive, machine) in one table.
+- GOD never says "I can't": every request maps to one of those commands. GOD never turns a fix, a check or a "verify" into a design session.
+- The judgement (diagnosis, design, root cause) is always the Opus worker's, never GOD's.
