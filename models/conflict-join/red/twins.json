@@ -1,0 +1,9 @@
+{
+ "proposed-conflict-only.cfg": {
+  "ConflictJoinTested": "red-ConflictJoinTested.cfg"
+ },
+ "before": {
+  "today.cfg": "the code before sf#874: both rules break",
+  "proposed.cfg": "the clean-update gap the owner accepted (sf#874, Q3 A): CleanJoinTested breaks"
+ }
+}

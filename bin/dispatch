@@ -106,6 +106,7 @@ from dispatcher import doctor  # noqa: E402
 from dispatcher import stack  # noqa: E402
 from dispatcher import contain  # noqa: E402
 from dispatcher import hotfiles  # noqa: E402
+from dispatcher import joins  # noqa: E402
 from dispatcher import resume  # noqa: E402
 from dispatcher import selfrun  # noqa: E402
 
@@ -620,12 +621,58 @@ def hand_back_conflict(task, why: str, config, state: Path, seen: str = 'merge')
     once per head: it merges main, resolves and pushes, and the new head is verified again. The owner's Merge, if given, stands, and his
     open review page says "Updating with main" with Merge off until then (ADR 0031). Never a rework round."""
     # owner, 7 Dec 2026: a conflict fix is no change: no critic, no evidence, no new page; the new head merges on his Merge
-    task = ledger.record_artifacts(task, {conflict_key(task): 'yes', 'conflict-fix': 'yes'})
+    # sf#874 (ADR 0045): the joins go to the worker, which writes a joint test; worker-done refuses a code join without one
+    task = ledger.record_artifacts(task, {conflict_key(task): 'yes', 'conflict-fix': 'yes', 'conflict-head': task.head,
+                                          'conflict-joins': '\n'.join(j.line() for j in conflict_joins(task) if joins.is_code(j.path)) or None})
     task = ledger.move(task, 'build', f'{ledger.CONFLICT_NOTE}: {why}', config)
     if not dryrun.active():
         reviewsession.hold(state, task, f'PR #{task.artifacts.get("pr")} conflicts with main, so it went back to its build worker.')
     say(task, 'merge-conflict', to='build', why=why[:300], seen=seen)
     return task
+
+
+def conflict_joins(task) -> list:
+    """The joins merging main into the PR's head makes, read in this machine's checkout of the repo; [] when there is none here."""
+    checkout = ui.checkout(task.repo)
+    if not task.head or not (checkout / '.git').exists() or dryrun.active():
+        return []
+    try:
+        pr = task.artifacts.get('pr')
+        base = (prs.info(task.repo, pr).get('baseRefName') if pr else '') or 'main'
+        return joins.before_merge(str(checkout), task.head, joins.main_in(str(checkout), base, pr))
+    except (joins.GitError, ledger.GhError, ValueError) as err:
+        print(f'dispatch: note: {task.id}: the joins of PR #{task.artifacts.get("pr")} could not be read in {checkout}: {str(err)[:200]}',
+              file=sys.stderr)
+        return []
+
+
+def conflict_head(task) -> str:
+    """The head the merge gate handed back for a conflict: 'conflict-head', else the newest conflict-<head12> key (a hand-back before sf#874)."""
+    if task.artifacts.get('conflict-head'):
+        return task.artifacts['conflict-head']
+    keys = [k for k in task.artifacts if re.fullmatch(r'conflict-[0-9a-f]{12}', k)]
+    return keys[-1][len('conflict-'):] if keys else ''
+
+
+def conflict_fix_problem(task, repo_dir: str, new_head: str) -> str:
+    """sf#874 (ADR 0045): why worker-done refuses this conflict fix ('' when it does not): its merge joined code with main's and its new
+    commits add or change no test. Git that cannot read the fix here is a note and never a refusal (owner, 8 Dec 2026, kept)."""
+    old = conflict_head(task)
+    try:
+        if not old or not new_head:
+            raise joins.GitError('the handed-back head or the new head is not known')
+        base = (prs.info(task.repo, task.artifacts['pr']).get('baseRefName') if task.artifacts.get('pr') else '') or 'main'
+        untested = joins.untested(repo_dir, old, new_head, f'origin/{base}')
+    except (joins.GitError, ledger.GhError, ValueError) as err:
+        print(f'dispatch: note: the joint-test check of this conflict fix was skipped: git could not read it in {repo_dir} ({err})',
+              file=sys.stderr)
+        return ''
+    if not untested:
+        return ''
+    # owner, 8 Dec 2026 (Q2 A): no critic, the merge is never blocked; the warm worker writes the joint test
+    return ('this conflict fix joins your change with main\'s at ' + '; '.join(j.line() for j in untested) + ', and its new commits add or '
+            'change no test. Write a joint test that runs your change and that PR\'s together (red first when you can), push it, then run '
+            'worker-done again')
 
 
 def pr_head(task) -> str:
@@ -2056,6 +2103,7 @@ def main(argv=None) -> int:
     ap_done.add_argument('--review-page')
     ap_done.add_argument('--machine', default=None)
     ap_done.add_argument('--preview', help='prototype step: the url of the page that shows the prototype')
+    ap_done.add_argument('--repo-dir', default='.', help='a conflict fix: the PR branch checkout, for its joins and tests (default: here)')
     ap_sf = sub.add_parser('should-fix', help="the critic's Should-Fix list, filed as issues by the dispatcher after the merge (#664)")
     ap_sf.add_argument('task')
     ap_sf.add_argument('--pr', help='the PR number (default: the one recorded for the task)')
@@ -2426,6 +2474,11 @@ def main(argv=None) -> int:
                       'design-os-designer (build.mjs, validate.mjs, look.mjs at three widths), then run `bin/dispatch design-check '
                       f'{task.id} --evidence <evidence folder>`', file=sys.stderr)
                 return 2
+            if args.role == 'build' and pr and task.artifacts.get('conflict-fix'):
+                problem = conflict_fix_problem(task, args.repo_dir, prs.facts(task.repo, pr).get('headRefOid') or '')
+                if problem:
+                    print(f'dispatch: worker-done refused: {problem}', file=sys.stderr)
+                    return 2
             if args.role == 'build' and pr and not prs.docs_only(pr_files) and not task.artifacts.get('conflict-fix'):
                 if task.artifacts.get('test-evidence') != prs.facts(task.repo, pr).get('headRefOid'):
                     print(f'dispatch: worker-done refused: no test evidence is recorded for this PR head. Declare the evidence in the PR body (Red, '
