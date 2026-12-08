@@ -33,6 +33,7 @@ class Repo:
 
     def __init__(self, root: Path, path='dispatcher/ledger.py', base=BASE, main=MAIN, branch=BRANCH):
         self.dir, self.path = root, path
+        root.mkdir(parents=True, exist_ok=True)
         self.git('init', '-q', '-b', 'main')
         self.git('config', 'user.email', 't@t')
         self.git('config', 'user.name', 't')
