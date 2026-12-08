@@ -50,6 +50,16 @@ _Avoid_: grill (for the session), open task
 Two or more PRs where each sits on the branch of the one below it, because its ticket is blocked by that one. The owner merges them bottom-up; when one merges, the PR above is retargeted to main (owner, 6 Dec 2026; ADR 0028).
 _Avoid_: chain, train (the train is the old merge queue)
 
+A PR in a stack takes main only through its base: the dispatcher brings the base up to date with main first, then the PR above merges its base; it never merges main itself while its base is open (owner, 8 Dec 2026, sf#873; ADR 0044).
+
+**Own change**:
+What a task's PR changes by itself: the diff of its commits that are on neither main nor its base. A task is done when its own change is on main, never when its PR merged into another branch (owner, 8 Dec 2026, sf#873).
+_Avoid_: real diff, net change
+
+**Scope bleed**:
+A PR whose diff against its base shows files outside its own change, because its base is behind main or another task's branch was merged in (PR #688: 4,513 / 4,593 lines for a small change). `worker-done` refuses it; the merge check and `critic-decide` warn (owner, 8 Dec 2026, sf#873).
+_Avoid_: diff noise, drift
+
 **Blocked-by edge**:
 A dependency between two tickets that the dispatcher reads: GitHub's own blocked-by link, or the issue's "Blocked by" section (ADR 0028). The only form of dependency that holds a build.
 _Avoid_: dependency note, soft dependency
