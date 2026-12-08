@@ -102,8 +102,17 @@ def of_merge(repo_dir: str, merge_sha: str) -> List[Join]:
     return before_merge(repo_dir, parents[0], parents[1]) if len(parents) == 2 else []
 
 
+# owner, 8 Dec 2026, spec round (kept): conflicts only in lockfiles, generated files, migration snapshots and journals, and docs are no joins
+NOT_CODE = re.compile(
+    r'(^|/)(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|go\.sum|[^/]*\.lock)$'      # lockfiles
+    r'|\.(g|freezed|mapper|gr|config)\.dart$|_pb2(_grpc)?\.pyi?$|\.pb\.go$|\.min\.(js|css)$|\.snap$'                     # generated
+    r'|(^|/)(__generated__|generated)/'
+    r'|(^|/)meta/(_journal|\d+_snapshot)\.json$|(^|/)migrations?/.*snapshot[^/]*\.json$'                                  # migration journals
+    r'|\.md$|^(docs|plans)/', re.I)                                                                                   # docs
+
+
 def is_code(path: str) -> bool:
-    return True
+    return not NOT_CODE.search(path)
 
 
 TEST_FILE = re.compile(r'(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]*$|_test\.[^/]+$|\.test\.[^/]+$|[._]spec\.[^/]+$')
