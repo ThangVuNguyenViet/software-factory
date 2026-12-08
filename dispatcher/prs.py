@@ -17,14 +17,37 @@ def facts(repo: str, number) -> dict:
 
 
 def merged(repo: str, number) -> Optional[dict]:
-    """{'at', 'by'} when the PR is merged (by anyone: the dispatcher, a worker, the owner), else None (owner, 7 Dec 2026)."""
+    """{'at', 'by', 'base', 'head'} when the PR is merged (by anyone: the dispatcher, a worker, the owner), else None (owner, 7 Dec 2026).
+    'base' is the branch it merged into: callers treat one other than the default branch as merged elsewhere, not done (sf#873)."""
     try:
-        got = json.loads(gh('pr', 'view', str(number), '-R', repo, '--json', 'state,mergedAt,mergedBy') or '{}')
+        got = json.loads(gh('pr', 'view', str(number), '-R', repo, '--json', 'state,mergedAt,mergedBy,baseRefName,headRefOid') or '{}')
     except Exception:       # noqa: BLE001 - unreadable now: the next tick looks again
         return None
     if got.get('state') != 'MERGED':
         return None
-    return {'at': got.get('mergedAt'), 'by': (got.get('mergedBy') or {}).get('login')}
+    return {'at': got.get('mergedAt'), 'by': (got.get('mergedBy') or {}).get('login'), 'base': got.get('baseRefName'),
+            'head': got.get('headRefOid')}
+
+
+def on_branch(repo: str, sha: Optional[str], branch: str = 'main') -> bool:
+    """`sha` is in `branch` (GitHub's compare: the branch is level with it or ahead). False when unreadable: the next tick looks again."""
+    if not sha:
+        return False
+    try:
+        got = json.loads(gh('api', f'repos/{repo}/compare/{branch}...{sha}') or '{}')
+    except Exception:       # noqa: BLE001
+        return False
+    return got.get('status') in ('behind', 'identical')
+
+
+def pr_of_branch(repo: str, branch: str) -> Optional[int]:
+    """The PR whose head is `branch` (open first), for the line that says where a change merged."""
+    try:
+        got = json.loads(gh('pr', 'list', '-R', repo, '--state', 'all', '--limit', '200', '--json', 'number,headRefName,state') or '[]')
+    except Exception:       # noqa: BLE001
+        return None
+    got = sorted((p for p in got if p.get('headRefName') == branch), key=lambda p: p.get('state') != 'OPEN')
+    return got[0].get('number') if got else None
 
 
 def info(repo: str, number) -> dict:

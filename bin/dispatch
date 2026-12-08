@@ -1530,6 +1530,27 @@ def adopt_hand_merge(task, done: dict, config, state, tasks) -> int:
     return 0
 
 
+MAIN = 'main'       # the default branch, as dispatcher/stack.py and dispatcher/merge.py take it
+
+
+def merged_elsewhere(task, done: dict) -> int:
+    """sf#873, ADR 0044 (owner, 8 Dec 2026, Q2 A): a PR merged into a branch other than main is not the task's merge (#688 merged into
+    #663's open branch and #679 closed with its code off main). The task stays open at its step; the issue says once where the change is;
+    the tick that finds its head on main finishes it (adopt_hand_merge)."""
+    pr, branch = task.artifacts['pr'], done['base']
+    mark = f'{pr}@{branch}'
+    if task.artifacts.get('merged-elsewhere') != mark:
+        under = prs.pr_of_branch(task.repo, branch)
+        where = f'{branch} (PR #{under})' if under else branch
+        ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body',
+                  f'dispatch: PR #{pr} merged into {where}, not {MAIN}, by {done.get("by") or "someone"} at {done.get("at") or "?"}. '
+                  f'The change is on {branch} only, so this task stays open; it is done when '
+                  f'{"PR #" + str(under) if under else branch} brings it to {MAIN}.')
+        task = ledger.record_artifacts(task, {'merged-elsewhere': mark})
+    say(task, 'wait', why=f'PR #{pr} merged into {branch}, not {MAIN}: done when the change reaches {MAIN}')
+    return 0
+
+
 def tick_task(task, config, state, tasks=(), rows=None) -> int:
     if task.error:
         say(task, 'error', why=task.error)
@@ -1569,7 +1590,11 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
             return resume_lost(task, kind, config, state)
     if task.artifacts.get('pr') and task.step not in ('done',):
         done = prs.merged(task.repo, task.artifacts['pr'])
+        if done and done.get('base') and done['base'] != MAIN and not prs.on_branch(task.repo, done.get('head'), MAIN):
+            return merged_elsewhere(task, done)
         if done:            # merged by hand (a worker, GOD's worker, the owner): the task moves on as if the dispatcher had merged it
+            if done.get('base') and done['base'] != MAIN:
+                done = {**done, 'by': f'{done.get("by") or "someone"} into {done["base"]}, which brought it to {MAIN}'}
             return adopt_hand_merge(task, done, config, state, tasks)
     for _ in range(len(config.steps) + 1):
         task = read_pr(task)
