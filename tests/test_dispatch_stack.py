@@ -112,6 +112,25 @@ class Plan(unittest.TestCase):
         self.assertEqual(stack.plan(task(11, body=BLOCKED), [], FakeGh(issues={f'{REPO}#10': 'CLOSED'})).kind, 'main')
         self.assertEqual(stack.plan(task(11), [], FakeGh()).kind, 'main')
 
+    def test_a_ready_blocker_in_another_repo_holds_the_ticket_until_it_closes(self):
+        """sf#895: baron#231, blocked by software-factory#782 at merge-gate with an open PR, was stacked on sf's branch and its worker
+        start failed (a baron worktree cannot start from a software-factory branch). ADR 0028: another repo's blocker never stacks."""
+        sf = ledger.Task(id='o/factory#782', repo='o/factory', number=782, title='T', body='', step='merge-gate', ui=False,
+                         approvals=frozenset(), artifacts={'pr': 'https://x/pull/794'})
+        body = '## Blocked by\n\n- o/factory#782\n'
+        gh = FakeGh(prs={'794': {'headRefName': 'o/factory-782-build', 'headRefOid': 'a' * 40, 'state': 'OPEN'}})
+        p = stack.plan(task(231, body=body), [sf, task(231, body=body)], gh)
+        self.assertEqual(p.kind, 'wait')
+        self.assertIn('o/factory#782', p.why)
+        closed = FakeGh(issues={'o/factory#782': 'CLOSED'})
+        self.assertEqual(stack.plan(task(231, body=body), [task(231, body=body)], closed).kind, 'main')
+
+    def test_a_blocker_named_with_other_letter_case_is_the_same_repo_and_stacks(self):
+        gh = FakeGh(prs={'20': {'headRefName': 'me/carehub-10-build', 'headRefOid': 'a' * 40, 'state': 'OPEN'}})
+        body = '## Blocked by\n\n- O/CareHub#10\n'
+        p = stack.plan(task(11, body=body), [task(10, step='merge-gate', artifacts={'pr': 'https://x/pull/20'})], gh)
+        self.assertEqual((p.kind, p.on, p.branch), ('stack', f'{REPO}#10', 'me/carehub-10-build'))
+
     def test_the_stacked_brief_and_start_use_the_base_branch(self):
         t = task(11, artifacts=stack.artifacts(stack.Plan('stack', on=f'{REPO}#10', branch='me/b', head='a' * 40, pr='20')))
         self.assertIn('--base me/b', stack.brief(t))
@@ -369,6 +388,22 @@ class ThroughTheTick(Dispatch):
         start = [c for c in self.starts() if any('-11-' in x for x in c)]
         self.assertEqual(len(start), 1, self.starts())
         self.assertIn('origin/me/b', start[0][start[0].index('--base-branch') + 1])
+
+    def test_a_build_start_drops_a_stale_stack_base_and_starts_from_main(self):
+        """sf#895: baron#231 kept stack-base o/software-factory-782-build after its start failed, and every later tick retried the dead
+        base; sf#782 is closed now, so the next start re-plans, clears the four stack artifacts and starts from main."""
+        stale = {'stack-on': 'ThangVuNguyenViet/software-factory#782', 'stack-base': 'ThangVuNguyenViet/software-factory-782-build',
+                 'stack-base-head': 'a' * 40, 'stack-base-pr': '794'}
+        blocked = tracer_issue(number=11, step='build', labels=['approved:grill'],
+                               body='## Blocked by\n\n- ThangVuNguyenViet/software-factory#782\n', extra=[block([], stale)])
+        closed = {**tracer_issue(number=782, step='done', body='The base.'), 'closed': True}
+        self.seed(blocked, closed)
+        done = self.run_cli('tick')
+        start = [c for c in self.starts() if any('-11-' in x for x in c)]
+        self.assertEqual(len(start), 1, done.stdout + done.stderr)
+        self.assertNotIn('--base-branch', start[0])
+        left = ledger.parse_task(REPO, next(i for i in self.db()['issues'] if i['number'] == 11)).artifacts
+        self.assertFalse({k for k in stale if k in left}, left)
 
 
 class FreshBaseThroughTheTick(Dispatch):

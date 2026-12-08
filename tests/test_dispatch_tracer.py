@@ -56,6 +56,8 @@ elif args[:2] == ['issue', 'comment']:
     out = i['comments'][-1]['url'] + '\n'
 elif args[:2] == ['issue', 'view']:
     out = json.dumps({**issue(args[2]), 'body': issue(args[2]).get('body', ''), 'state': 'CLOSED' if issue(args[2]).get('closed') else 'OPEN'})
+    if flag('-q') == '.state':       # gh applies the jq filter itself
+        out = json.loads(out)['state'] + '\n'
 elif args[:1] == ['label']:
     pass
 elif args[:2] == ['issue', 'close']:
@@ -157,11 +159,18 @@ elif cmd == ['orchestration', 'worker-show']:
     save()
     if flag('--dispatch') in o.get('deleted', []):
         sys.stderr.write('worker not found: ' + flag('--dispatch')); sys.exit(1)
+    if not flag('--environment') and flag('--dispatch') in o.get('mac_unknown', []):     # a VM worker the Mac's Orca has no record of
+        sys.stderr.write('dispatch_not_found: Worker Dispatch %s was not found.' % flag('--dispatch')); sys.exit(1)
+    if flag('--environment') and flag('--dispatch') in o.get('vm_workers', {}):     # the VM's own record: its own Run number (sf#897)
+        print(json.dumps({'ok': True, 'result': o['vm_workers'][flag('--dispatch')]})); sys.exit(0)
     print(json.dumps({'ok': True, 'result': o['workers'].get(flag('--dispatch'), {'liveness': 'live', 'stage': 'input_accepted', 'terminal': 'term_x'})}))
 elif cmd == ['orchestration', 'run-use']:
     if flag('--environment'):
         save()
         sys.stderr.write('session_caller_host_boundary: Run the command on that host.'); sys.exit(1)
+    if 'runs' in o and flag('--id') not in o['runs']:     # the Runs the Mac's Orca knows, when a test names them (sf#897)
+        save()
+        sys.stderr.write('run_not_found: Run %s was not found or is inspect-only.' % flag('--id')); sys.exit(1)
     o['bound'][caller] = flag('--id')
     save()
     print('ok')
