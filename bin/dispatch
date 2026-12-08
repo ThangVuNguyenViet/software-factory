@@ -652,18 +652,24 @@ def conflict_head(task) -> str:
     return keys[-1][len('conflict-'):] if keys else ''
 
 
-def untested_joins(task, repo_dir: str, new_head: str):
-    """sf#874 (ADR 0045): the code joins of a conflict fix whose new commits add or change no test; [] when there are none or it has a
-    test. None (and a note) when git cannot read the fix here: never a refusal on what cannot be read (owner, 8 Dec 2026, kept)."""
+def conflict_fix_problem(task, repo_dir: str, new_head: str) -> str:
+    """sf#874 (ADR 0045): why worker-done refuses this conflict fix ('' when it does not): its merge joined code with main's and its new
+    commits add or change no test. Git that cannot read the fix here is a note and never a refusal (owner, 8 Dec 2026, kept)."""
     old = conflict_head(task)
     try:
         if not old or not new_head:
             raise joins.GitError('the handed-back head or the new head is not known')
-        return joins.untested(repo_dir, old, new_head)
+        untested = joins.untested(repo_dir, old, new_head)
     except joins.GitError as err:
         print(f'dispatch: note: the joint-test check of this conflict fix was skipped: git could not read it in {repo_dir} ({err})',
               file=sys.stderr)
-        return None
+        return ''
+    if not untested:
+        return ''
+    # owner, 8 Dec 2026 (Q2 A): no critic, the merge is never blocked; the warm worker writes the joint test
+    return ('this conflict fix joins your change with main\'s at ' + '; '.join(j.line() for j in untested) + ', and its new commits add or '
+            'change no test. Write a joint test that runs your change and that PR\'s together (red first when you can), push it, then run '
+            'worker-done again')
 
 
 def pr_head(task) -> str:
@@ -2428,11 +2434,9 @@ def main(argv=None) -> int:
                       f'{task.id} --evidence <evidence folder>`', file=sys.stderr)
                 return 2
             if args.role == 'build' and pr and task.artifacts.get('conflict-fix'):
-                untested = untested_joins(task, args.repo_dir, prs.facts(task.repo, pr).get('headRefOid') or '')
-                if untested:    # owner, 8 Dec 2026 (Q2 A): no critic, the merge is never blocked; the worker writes the joint test
-                    print('dispatch: worker-done refused: this conflict fix joins your change with main\'s at ' +
-                          '; '.join(j.line() for j in untested) + ', and its new commits add or change no test. Write a joint test that runs '
-                          'your change and that PR\'s together (red first when you can), push it, then run worker-done again', file=sys.stderr)
+                problem = conflict_fix_problem(task, args.repo_dir, prs.facts(task.repo, pr).get('headRefOid') or '')
+                if problem:
+                    print(f'dispatch: worker-done refused: {problem}', file=sys.stderr)
                     return 2
             if args.role == 'build' and pr and not prs.docs_only(pr_files) and not task.artifacts.get('conflict-fix'):
                 if task.artifacts.get('test-evidence') != prs.facts(task.repo, pr).get('headRefOid'):
