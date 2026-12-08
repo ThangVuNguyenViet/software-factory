@@ -9,7 +9,7 @@ import time
 import zlib
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, Iterable, List, Optional
 
 LABELS = {'efficiency': ('efficient', 'some-waste', 'wasteful'), 'spec-fit': ('fit', 'partial', 'off-spec')}
 FILE = 'judge.jsonl'
@@ -64,17 +64,29 @@ def _epoch(at: str) -> float:
         return 0.0
 
 
-def summary(state: Path, since_seconds: float = 7 * 86400) -> dict:
-    """Per repo: how many tasks were judged, the count of each label, and the outliers (the newest labels of each task count)."""
-    cutoff = time.time() - since_seconds
+def _well_formed(row) -> bool:
+    """A row `record` could have written: an object with a task id and labels that are strings; any other line is left out, never
+    allowed to take down the weekly page or `dispatch metrics`."""
+    if not isinstance(row, dict) or not isinstance(row.get('task'), str) or not isinstance(row.get('labels'), dict):
+        return False
+    return all(isinstance(v, str) for v in row['labels'].values())
+
+
+def summary(state: Path, since_seconds: float = 7 * 86400, now: Optional[float] = None, repos: Iterable[str] = ()) -> dict:
+    """Per repo: how many tasks were judged in the window ending `now`, the count of each label, and the outliers (the newest labels
+    of each task count, by their own time). Every repo in `repos` is present, with zeros when nothing of it was judged (sf#628)."""
+    now = time.time() if now is None else now
     latest = {}
-    for row in rows(state):
-        if _epoch(row.get('at')) >= cutoff:
-            latest[row.get('task')] = row
-    out = {}
-    for row in latest.values():
-        repo = out.setdefault(row.get('repo', ''), {'judged': 0, **{name: dict.fromkeys(allowed, 0) for name, allowed in LABELS.items()},
-                                                    'outliers': []})
+    for row in filter(_well_formed, rows(state)):
+        at = _epoch(row.get('at'))
+        if now - since_seconds <= at <= now and at >= latest.get(row.get('task'), (0.0, None))[0]:
+            latest[row.get('task')] = (at, row)
+
+    def empty():
+        return {'judged': 0, **{name: dict.fromkeys(allowed, 0) for name, allowed in LABELS.items()}, 'outliers': []}
+    out = {repo: empty() for repo in repos}
+    for _, row in latest.values():
+        repo = out.setdefault(row.get('repo', ''), empty())
         repo['judged'] += 1
         for name in LABELS:
             value = (row.get('labels') or {}).get(name)
