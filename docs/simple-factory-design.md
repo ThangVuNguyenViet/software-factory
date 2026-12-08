@@ -17,6 +17,7 @@ Six states: `design`, `waiting-spec`, `build`, `checks`, `waiting-merge`, `done`
 1. **One store.** The GitHub issue is the task: one `state:<name>` label, approvals as comments. Today GOD keeps its own copies (`items.json`, `needs-you.json`, `filed.json`, `asks`, `bounced`, `leftovers`, `item-links.json`) and `queue.mjs` mirrors them. GOD becomes thin: chat in, issue out, answers from the issue and the wiki.
 2. **One function moves a task: `advance(task, event)`.** Events are: worker done, owner answered, CI finished, PR merged. A slow safety tick calls the same function for every open task. It never infers state from five places, so there is no "reconcile" code.
 3. **A lease owns everything a worker creates.** Worker, workspace, processes and any page it serves. When the task closes or the lease expires, one `release(task)` removes all of it. A lost worker is a new worker on the same branch (this replaces `resume`). No sweepers, no keepers.
+   A lease is lost when its worker shows no progress (no model turn, no commit) for 1 hour after work is handed to it: the worker gets one nudge, and after 3 hours the lease expires and a new worker on the same branch is briefed from the issue (sf#901, proposed; PR #795's hand-back sat about 24 hours because both resume messages hit an Anthropic account refusal and nothing woke the worker again: `docs/research/handback-idle-901.md`).
 4. **One page server per machine, serving files by task id.** An owner page is a file plus an answer written as a comment. There is no per-page server to die or re-serve.
 5. **One machine, Orca the only spawner.** Add the VM back when a measured need exists (the Mac's 4 GB free disk is a real one; fix that first, with disk, not code).
 
@@ -63,3 +64,7 @@ Model the six states in TLA+ with the `statechart` skill and let TLC find the co
 1. Start on one machine: yes.
 2. GOD becomes stateless (chat in, issue out, answers from the issue and the wiki): yes.
 3. Freeze retro, judge, bench, weekly metrics and the self-fix loop until Done-when holds: yes.
+
+## Constraints
+- A worker handed work that shows no progress (no model turn, no commit) gets one nudge after 1 hour (sf#901, proposed).
+- Its lease expires after 3 hours with no progress, and a new worker starts on the same branch, briefed from the issue (sf#901, proposed).
