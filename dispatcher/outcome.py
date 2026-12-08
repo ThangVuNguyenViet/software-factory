@@ -1,13 +1,15 @@
 """Outcome check after merge (owner, 5 Dec 2026). Plain code, no model. One day and seven days after a merge the dispatcher checks:
 CI on main at the merge commit, the deploy's health URL where dispatcher.yaml names one (`health: {<owner/repo>: <url>}`), a revert of the
-merge, and a later PR that says "fix" and names the task or touches the same files. It records `outcome: good|bad (<why>)` on the issue.
+merge, and a later PR that says "fix" and names the task or its merge commit (sf#918: never a shared file). It records `outcome: good|bad (<why>)` on the issue.
 A bad outcome is friction: it starts a retro (ADR 0025), which files the cause with `dispatch file-change`. Kept in <state>/outcomes.json."""
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import time
 import urllib.request
+from datetime import datetime
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
@@ -61,17 +63,28 @@ def reverted(repo: str, sha: str, since: float, gh=_gh) -> Optional[str]:
     return f'the merge {sha[:9]} was reverted' if any(sha in m or (sha[:7] in m and 'revert' in m.lower()) for m in msgs) else None
 
 
-def later_fix(repo: str, task_number: int, pr: str, files: List[str], since: float, gh=_gh) -> Optional[str]:
+def _epoch(iso: str) -> Optional[float]:
+    try:
+        return datetime.fromisoformat(str(iso).replace('Z', '+00:00')).timestamp()
+    except ValueError:
+        return None
+
+
+def later_fix(repo: str, task_number: int, pr: str, files: List[str], since: float, gh=_gh, sha: str = '') -> Optional[str]:
+    """A later merged PR that says "fix" and names this task (#n) or its merge commit, merged after this task's PR. Sharing a file is no
+    reference (sf#918: PR #891 shared bin/dispatch with #857 and was taken as its fix, a retro on a clean task); `files` stays for the
+    caller's record only."""
     day = time.strftime('%Y-%m-%d', time.gmtime(since))
     prs = json.loads(gh('pr', 'list', '-R', repo, '--state', 'merged', '--search', f'fix in:title merged:>={day}', '--limit', '30',
-                        '--json', 'number,title,body,files') or '[]')
-    mine = set(files)
+                        '--json', 'number,title,body,mergedAt') or '[]')
+    names = re.compile(rf'#{task_number}\b' + (rf'|\b{re.escape(sha[:7])}' if len(sha) >= 7 else ''))
     for p in prs:
         if str(p.get('number')) == str(pr):
             continue
-        text = f'{p.get("title", "")}\n{p.get("body") or ""}'
-        touched = {f.get('path') for f in p.get('files') or []}
-        if f'#{task_number}' in text or (mine & touched):
+        merged = _epoch(p.get('mergedAt') or '')
+        if merged is None or merged <= since:
+            continue
+        if names.search(f'{p.get("title", "")}\n{p.get("body") or ""}'):
             return f'PR #{p["number"]} fixed it later ("{p.get("title", "")[:60]}")'
     return None
 
@@ -91,7 +104,7 @@ def judge(task_id: str, row: dict, health_url: Optional[str], gh=_gh, opener=url
     row['merge_commit'] = sha
     why = []
     for check in ((lambda: ci_failed(repo, sha, gh)) if sha else None, (lambda: reverted(repo, sha, row['merged_at'], gh)) if sha else None,
-                  lambda: later_fix(repo, number, row['pr'], row.get('files') or [], row['merged_at'], gh),
+                  lambda: later_fix(repo, number, row['pr'], row.get('files') or [], row['merged_at'], gh, sha or ''),
                   (lambda: health(health_url, opener)) if health_url else None):
         if check is None:
             continue
