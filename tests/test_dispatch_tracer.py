@@ -92,6 +92,7 @@ elif args[:3] == ['api', '-X', 'PUT'] and args[3].endswith('/update-branch'):
         json.dump(db, open(state, 'w')); sys.exit(0)
     pr['updates'] = pr.get('updates', 0) + 1       # each update is a new merge commit: 'e' * 40, then 'f' * 40, ...
     pr['head'], pr['mergeable'] = chr(ord('d') + pr['updates']) * 40, 'MERGEABLE'
+    db.get('behind', {}).pop(pr.get('branch', 'feature'), None)      # the branch has main now
 elif args[:1] == ['api'] and db.get('deps_api') and (args[-1].startswith('issue_id=') or '/comments/' not in args[1]):
     # GitHub's issue dependencies API, when a test turns it on: an issue's numeric id, the blocked-by list, a new link
     if 'POST' in args:
@@ -102,7 +103,10 @@ elif args[:1] == ['api'] and db.get('deps_api') and (args[-1].startswith('issue_
         out = json.dumps({'id': 9000 + int(args[1].rsplit('/', 1)[1])})
 elif args[:1] == ['api'] and '/compare/' in args[1]:
     # GitHub's compare API: a commit is on main ('behind' or 'identical') when a test lists it in on_main
-    out = json.dumps({'status': 'behind' if args[1].rsplit('...', 1)[1] in db.get('on_main', []) else 'diverged'})
+    # sf#896: a test's 'behind' says how far a branch is behind main (0 when it does not say), at main's head 'main_sha'
+    head = args[1].rsplit('...', 1)[1]
+    out = json.dumps({'status': 'behind' if head in db.get('on_main', []) else 'diverged',
+                      'behind_by': db.get('behind', {}).get(head, 0), 'base_commit': {'sha': db.get('main_sha', 'c' * 40)}})
 elif args[:3] == ['api', '-X', 'PATCH']:
     if db.get('fail_api_patch_and_new_block') and 'ctx_' in args[5]:
         sys.stderr.write('HTTP 502'); sys.exit(1)

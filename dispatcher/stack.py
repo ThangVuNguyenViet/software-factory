@@ -23,6 +23,8 @@ class Plan:
     branch: Optional[str] = None
     head: Optional[str] = None
     pr: Optional[str] = None
+    base_state: str = ''       # sf#896: 'fresh' | 'updating' | 'conflict' | 'unknown', the blocker's branch against main
+    marks: Optional[dict] = None   # artifacts the waiting task records (the once-per-main-head mark of the update asked)
 
 
 _REF_LINE = re.compile(r'^\s*(?:[-*]\s*)?(?:(?:https://github\.com/[\w.-]+/[\w.-]+/issues/\d+|(?:[\w.-]+/[\w.-]+)?#\d+)[\s,;]*)+$')
