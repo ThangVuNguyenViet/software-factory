@@ -89,5 +89,109 @@ class StopOfGodsWorker(Dispatch):
         self.assertEqual(len(self.asks_to(GODS)), 1)
 
 
+MODEL = ROOT / 'tests' / 'models' / 'stop-report'
+
+
+def checked(red):
+    """TLC on StopReport.tla with Red = "None" (the proposal) or "Today" (the code before sf#877), once per test run."""
+    import subprocess
+    import tempfile
+    from tests.test_lifecycle_model import STATECHART, tools
+    cache = checked.__dict__.setdefault('runs', {})
+    if red not in cache:
+        jar, java = tools()
+        if not (jar.exists() and java and STATECHART.exists()):
+            raise AssertionError(f'the stop-report model needs Java ({java}), {jar} and the statechart skill ({STATECHART})')
+        out = Path(tempfile.mkdtemp(prefix=f'stop-report-{red}-')) / 'chart'
+        done = subprocess.run([str(STATECHART), str(MODEL / 'StopReport.tla'), '--config', str(MODEL / f'{red}-all.cfg'), '--view',
+                               str(MODEL / 'view.mjs'), '--out', str(out)], capture_output=True, text=True,
+                              env=dict(os.environ, TLA2TOOLS=str(jar), JAVA=java), timeout=600)
+        cache[red] = (done.returncode, out, done.stdout + done.stderr)
+    return cache[red]
+
+
+class Model(unittest.TestCase):
+    def test_the_four_rules_hold_and_today_breaks_no_fix_for_gods_worker(self):
+        code, _, printed = checked('None')
+        self.assertEqual(code, 0, printed)
+        held = printed.split('## Rules that hold')[1]
+        for rule in ('NoFixForGodsWorker', 'NoteMeansNoNews', 'NoStopLost', 'AskFirst'):
+            self.assertIn(rule, held)
+        _, _, printed = checked('Today')
+        self.assertIn('## NoFixForGodsWorker breaks', printed)
+
+    def test_every_function_that_notes_asks_or_files_a_stop_is_in_the_model(self):
+        import subprocess
+        from tests.test_lifecycle_model import STATECHART
+        _, out, printed = checked('None')
+        done = subprocess.run([str(STATECHART), 'handlers', str(out / 'model.json'), '--root', str(ROOT), '--writes',
+                               r'(?<!def )\b(note_status|note_asked|ask_stopped|failed)\(', 'bin/dispatch', 'dispatcher/askrelay.py'],
+                              capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+
+class Replay(Dispatch):
+    """Each path of the checked model's paths.json, one step at a time through bin/dispatch event: a worker a task owns (CTX) or GOD's
+    own (owned = FALSE), its Waiting note sent as mail or kept as Orca's progress note. Each stop report does what the model's next
+    step says (AskOnce: asked; FileFix: a fix issue; ToGod: handled false; StopAfterNote: dropped), and the path ends with as many
+    asks and fix issues as the model's end state."""
+
+    run_stdin, started, fixes = StopOfGodsWorker.run_stdin, StopOfGodsWorker.started, StopOfGodsWorker.fixes
+    asks_to, progress = StopOfGodsWorker.asks_to, StopOfGodsWorker.progress
+
+    def stop(self, ctx):
+        return REAL if ctx == GODS else fixtests.mail('escalation', ctx, fixtests.NO_DONE)
+
+    def replay(self, path, note_by):
+        first = path[0]['state']
+        ctx = fixtests.CTX if first['owned'] else GODS
+        self.started()
+        fixes = 0
+        for k, step in enumerate(path[1:], 1):
+            action, after = step['action'], path[k + 1]['action'] if k + 1 < len(path) else None
+            if action == 'SendsWaitingNote':
+                if note_by == 'orca':
+                    self.progress(ctx, 'Waiting: the full suite', 1)
+                else:
+                    self.run_stdin(fixtests.mail('status', ctx, 'Subject: Waiting: the full suite'))
+            elif action in ('EndsTurnSilently', 'StopAfterNote'):
+                line = self.actions(self.run_stdin(self.stop(ctx)))[-1]
+                want = 'StopAfterNote' if action == 'StopAfterNote' else after
+                if want == 'StopAfterNote':
+                    self.assertTrue(line.get('dropped'), line)
+                elif want == 'AskOnce':
+                    self.assertTrue(line.get('asked'), line)
+                elif want == 'FileFix':
+                    fixes += 1
+                    self.assertTrue(str(line.get('signature')).startswith('no-worker-done'), line)
+                elif want == 'ToGod':
+                    self.assertFalse(line['handled'], line)
+            elif action == 'SendsWorkerDone':
+                line = self.actions(self.run_stdin(fixtests.mail('worker_done', ctx)))[-1]
+                self.assertEqual(line['handled'], first['owned'], line)
+        end = path[-1]['state']
+        # the model takes a stop report and the dispatcher's answer to it as two steps; the code does both in one event. A path that
+        # ends at 'stopped' has had that answer already: an ask when the worker was not asked, else a fix issue for a task's worker
+        stopped = end['phase'] == 'stopped'
+        self.assertEqual(len(self.fixes()), fixes + (1 if stopped and end['asked'] and end['owned'] else 0))
+        self.assertEqual(len(self.fixes()), 1 if end['outcome'] == 'fixfiled' or (stopped and end['asked'] and end['owned']) else 0)
+        self.assertEqual(len(self.asks_to(ctx)), 1 if end['asked'] or stopped else 0)
+
+    def test_every_path_of_the_model_through_bin_dispatch_event(self):
+        code, out, printed = checked('None')
+        self.assertEqual(code, 0, printed)
+        paths = json.loads((out / 'paths.json').read_text())
+        self.assertTrue(paths)
+        runs = 0
+        for k, path in enumerate(paths):
+            steps = path['steps']
+            for note_by in (('mail', 'orca') if any(s['action'] == 'SendsWaitingNote' for s in steps) else ('mail',)):
+                with self.subTest(path=[s['action'] for s in steps[1:]], owned=steps[0]['state']['owned'], note=note_by):
+                    self.home = self.root / f'god-{k}-{note_by}'      # a fresh dispatcher state per path
+                    self.replay(steps, note_by)
+                    runs += 1
+        self.assertGreaterEqual(runs, len(paths))
+
+
 if __name__ == '__main__':
     unittest.main()
