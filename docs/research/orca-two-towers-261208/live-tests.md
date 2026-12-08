@@ -227,7 +227,7 @@ orca automations watch-pr … --bot Retro                               -> "Retr
 
 `watch-pr` waits on `ci_passed`, `pr_conflicted` and `pr_closed`. `trigger-options` says GOD's Orca Cloud does not send those yet, so the command is refused before it creates anything.
 
-The workaround Orca accepts is `orca automations create --bot GOD --once --by … --on "github.pr_merged subject=<o/r#n>"`, which succeeded (`t7-once.json`). Live check: I merged sf-matt-smoke#7 at 15:34:11Z with that wait armed. RESULT_PR_MERGED
+The workaround Orca accepts is `orca automations create --bot GOD --once --by … --on "github.pr_merged subject=<o/r#n>"`, which succeeded (`t7-once.json`). Live check: I merged sf-matt-smoke#7 at 15:34:11Z with that wait armed. It had **not fired 12 minutes later** (polled until 15:46:35Z; `automations list` still showed it, and it had no run). I removed it. So for the personal account, either the Orca GitHub app is not installed on ThangVuNguyenViet repos, or pr_merged events do not arrive. I could not tell which: `gh api user/installations` needs an app token. Braise-Lab has `orca-bots` installed on all repos (`gh api orgs/Braise-Lab/installations`), but I did not merge anything there to test an event.
 
 **For the towers.** Both towers lean on "GitHub auto-merge waits for required checks" and on `watch-pr`, so both need a change.
 
@@ -271,7 +271,13 @@ orca project setup-existing-folder --environment my-pc --host local --kind git \
 
 ## Cleanup
 
-CLEANUP_SECTION
+- Workers: all stopped or settled and released: ctx_e918a7fed1a5, ctx_e3d9038cd917, ctx_ac560a96e7bc, ctx_8117c6cfb6be, ctx_9c1b7d051774, ctx_6c6c0f1f3c10, ctx_6540ce817883, ctx_dc1712254cd0. Their Runs, run_8f8231757204 and run_e65f0c191136, have no live workers.
+- Items: Retro 355 and 356 cancelled ("throwaway test, over").
+- Workspaces: tt1-w1..w3 removed on the Mac, and tt3-remote and tt3-remote-b on brother-vm (`worktree rm --force --delete-branch`). The project setups for sf-matt-smoke were deleted on both machines, and the clones removed. The `~/tmp/two-towers` test files were removed on brother-vm and my-pc.
+- GitHub: sf-matt-smoke PR #7 merged, then `tt7.txt` removed on main (067496d). No other branches were created, and nothing was changed in the dispatcher.yaml repos.
+- launchd job `com.twotowers.t2` booted out; its plist was only ever in `~/tmp/two-towers/t2/`. The GOD automation d518c13e was removed. The two refused `watch-pr` calls created nothing.
+- Left behind: two Retro side chats ("Two-towers test chat A/B"). I found no command to delete a chat. Also, one stray message "group from unrelated worker" went to my coordinator's worker ctx_d570c29c346c by a mistaken `@all`, followed by a one-line "ignore it".
+- Not touched: GOD's Home chat, factory tasks, the ssh tunnel, Orca settings, repo settings.
 
 ## What this means overall
 
