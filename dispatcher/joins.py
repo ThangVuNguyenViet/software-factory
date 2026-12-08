@@ -96,6 +96,22 @@ def before_merge(repo_dir: str, head: str, main_ref: str) -> List[Join]:
     return found
 
 
+def main_in(repo_dir: str, base: str, pr) -> str:
+    """Fetch main and the PR's head into a checkout of the repo (best effort: a failed fetch reads what is there); main's ref there."""
+    if pr:
+        try:
+            _git(repo_dir, 'fetch', '-q', 'origin', base, f'pull/{pr}/head')
+        except GitError:
+            pass
+    for ref in (f'origin/{base}', base):
+        try:
+            _git(repo_dir, 'rev-parse', '--verify', '-q', f'{ref}^{{commit}}')
+            return ref
+        except GitError:
+            continue
+    raise GitError(f'no {base} in {repo_dir}')
+
+
 def of_merge(repo_dir: str, merge_sha: str) -> List[Join]:
     """The joins a merge commit resolved (its own branch is the first parent, main the second); [] for a merge with no conflict."""
     parents = _git(repo_dir, 'rev-list', '--parents', '-n', '1', merge_sha).split()[1:]

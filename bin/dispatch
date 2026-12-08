@@ -619,12 +619,29 @@ def hand_back_conflict(task, why: str, config, state: Path, seen: str = 'merge')
     once per head: it merges main, resolves and pushes, and the new head is verified again. The owner's Merge, if given, stands, and his
     open review page says "Updating with main" with Merge off until then (ADR 0031). Never a rework round."""
     # owner, 7 Dec 2026: a conflict fix is no change: no critic, no evidence, no new page; the new head merges on his Merge
-    task = ledger.record_artifacts(task, {conflict_key(task): 'yes', 'conflict-fix': 'yes'})
+    # sf#874 (ADR 0045): the joins go to the worker, which writes a joint test; worker-done refuses a code join without one
+    task = ledger.record_artifacts(task, {conflict_key(task): 'yes', 'conflict-fix': 'yes', 'conflict-head': task.head,
+                                          'conflict-joins': '\n'.join(j.line() for j in conflict_joins(task) if joins.is_code(j.path)) or None})
     task = ledger.move(task, 'build', f'{ledger.CONFLICT_NOTE}: {why}', config)
     if not dryrun.active():
         reviewsession.hold(state, task, f'PR #{task.artifacts.get("pr")} conflicts with main, so it went back to its build worker.')
     say(task, 'merge-conflict', to='build', why=why[:300], seen=seen)
     return task
+
+
+def conflict_joins(task) -> list:
+    """The joins merging main into the PR's head makes, read in this machine's checkout of the repo; [] when there is none here."""
+    checkout = ui.checkout(task.repo)
+    if not task.head or not (checkout / '.git').exists():
+        return []
+    try:
+        pr = task.artifacts.get('pr')
+        base = (prs.facts(task.repo, pr).get('baseRefName') if pr else '') or 'main'
+        return joins.before_merge(str(checkout), task.head, joins.main_in(str(checkout), base, pr))
+    except (joins.GitError, ledger.GhError, ValueError) as err:
+        print(f'dispatch: note: {task.id}: the joins of PR #{task.artifacts.get("pr")} could not be read in {checkout}: {str(err)[:200]}',
+              file=sys.stderr)
+        return []
 
 
 def conflict_head(task) -> str:

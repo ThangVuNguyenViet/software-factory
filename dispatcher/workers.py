@@ -462,9 +462,11 @@ STEP_TODO = {
 
 CONFLICT_MSG = ('PR #{pr} conflicts with main: {why}\n'
                 'Check out the PR branch, merge origin/main, resolve the conflicts (keep both sides\' intent; regenerate generated files such as '
-                'migration snapshots and journals), run the tests and push. Then run `bin/dispatch worker-done {repo}#{n} --role build --pr {pr} '
-                '--review-page <the review page already recorded>`. A conflict fix is no change (owner, 7 Dec 2026): no critic, no critic-decide, '
-                'no test evidence, no new review page. The owner\'s open page, which says "Updating with main" with Merge off, gets Merge back for '
+                'migration snapshots and journals), run the tests and push. Where the conflict is in code, your change meets another PR\'s: write a '
+                'joint test that runs your change and that PR\'s together (red first when you can) and push it with the fix; worker-done refuses a '
+                'conflict fix in code whose new commits add or change no test (owner, 8 Dec 2026). Then run `bin/dispatch worker-done {repo}#{n} '
+                '--role build --pr {pr} --review-page <the review page already recorded> --repo-dir <the PR branch checkout>`. A conflict fix is '
+                'no change otherwise (owner, 7 Dec 2026): no critic, no critic-decide, no test evidence, no new review page. The owner\'s open page, which says "Updating with main" with Merge off, gets Merge back for '
                 'the new head; his Merge, if he gave it, stands and the new head merges with no new owner page. Conflicts are never the owner\'s: '
                 'do not ask him.\n')
 
@@ -474,7 +476,9 @@ def conflict_message(task: Task) -> str:
     move = tuple(getattr(task, 'last_move', ()) or ())
     if len(move) != 3 or move[1] != 'build' or not move[2].startswith(CONFLICT_NOTE):
         return ''
-    return CONFLICT_MSG.format(repo=task.repo, n=task.number, pr=task.artifacts.get('pr', '<n>'), why=move[2][len(CONFLICT_NOTE):].lstrip(': '))
+    met = (task.artifacts.get('conflict-joins') or '').splitlines()
+    return (CONFLICT_MSG.format(repo=task.repo, n=task.number, pr=task.artifacts.get('pr', '<n>'), why=move[2][len(CONFLICT_NOTE):].lstrip(': '))
+            + (f'Your change meets main here: {"; ".join(met)}. The joint test runs your change and that PR\'s together.\n' if met else ''))
 
 
 def _message(task: Task, step: str, role: str) -> str:
