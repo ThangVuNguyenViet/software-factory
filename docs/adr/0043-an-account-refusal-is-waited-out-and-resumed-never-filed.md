@@ -16,4 +16,4 @@ On 8 Dec 2026 at 06:18 and 06:24 UTC two workers on brother-vm (sf#800's build, 
 
 **Rejected.** One immediate resume then a log ticket (today's path for a provider 5xx): both refusals seen lasted about 30 minutes, so an immediate resume fails again. A one-question page at once: both refusals cleared by themselves. Patching pi-multiprovider: lost on every plugin update and never reached brother-vm (the 7 Dec rate-limit patch).
 
-**Checked.** A TLA+ model (`docs/models/accountstop/StopHandling.tla`) holds two rules in the proposed flow: no factory fix for an account refusal, and no "are you waiting?" to a refused worker. Today's flow breaks both (4 steps and 3 steps).
+**Checked.** A TLA+ model (`models/accountstop/StopHandling.tla`) holds two rules in the proposed flow: no factory fix for an account refusal, and no "are you waiting?" to a refused worker. Today's flow breaks both (4 steps and 3 steps).

@@ -24,7 +24,8 @@ STOP_881 = (ROOT / 'tests' / 'fixtures' / 'mail' / '881-refused-stop.txt').read_
 RESUME = 'Resume: the AI account refused your last call'
 
 
-class Refused(outage_tests.World):
+class RefusedWorld(outage_tests.World):
+    """Workers on brother-vm and the record of the refused ones (helpers only)."""
     run_stdin = frontdesk_tests.FrontDesk.run_stdin
 
     def refused(self, ctx):
@@ -59,6 +60,7 @@ class Refused(outage_tests.World):
             return []
         return [i for i in items if i['key'].startswith('refused:')]
 
+class Refused(RefusedWorld):
     def test_a_refusal_stop_asks_nothing_and_files_nothing_and_neither_does_a_repeat(self):
         self.world('brother-vm')
         for _ in range(2):
