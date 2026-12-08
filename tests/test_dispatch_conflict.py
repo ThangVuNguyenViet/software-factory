@@ -4,7 +4,6 @@ worker is told and what worker-done takes, through bin/dispatch with the fake gh
 
 import json
 import os
-import subprocess
 import sys
 from pathlib import Path
 
