@@ -8,6 +8,7 @@ import signal
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -167,7 +168,14 @@ class Answer(Dispatch):
         return issue(step='merge-gate', labels=['approved:grill'], comments=[block([worker('build', 'build')], arts)])
 
     def answer(self, choice, head=HEAD1, note=''):
-        return self.run_cli('review-answer', f'{REPO}#7', '--head', head, '--choice', choice, '--note', note)
+        # GOD's chat answers inside Orca on the machine whose loop is up, so the tick runs at once (sf#807: outside Orca it wakes the loop)
+        from tests.test_dispatch_checks import beat
+        beat(self.home)
+        try:
+            with mock.patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'term_chat'}):
+                return self.run_cli('review-answer', f'{REPO}#7', '--head', head, '--choice', choice, '--note', note)
+        finally:
+            (self.home / 'loop.beat').unlink()      # the later one-off ticks of a test run as before, with no loop
 
     def test_merge_records_the_approval_and_merges_at_that_head(self):
         self.seed(self.gate(), prs={'12': pr()})

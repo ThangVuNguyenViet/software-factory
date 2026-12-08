@@ -522,6 +522,22 @@ def own_run_refusal(err) -> bool:
     return bool(OWN_RUN.search(str(err)))
 
 
+NO_TERMINAL = re.compile(r'stable_pane_required|no_active_sender_terminal')
+
+
+def cannot_coordinate(err) -> bool:
+    """True when Orca refused because this process may not coordinate the Run: a worker's own Run (sf#703), or a caller with no live
+    Orca terminal (sf#807: the page server's tick sent --from bot:GOD). Never a fault in the task: the loop does the step next."""
+    return own_run_refusal(err) or bool(NO_TERMINAL.search(str(err)))
+
+
+WORKSPACE_REMOVED = re.compile(r"workspace Dispatch ctx_[0-9a-f]+'s worker ran in was removed")
+
+
+class WorkspaceGone(OrcaError):
+    """Orca refused a message: the worker's workspace was removed (sf#832). The task needs a fresh worker, not a fix issue."""
+
+
 def may_coordinate(run: str) -> bool:
     """One run-use as this caller. False on the own-Run refusal (Orca applies nothing); True when bound; another Orca error raises."""
     try:
@@ -703,8 +719,13 @@ def resume(task: Task, ref: WorkerRef, step: str, role: str, st: Status, state: 
     msgs.mkdir(parents=True, exist_ok=True)
     file = msgs / f'{task.repo.replace("/", "__")}-{task.number}-{ref.role}-{step}-message.md'
     file.write_text(message(task, step, role))
-    _send(ref.machine, run, ['--to', f'dispatch:{ref.dispatch}', '--subject', f'{task.id}: step {step}',
-                             '--body-file', str(file), '--type', 'dispatch'])
+    try:
+        _send(ref.machine, run, ['--to', f'dispatch:{ref.dispatch}', '--subject', f'{task.id}: step {step}',
+                                 '--body-file', str(file), '--type', 'dispatch'])
+    except OrcaError as err:
+        if WORKSPACE_REMOVED.search(str(err)) and not isinstance(err, MachineDown):
+            raise WorkspaceGone(str(err)) from err
+        raise
     _wake('resume', task.id, role=role, step=step, why=changed(task, step)[:200])
 
 
