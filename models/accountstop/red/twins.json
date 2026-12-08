@@ -1,0 +1,7 @@
+{
+ "proposed.cfg": {
+  "NoFixForAccountRefusal": "today.cfg",
+  "NoAskWhileRefused": "today.cfg",
+  "LineAfterHalfHour": "red/early-line.cfg"
+ }
+}

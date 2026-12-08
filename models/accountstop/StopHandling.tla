@@ -6,7 +6,7 @@
 \* Bounds: ticks counts 15-minute resumes up to MaxTicks (the line goes up at 2, i.e. 30 minutes); resumes have no end past it.
 EXTENDS Naturals
 
-CONSTANTS Mode, MaxTicks   \* Mode: "today" (the code before sf#881) or "proposed"
+CONSTANTS Mode, MaxTicks, Red   \* Mode: "today" (the code before sf#881) or "proposed"; Red names the rule a red twin breaks, else "none"
 
 VARIABLES worker, account, mail, why, disp, ticks, line
 vars == <<worker, account, mail, why, disp, ticks, line>>
@@ -44,7 +44,7 @@ DispatcherReadsStop == mail # "none"
 \* handler: bin/dispatch#refusal_turn, dispatcher/refusal.py#due, dispatcher/refusal.py#resumed, dispatcher/refusal.py#lines, bin/dispatch#refusal_lines, bin/dispatch#tick
 TickResumes == disp = "waiting" /\ worker = "stopped" /\ mail = "none"
     /\ ticks' = (IF ticks < MaxTicks THEN ticks + 1 ELSE ticks)
-    /\ line' = (ticks' >= 2)
+    /\ line' = (ticks' >= (IF Red = "LineAfterHalfHour" THEN 1 ELSE 2))   \* the red twin lists the machine after 15 minutes
     /\ worker' = (IF account = "up" THEN "working" ELSE "stopped")
     /\ mail' = (IF account = "down" THEN "refused" ELSE "none")
     /\ UNCHANGED <<account, why, disp>>
