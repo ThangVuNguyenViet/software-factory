@@ -52,6 +52,10 @@ _Avoid_: chain, train (the train is the old merge queue)
 
 A PR in a stack takes main only through its base: the dispatcher brings the base up to date with main first, then the PR above merges its base; it never merges main itself while its base is open (owner, 8 Dec 2026, sf#873; ADR 0044).
 
+**Fresh base**:
+A blocker's branch that has every change main had at the moment a stacked build starts. The dispatcher has GitHub merge main into it first, and the stacked build starts only on a fresh base (owner, 8 Dec 2026, sf#896 Q1 A; ADR 0045).
+_Avoid_: rebased base, updated stack
+
 **Own change**:
 What a task's PR changes by itself: the diff of its commits that are on neither main nor its base. A task is done when its own change is on main, never when its PR merged into another branch (owner, 8 Dec 2026, sf#873).
 _Avoid_: real diff, net change
@@ -135,7 +139,7 @@ One batch of Orca mail handed to GOD's chat at once; it can hold several mails f
 _Avoid_: message (for the whole batch)
 
 **Stop report**:
-Orca's mail "Worker stopped without reporting": a worker's turn ended and no worker_done came. A first stop report with no Waiting note asks the worker once; only a second silent one files a fix issue (owner, 6 Dec 2026, sf#656).
+Orca's mail "Worker stopped without reporting": a worker's turn ended and no worker_done came. A first stop report with no Waiting note asks the worker once; only a second silent one files a fix issue (owner, 6 Dec 2026, sf#656). A worker no task owns (GOD's worker) is asked once the same way, and a second silent stop goes to GOD's chat, never to a fix issue (owner, 8 Dec 2026, sf#877).
 _Avoid_: crash, failure
 
 **Held fix**:
@@ -143,11 +147,19 @@ A tick error the dispatcher notes but does not file yet, because an open softwar
 _Avoid_: snoozed, suppressed
 
 **Gone worker**:
-A worker Orca no longer knows: its run is not found (`run_not_found`) or the workspace it ran in was removed. On a status read, a resume or a send alike, the task gets a fresh session briefed from the issue (ADR 0023), logged once, never a fix issue (owner, 7 Dec 2026, sf#837, #843, #844; ADR 0041).
+A worker Orca no longer knows: the Mac's Orca has no record of it, or the workspace it ran in was removed. A `run_not_found` on binding a Run is first a wrong record, not a gone worker: the dispatcher re-reads the session from the Mac's Orca, corrects the record and tries once more, and only a session the Mac does not know is gone (owner, 8 Dec 2026, sf#897; ADR 0045). On a status read, a resume or a send alike, the task gets a fresh session briefed from the issue (ADR 0023), logged once, never a fix issue (owner, 7 Dec 2026, sf#837, #843, #844; ADR 0041).
 _Avoid_: dead worker, crashed worker, tick error
 
+**Dispatcher Run**:
+The one Orca Run on the Mac the dispatcher coordinates every worker through, on every machine (`dispatcher.yaml` names it per machine). It is the only Run the dispatcher binds; the number another machine's Orca shows for the same worker is that machine's own copy and is never recorded or bound (owner, 8 Dec 2026, sf#897; ADR 0045).
+_Avoid_: the VM's run, mirror run
+
+**GOD's worker**:
+A worker GOD starts itself for ad hoc work (PR triage, merges, ops). No dispatcher task owns it and it reports to GOD; GOD's worker starts add the Waiting note and worker_done lines to its brief in code (owner, 8 Dec 2026, sf#877).
+_Avoid_: unknown worker, orphan
+
 **Waiting note**:
-A status mail whose subject starts with "Waiting:", sent by a worker just before it ends a turn to wait on a long run; a stop report for that worker in the next 6 hours is no news.
+A status whose subject starts with "Waiting:", sent by a worker just before it ends a turn to wait on a long run; a stop report for that worker in the next 6 hours is no news. It counts whether it arrives as mail (brother-vm) or is read from the worker's progress note in Orca, where Orca keeps a Mac worker's status instead of mailing it (sf#877).
 _Avoid_: heartbeat
 
 **Package folder**:
