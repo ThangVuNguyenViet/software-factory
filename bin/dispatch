@@ -1497,6 +1497,24 @@ def resume_lost(task, kind, config, state, old=None) -> int:
     return 0
 
 
+def adopt_hand_merge(task, done: dict, config, state, tasks) -> int:
+    """A PR merged outside the dispatcher (owner, 7 Dec 2026: any work may go the ad hoc way): close the task and clean up as after the
+    dispatcher's own merge. A merge with no owner decision on record (approved:merge, or a decision GOD recorded) is said on the issue."""
+    note = f'merged by hand by {done.get("by") or "someone"} at {done.get("at") or "?"}'
+    if 'merge' not in task.approvals and not task.docs_only:
+        ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body',
+                  f'dispatch: PR #{task.artifacts["pr"]} was {note} with no owner Merge on record (approved:merge). Flagged for the owner.')
+        say(task, 'flag', why='hand merge without approved:merge')
+    task = ledger.finish(task, note)
+    focus.close(state, task)
+    reviewsession.stop(state, task)
+    say(task, 'merge', head=task.head, via='hand')
+    after_merge(task, config, state, tasks)
+    send_sdlc(task, config, state)
+    end_sessions(task)
+    return 0
+
+
 def tick_task(task, config, state, tasks=(), rows=None) -> int:
     if task.error:
         say(task, 'error', why=task.error)
@@ -1534,6 +1552,10 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
         kind = resume.lost(task, config, rows, workers.status_or_gone)
         if kind:
             return resume_lost(task, kind, config, state)
+    if task.artifacts.get('pr') and task.step not in ('done',):
+        done = prs.merged(task.repo, task.artifacts['pr'])
+        if done:            # merged by hand (a worker, GOD's worker, the owner): the task moves on as if the dispatcher had merged it
+            return adopt_hand_merge(task, done, config, state, tasks)
     for _ in range(len(config.steps) + 1):
         task = read_pr(task)
         if task.ui and 'prototype' not in task.approvals:     # the PR changes UI files and no prototype was approved

@@ -16,6 +16,17 @@ def facts(repo: str, number) -> dict:
     return json.loads(gh('pr', 'view', str(number), '-R', repo, '--json', 'headRefOid,files') or '{}')
 
 
+def merged(repo: str, number) -> Optional[dict]:
+    """{'at', 'by'} when the PR is merged (by anyone: the dispatcher, a worker, the owner), else None (owner, 7 Dec 2026)."""
+    try:
+        got = json.loads(gh('pr', 'view', str(number), '-R', repo, '--json', 'state,mergedAt,mergedBy') or '{}')
+    except Exception:       # noqa: BLE001 - unreadable now: the next tick looks again
+        return None
+    if got.get('state') != 'MERGED':
+        return None
+    return {'at': got.get('mergedAt'), 'by': (got.get('mergedBy') or {}).get('login')}
+
+
 def info(repo: str, number) -> dict:
     """The PR's body, head and base branch, for the test-evidence check."""
     return json.loads(gh('pr', 'view', str(number), '-R', repo, '--json', 'headRefOid,baseRefName,body') or '{}')
