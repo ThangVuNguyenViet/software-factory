@@ -79,6 +79,40 @@ class WorkerDone(ConflictFix):
         self.assertIn('joint test', done.stderr)
         self.assertIn('step:build', self.labels())          # nothing moved: the worker writes the test and runs worker-done again
 
+    def test_with_a_joint_test_the_fix_is_taken_and_merges_on_the_owners_merge(self):
+        self.checkout()
+        self.handed_back()
+        self.pushed(self.repo.resolve(test=('tests/test_ledger_join.py', 'def test_held_and_spend():\n    pass\n')))
+        done = self.worker_done()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        tick = self.run_cli('tick')
+        self.assertIn('step:done', self.labels(), tick.stdout + tick.stderr)     # no critic, no page: his Merge stands (owner, 7 Dec 2026)
+
+    def test_a_conflict_only_in_a_lockfile_is_taken_without_a_test(self):
+        self.checkout(path='pnpm-lock.yaml', base='a\nb\nc\n', main='a\nmain\nc\n', branch='a\nbranch\nc\n')
+        self.handed_back()
+        self.pushed(self.repo.resolve(text='a\nmain\nbranch\nc\n'))
+        done = self.worker_done()
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_a_merge_with_no_conflict_left_is_taken_without_a_test(self):
+        # main moved again under the fix so that it merges clean: nothing was joined in a conflict
+        self.checkout(path='src/app.py', base='a = 1\nb = 2\nc = 3\nd = 4\n', main='a = 0\nb = 2\nc = 3\nd = 4\n',
+                      branch='a = 1\nb = 2\nc = 3\nd = 5\n')
+        self.handed_back()
+        self.pushed(self.repo.resolve(text='a = 0\nb = 2\nc = 3\nd = 5\n'))
+        done = self.worker_done()
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_a_checkout_git_cannot_read_is_noted_and_never_refused(self):
+        # owner, 8 Dec 2026, spec round (kept): no refusal when git cannot be read
+        self.checkout()
+        self.handed_back()
+        self.pushed(self.repo.resolve())
+        done = self.worker_done(repo_dir=self.root / 'nowhere')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('joint-test check of this conflict fix was skipped', done.stderr)
+
 
 if __name__ == '__main__':
     import unittest

@@ -67,7 +67,7 @@ class Repo:
 
     def resolve(self, text=RESOLVED, test=None):
         """The worker's conflict fix: merge main, resolve the file, optionally add a test in the merge, commit; the new head."""
-        subprocess.run(['git', '-C', str(self.dir), 'merge', '-q', 'main'], capture_output=True, text=True)
+        subprocess.run(['git', '-C', str(self.dir), 'merge', '-q', '--no-ff', '--no-commit', 'main'], capture_output=True, text=True)
         self.write(self.path, text)
         if test:
             self.write(*test)
