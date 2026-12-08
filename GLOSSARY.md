@@ -52,6 +52,10 @@ _Avoid_: chain, train (the train is the old merge queue)
 
 A PR in a stack takes main only through its base: the dispatcher brings the base up to date with main first, then the PR above merges its base; it never merges main itself while its base is open (owner, 8 Dec 2026, sf#873; ADR 0044).
 
+**Fresh base**:
+A blocker's branch that has every change main had at the moment a stacked build starts. The dispatcher has GitHub merge main into it first, and the stacked build starts only on a fresh base (owner, 8 Dec 2026, sf#896 Q1 A; ADR 0045).
+_Avoid_: rebased base, updated stack
+
 **Own change**:
 What a task's PR changes by itself: the diff of its commits that are on neither main nor its base. A task is done when its own change is on main, never when its PR merged into another branch (owner, 8 Dec 2026, sf#873).
 _Avoid_: real diff, net change
