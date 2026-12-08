@@ -155,6 +155,32 @@ class Session(unittest.TestCase):
         reviewsession.record_terminal(self.session, 'term_1', 'brother-vm')
         self.assertEqual(json.loads((self.session / 'orca.json').read_text()), {'terminal': 'term_1', 'environment': 'brother-vm'})
 
+    def _answered_long_ago(self):
+        reviewsession.patch_state(self.session, lambda st: st.update(finished={'at': 'then', 'ts': 1.0, 'note': 'Merging.'}))
+        (self.session / 'server.json').write_text(json.dumps({'url': 'http://127.0.0.1:54825/', 'port': 54825, 'pid': 4242}))
+
+    def test_an_answered_page_whose_task_is_still_at_the_merge_gate_stays_up(self):
+        # carehub#1267, 8 Dec 2026: Merge was clicked, the merge waited its turn, and the tick stopped the page 5 minutes later
+        self._answered_long_ago()
+        with mock.patch.object(reviewsession, 'serves', return_value=4242), mock.patch.object(reviewsession.os, 'kill') as kill:
+            self.assertEqual(reviewsession.reap(self.dir, {str(self.session)}), [])
+            kill.assert_not_called()
+            self.assertEqual(reviewsession.reap(self.dir, set()), [str(self.session)])     # the task left the gate: stopped
+            kill.assert_called_once_with(4242, 15)
+
+    def test_a_waiting_merge_serves_its_dead_page_again_and_says_why(self):
+        self._answered_long_ago()
+        reviewsession.announce(self.dir, self.task, 'http://127.0.0.1:54825/', HEAD1, self.page, self.session)
+        why = 'merges after PR #11 (o/r#6), approved earlier: one approved merge at a time per repo, oldest first.'
+        with mock.patch.object(reviewsession.proc, 'alive', return_value=False), \
+                mock.patch.object(reviewsession, 'start_server', return_value={'url': 'http://127.0.0.1:54825/'}) as start:
+            self.assertEqual(reviewsession.merge_waits(self.dir, self.task, why), 'http://127.0.0.1:54825/')
+            reviewsession.merge_waits(self.dir, self.task, why)      # said once, not once per tick
+        start.assert_called_with(self.session)
+        st = reviewsession.read_state(self.session)
+        self.assertIn('PR #11', st['finished']['note'])
+        self.assertEqual([m['text'] for m in st['questions'][0].get('thread', [])].count(st['finished']['note']), 1)
+
     def test_split_anchor(self):
         self.assertEqual(reviewsession.split_anchor('[hunk a.py] why?'), ('hunk a.py', 'why?'))
         self.assertEqual(reviewsession.split_anchor('plain'), ('', 'plain'))

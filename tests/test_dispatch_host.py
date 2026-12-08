@@ -1,6 +1,7 @@
 """The tick runs inside an Orca terminal (acceptance test, 4 Dec 2026): launchd had no Orca caller, so worker-start was refused.
 `dispatch loop` binds the Runs and ticks; `dispatch ensure-loop` (what launchd runs) opens that terminal only when the heartbeat is stale."""
 import os
+import subprocess
 import time
 
 from dispatcher import host, launchd
@@ -38,10 +39,18 @@ class Host(HostLoop):
         self.run_cli('ensure-loop')
         self.assertEqual(self.calls('orca', 'terminal', 'create'), [])
 
-    def test_a_stale_heartbeat_opens_a_new_terminal(self):
-        host.beat_file(self.home).write_text(f'{time.time() - host.STALE - 5} 1\n')
+    def test_a_stale_heartbeat_from_a_gone_loop_opens_a_new_terminal(self):
+        gone = subprocess.Popen(['true'])
+        gone.wait()
+        host.beat_file(self.home).write_text(f'{time.time() - host.STALE - 5} {gone.pid}\n')
         self.run_cli('ensure-loop')
         self.assertEqual(len(self.calls('orca', 'terminal', 'create')), 1)
+
+    def test_a_stale_heartbeat_from_a_loop_still_running_opens_nothing(self):
+        # 8 Dec 2026: rounds over 30 minutes on a loaded Mac, and every ensure-loop opened one more loop (three at once)
+        host.beat_file(self.home).write_text(f'{time.time() - host.STALE - 5} {os.getpid()}\n')
+        self.run_cli('ensure-loop')
+        self.assertEqual(self.calls('orca', 'terminal', 'create'), [])
 
     def test_the_loop_refuses_to_run_outside_orca(self):
         self.orca_env()
