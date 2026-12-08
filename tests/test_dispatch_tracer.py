@@ -63,13 +63,13 @@ elif args[:1] == ['label']:
 elif args[:2] == ['issue', 'close']:
     issue(args[2])['closed'] = True
 elif args[:2] == ['pr', 'view']:
-    pr = db['prs'][args[2]]
+    pr = db['prs'][args[2].rsplit('/', 1)[-1]]      # gh takes a PR's number or its URL
     out = json.dumps({'headRefOid': pr['head'], 'files': [{'path': p} for p in pr['files']], 'headRefName': pr.get('branch', 'feature'),
                       'state': pr.get('state', 'OPEN'), 'body': pr.get('body', ''), 'baseRefName': pr.get('base', 'main'),
                       'mergeCommit': pr.get('mergeCommit'), 'mergeable': pr.get('mergeable', 'MERGEABLE'),
                       'statusCheckRollup': pr.get('checks', [])})
 elif args[:2] == ['pr', 'diff']:
-    out = db['prs'][args[2]]['diff']
+    out = db['prs'][args[2].rsplit('/', 1)[-1]]['diff']
 elif args[:2] == ['pr', 'list']:
     out = json.dumps(db.get('open_prs', {}).get(flag('--head'), []) if flag('--head') else db.get('all_prs', []))
 elif args[:2] == ['pr', 'create']:
@@ -80,7 +80,7 @@ elif args[:2] == ['pr', 'merge']:
     if db.get('merge_error'):             # a test's scripted refusal (a conflict with main, a GitHub error)
         json.dump(db, open(state, 'w'))
         sys.stderr.write(db['merge_error']); sys.exit(1)
-    db.setdefault('merged_heads', []).append(db['prs'][args[2]]['head'])
+    db.setdefault('merged_heads', []).append(db['prs'][args[2].rsplit('/', 1)[-1]]['head'])
 elif args[:3] == ['api', '-X', 'PUT'] and args[3].endswith('/update-branch'):
     # GitHub's branch update (ADR 0035): a PR's 'update' says what GitHub answers; by default the merge conflicts (a real overlap)
     pr = db['prs'][args[3].split('/')[-2]]
@@ -94,6 +94,7 @@ elif args[:3] == ['api', '-X', 'PUT'] and args[3].endswith('/update-branch'):
         json.dump(db, open(state, 'w')); sys.exit(0)
     pr['updates'] = pr.get('updates', 0) + 1       # each update is a new merge commit: 'e' * 40, then 'f' * 40, ...
     pr['head'], pr['mergeable'] = chr(ord('d') + pr['updates']) * 40, 'MERGEABLE'
+    db.get('behind', {}).pop(pr.get('branch', 'feature'), None)      # the branch has main now
 elif args[:1] == ['api'] and db.get('deps_api') and (args[-1].startswith('issue_id=') or '/comments/' not in args[1]):
     # GitHub's issue dependencies API, when a test turns it on: an issue's numeric id, the blocked-by list, a new link
     if 'POST' in args:
@@ -104,7 +105,10 @@ elif args[:1] == ['api'] and db.get('deps_api') and (args[-1].startswith('issue_
         out = json.dumps({'id': 9000 + int(args[1].rsplit('/', 1)[1])})
 elif args[:1] == ['api'] and '/compare/' in args[1]:
     # GitHub's compare API: a commit is on main ('behind' or 'identical') when a test lists it in on_main
-    out = json.dumps({'status': 'behind' if args[1].rsplit('...', 1)[1] in db.get('on_main', []) else 'diverged'})
+    # sf#896: a test's 'behind' says how far a branch is behind main (0 when it does not say), at main's head 'main_sha'
+    head = args[1].rsplit('...', 1)[1]
+    out = json.dumps({'status': 'behind' if head in db.get('on_main', []) else 'diverged',
+                      'behind_by': db.get('behind', {}).get(head, 0), 'base_commit': {'sha': db.get('main_sha', 'c' * 40)}})
 elif args[:3] == ['api', '-X', 'PATCH']:
     if db.get('fail_api_patch_and_new_block') and 'ctx_' in args[5]:
         sys.stderr.write('HTTP 502'); sys.exit(1)
