@@ -62,7 +62,8 @@ elif args[:2] == ['pr', 'view']:
     pr = db['prs'][args[2]]
     out = json.dumps({'headRefOid': pr['head'], 'files': [{'path': p} for p in pr['files']], 'headRefName': pr.get('branch', 'feature'),
                       'state': pr.get('state', 'OPEN'), 'body': pr.get('body', ''), 'baseRefName': pr.get('base', 'main'),
-                      'mergeCommit': pr.get('mergeCommit'), 'mergeable': pr.get('mergeable', 'MERGEABLE')})
+                      'mergeCommit': pr.get('mergeCommit'), 'mergeable': pr.get('mergeable', 'MERGEABLE'),
+                      'statusCheckRollup': pr.get('checks', [])})
 elif args[:2] == ['pr', 'diff']:
     out = db['prs'][args[2]]['diff']
 elif args[:2] == ['pr', 'list']:
@@ -89,6 +90,11 @@ elif args[:3] == ['api', '-X', 'PUT'] and args[3].endswith('/update-branch'):
         json.dump(db, open(state, 'w')); sys.exit(0)
     pr['updates'] = pr.get('updates', 0) + 1       # each update is a new merge commit: 'e' * 40, then 'f' * 40, ...
     pr['head'], pr['mergeable'] = chr(ord('d') + pr['updates']) * 40, 'MERGEABLE'
+    if 'checks' in pr:      # sf#878: a new head starts its checks again
+        pr['checks'] = db.get('checks_on_new_head', [])
+elif args[:1] == ['api'] and '/actions/jobs/' in args[1]:
+    # GitHub's jobs API (sf#878): a job's steps; a test's job_steps says how many started (none: it never ran)
+    out = json.dumps({'id': int(args[1].rsplit('/', 1)[1]), 'steps': [{'status': 'completed'}] * db.get('job_steps', {}).get(args[1].rsplit('/', 1)[1], 0)})
 elif args[:1] == ['api'] and db.get('deps_api') and (args[-1].startswith('issue_id=') or '/comments/' not in args[1]):
     # GitHub's issue dependencies API, when a test turns it on: an issue's numeric id, the blocked-by list, a new link
     if 'POST' in args:
@@ -209,7 +215,10 @@ args = sys.argv[1:]
 db['calls'].append(['ui-baseline'] + args)
 new = db.get('baseline_head')
 if new:                                     # the promotion pushed its baseline commit to the PR branch
-    db['prs'][args[args.index('--pr') + 1]]['head'] = new
+    pr = db['prs'][args[args.index('--pr') + 1]]
+    pr['head'] = new
+    if 'checks' in pr:                      # sf#878: the baseline commit is a new head, and its checks start again
+        pr['checks'] = db.get('checks_on_new_head', [])
 json.dump(db, open(state, 'w'))
 print(json.dumps({'head': new, 'note': f'promoted the reviewed UI baseline in {new[:9]}' if new else 'no baseline'}))
 '''
