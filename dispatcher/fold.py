@@ -102,6 +102,7 @@ def is_new(task, tasks=()) -> bool:
     open issue lists it on a '- #n' line) are never folded: they run as their own task (sf#686, ADR 0030)."""
     from .ledger import planned_child
     return (not task.workers and task.step == 'grill' and not task.stopped and not getattr(task, 'separate', False)
+            and not getattr(task, 'signal', False)      # one ticket per production error, built on its own (sf#830)
             and not planned_child(task, tasks))
 
 

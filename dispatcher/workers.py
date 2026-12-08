@@ -75,6 +75,11 @@ SKILLS_BRIEF = ('Each part of the design runs through its skill: start an issue 
                 'the issue belongs to a wayfinder map (a `wayfinder:` label, or a parent issue labelled `wayfinder:map`: '
                 '`gh api repos/<repo>/issues/<n>/parent`), read the map first (Destination, Notes, Decisions so far) and treat it as the '
                 'plan: a wayfinder decision ticket ends in a decision on the map, per the `wayfinder` skill.\n')
+SIGNAL_BRIEF = ('This is a signal ticket (carehub ADR-0020): the night watch filed it for a production error, and it is a settled bug: '
+                'nobody grills it and the owner is asked only at Merge (a real product choice still goes to `bin/dispatch ask`). Diagnose '
+                'it with the `diagnosing-bugs` skill from the bundle on the issue (the tier, key, counts, release and stack; it has no '
+                'customer text), reproduce it in a failing test first, then fix it. The PR and its commits say `Refs #{n}`, never `Fixes`, '
+                '`Closes` or `Resolves #{n}`: only the loop closes a signal ticket, once the error stopped on production.\n')
 FIX_BRIEF = ('This is a failure issue: diagnose it with the `diagnosing-bugs` skill (reproduce, minimise, hypothesise, instrument, fix, '
              'regression test) before you propose a fix.\n')
 
@@ -346,6 +351,7 @@ def brief(task: Task, role: str, step: str, answers: str = '', cold: bool = Fals
         return judge_brief(task, answers)
     role_brief = PRIMARY_BRIEF.replace('{research}', research_line(machine=machine)) + (FIX_BRIEF if task.fix else '') if role in ('grill', 'prototype') else IMPLEMENTOR_BRIEF.format(n=task.number, repo=task.repo) \
         if role in ('build', 'verifier') else ''
+    role_brief += signal_line(task, role)
     return with_skill_paths(with_task_id(task, f'{role_brief + cold_brief(task, step) if cold else ""}'
             f'{STATE_BRIEF}{ASK_BRIEF}{WAIT_BRIEF}{EVIDENCE_BRIEF if role == "build" else ""}{REVIEW_PAGE_BRIEF if role == "build" else ""}{bench_line(task, role)}{DESIGN_BRIEF if role in ("build", "grill") else ""}{metrics_line(task, role)}{verifier_line(role)}'
             f'{animation_line() if role in ANIMATION_ROLES else ""}'
@@ -354,6 +360,10 @@ def brief(task: Task, role: str, step: str, answers: str = '', cold: bool = Fals
             f'Owner approvals so far: {", ".join(sorted(task.approvals)) or "none"}.\n'
             f'{role_brief if not cold else ""}{stack_line(task, role)}{conflict_message(task) if role == "build" else ""}'
             f'{feedback.pointers(task.repo)}{answers}'))
+
+
+def signal_line(task: Task, role: str) -> str:
+    return SIGNAL_BRIEF.format(n=task.number) if role == 'build' and getattr(task, 'signal', False) else ''
 
 
 def bench_line(task: Task, role: str) -> str:
@@ -446,6 +456,9 @@ def changed(task: Task, step: str) -> str:
         return f'the owner sent it back from the review page: {note or "see the issue"}'
     if to == step and note.startswith('the PR changes UI files'):
         return note
+    if to == step == 'build' and src == 'done' and getattr(task, 'signal', False):
+        prs = str(task.artifacts.get('signal-prs') or '').split(',')[-1]
+        return f'the night watch says the error is still firing on production after PR #{prs} merged; build one more fix on this ticket (a new PR)'
     if step == 'build':
         got = [g for g in ('grill', 'prototype') if g in task.approvals]
         return f'the owner approved the {" and the ".join("spec" if g == "grill" else g for g in got) or "spec"}'
@@ -489,7 +502,7 @@ def _message(task: Task, step: str, role: str) -> str:
     if step.startswith('verify:'):
         return with_skill_paths(head + CRITIC_CHILD.format(repo=task.repo, pr=task.artifacts.get('pr', '<n>'), n=task.number))
     todo = STEP_TODO.get(step) or f'Do the {role} step; the owner\'s answers are on the issue (gh issue view {task.number} -R {task.repo}).'
-    return head + todo + '\n' + (EVIDENCE_BRIEF + REVIEW_PAGE_BRIEF + bench_line(task, role) + DESIGN_BRIEF + metrics_line(task, role) if role == 'build' and 'build' not in _told(task) else '') + verifier_line(role)
+    return head + todo + '\n' + signal_line(task, role) + (EVIDENCE_BRIEF + REVIEW_PAGE_BRIEF + bench_line(task, role) + DESIGN_BRIEF + metrics_line(task, role) if role == 'build' and 'build' not in _told(task) else '') + verifier_line(role)
 
 
 def _told(task: Task) -> tuple:
