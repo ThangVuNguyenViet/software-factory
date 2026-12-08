@@ -130,19 +130,6 @@ class Delivery(Dispatch):
         self.assertEqual(self.fixes(), [])
         self.assertEqual(len(self.sends_to('ctx_999999999999')), 1)
 
-    def test_a_stop_of_gods_worker_orca_shows_finished_is_no_news_too(self):
-        # joint (sf#877 with sf#918, PR #909): GOD's worker, which no task owns, sent worker_done and Orca shows it succeeded; the
-        # "ended without worker_done" notice is neither an ask (sf#877's path for such a worker) nor a line for GOD's chat
-        self.started()
-        db = self.db()      # GOD started it, so it is in Orca and on no task
-        db['orca']['workers']['ctx_999999999999'] = {'dispatchId': 'ctx_999999999999', 'runId': 'run_2546ab3e7fc5', 'state': 'succeeded',
-                                                    'stage': 'settled', 'liveness': 'exited'}
-        self.state_file.write_text(json.dumps(db))
-        done = self.run_stdin(STOP.replace(CTX, 'ctx_999999999999') + NOTE)
-        self.assertEqual(self.fixes(), [])
-        self.assertEqual(self.sends_to('ctx_999999999999'), [])
-        self.assertTrue(self.actions(done)[-1].get('dropped'), done.stdout)
-
     def test_the_loops_mail_path_asks_a_silent_worker_too(self):
         from dispatcher import askrelay, steps
         self.started()

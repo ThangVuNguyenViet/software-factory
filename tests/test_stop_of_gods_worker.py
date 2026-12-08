@@ -69,6 +69,19 @@ class StopOfGodsWorker(Dispatch):
         self.assertEqual(len(self.asks_to(GODS)), 1)
         self.assertEqual(filed, [], 'the loop handed a stop of GOD\'s worker to the fix path')
 
+    def test_a_stop_of_gods_worker_orca_shows_finished_is_no_news(self):
+        # joint with sf#918 (PR #909, "finished"): GOD's worker sent worker_done and Orca shows it succeeded; Orca's "ended without
+        # worker_done" notice is neither an ask (this PR's path for a worker no task owns) nor a line for GOD's chat
+        self.started()
+        db = self.db()
+        db['orca']['workers'][GODS] = {'dispatchId': GODS, 'runId': 'run_2546ab3e7fc5', 'state': 'succeeded', 'stage': 'settled',
+                                       'liveness': 'exited'}
+        self.state_file.write_text(json.dumps(db))
+        done = self.run_stdin(REAL)
+        self.assertEqual(self.fixes(), [])
+        self.assertEqual(self.asks_to(GODS), [])
+        self.assertTrue(self.actions(done)[-1].get('dropped'), done.stdout)
+
     def progress(self, ctx, note, minutes_ago):
         """The worker's progress note as Orca keeps it on this Mac (worker-show: progress, progressUpdatedAt), never mailed."""
         db = self.db()
