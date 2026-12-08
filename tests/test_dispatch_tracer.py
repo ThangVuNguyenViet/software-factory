@@ -279,6 +279,7 @@ class Dispatch(unittest.TestCase):
         import yaml
         data = yaml.safe_load(text)
         data['repos'] = [REPO]      # the fake gh answers every repo with the same issues
+        data.pop('hold', None)      # the shipped yaml holds software-factory (ADR 0046), which the copy renamed to REPO
         data['machines'].pop('my-pc', None)     # these tests are about two machines; tests/test_dispatch_machines.py covers three
         data['machines']['local']['max_workers'] = 3        # the placement tests below pin caps so headroom differs; the shipped yaml has none
         data['machines']['brother-vm']['max_workers'] = 6
