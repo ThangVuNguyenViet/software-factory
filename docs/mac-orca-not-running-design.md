@@ -37,7 +37,19 @@ all, which is what happened here.
 
 ## Locked decisions
 
-Filled in from the page's answers (q1, q2).
+- **Only the Mac's Orca not running (`runtime_unavailable: Could not read Orca runtime metadata`) becomes a wait, like any machine
+  whose Orca does not answer; every other error from the Mac's Orca still files as today** (owner, 8 Dec 2026, q1: accepted A).
+
+  | Option | UX | Correct | Risk | Cost |
+  | --- | --- | --- | --- | --- |
+  | **A: only "not running" waits** | good | good | good | good |
+  | B: every Mac Orca error waits | mixed | poor | poor | good |
+  | C: keep today (note, then fix issue) | poor | mixed | good | poor |
+
+  B lost: a refused command from the Mac's Orca is a real factory fault (the fix issue history shows them). C lost: a restart costs
+  ~25 GitHub writes and a design session per Orca command, for nothing broken.
+- **The Mac gets the same 30 minutes as the other machines: one outage issue past 30 minutes down, cleared when Orca answers**
+  (owner, 8 Dec 2026, q2: accepted A). B (never file for the Mac) lost: a crash while the owner is away would leave no record.
 
 ## Routine choices
 
@@ -81,7 +93,7 @@ no new branch. The waiting line names the Mac: "held: the Orca on the Mac does n
 ## Constraints
 
 - The Mac's Orca not running is filed only after 30 minutes down, as one outage issue, never a fix issue (owner, 7 Dec 2026, sf#829
-  q8 A: "30 minutes before an outage is filed"; extended to the Mac by q2 on this page).
+  q8 A: "30 minutes before an outage is filed"; extended to the Mac by the owner's q2 A, 8 Dec 2026).
 
 ## Risks
 
@@ -91,3 +103,7 @@ no new branch. The waiting line names the Mac: "held: the Orca on the Mac does n
 ## Deferred / Open threads
 
 None.
+
+## Approval
+
+Approved by the owner on 8 Dec 2026 (q3: Approve spec). One ticket: this issue, #864, blocked by #829 (PR #869).
