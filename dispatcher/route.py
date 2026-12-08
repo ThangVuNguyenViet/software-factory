@@ -139,6 +139,7 @@ def needs_intake(task, tasks=()) -> bool:
     # (sf#631, #632 on 6 Dec 2026)
     return (not task.workers and task.step == 'grill' and not task.stopped and not task.approvals and 'intake' not in task.artifacts
             and not getattr(task, 'fix', False)
+            and not getattr(task, 'signal', False)      # a signal ticket is a settled bug of its own (sf#830, carehub ADR-0020)
             and ROUTE_MARK not in (task.body or '') and parent_of(task) is None
             # the owner's label and a design issue's planned children are never routed: they run as their own task (sf#686, ADR 0030)
             and not task.separate and not planned_child(task, tasks))

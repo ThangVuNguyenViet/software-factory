@@ -25,3 +25,38 @@ Most repeat fixes were drift between stores (GitHub, ledger, git, Orca, page ser
 
 ## Supersedes, in part
 ADRs that add a reconciler or sweeper for drift between stores (0023, 0030 workspace, 0033, 0034 outage, 0035 contain, 0036, 0038, 0041) are superseded as each module is deleted; each deletion PR names the ADR it retires.
+
+## GOD stays on Haiku (owner, 8 Dec 2026: "GOD needs to be Haiku")
+GOD's job is made small enough for Haiku, instead of moving GOD to a bigger model:
+- One command per kind of request: `work "<owner words>"` starts an Opus worker at once (ad hoc, no grill, no owner gate) for anything that is not a product feature; `idea "<owner words>"` files a product task; `status` prints the truth for every task (live or dead page, worker alive, machine) in one table.
+- GOD never says "I can't": every request maps to one of those commands. GOD never turns a fix, a check or a "verify" into a design session.
+- The judgement (diagnosis, design, root cause) is always the Opus worker's, never GOD's.
+
+## Principles above every other rule (owner, 8 Dec 2026)
+"1. primary paths should be easy flowy 2. any adhoc paths should be possible. I don't want a NO from the orchestrator, anywhere at all. I also don't want a quick shortcut fix, rather than looking at the problem as a whole and actually FIND THE ROOT CAUSE AND FIX. THE SPIRAL 1000+ commits is UNACCEPTABLE"
+
+1. **The primary path flows.** idea -> design session -> Approve spec -> build -> Merge, with nothing else asked of the owner and nothing for him to restart, re-serve or chase.
+2. **Any ad hoc path is possible.** GOD, the dispatcher, a page, a script or a check never answers the owner with a refusal. Every request ends with a worker doing it (`god work`). Code may refuse a *bad state* (for example, a merge without his decision) only by turning it into a question to him or into work for a worker, never into a dead end.
+3. **The invariant tests limit the factory's own code, never a request.** One store, no cleaners and the line budget fail a PR that adds code; they never stop a worker from doing what the owner asked.
+4. **Root cause, not shortcuts.** Every fix names its root cause, and the earlier fixes of the same kind, in the PR body. A failure of a kind seen before is fixed by changing the design that allows it, not by one more guard. If the honest fix is bigger than the ticket, the worker says so and does the bigger fix (or asks once), instead of patching.
+5. **The spiral is measured.** The weekly line in the owner's report: commits, fix commits, and net lines in the factory. The target is fewer each week until Done-when holds.
+
+## Amended 8 Dec 2026: other machines stay (owner: "nope, I want other machines to work with us as well. But I thought those VM things are Orca features, those are first class features, no?")
+Rule 5 "one machine" is withdrawn. Other machines stay, used only the way Orca supports them (paired Orca servers, `worker-start --on <environment>`), with nothing of ours around it:
+- Orca starts and reaches the worker on the other machine; the dispatcher only picks which machine. No ssh reach checks, no ssh page tunnels, no rsync of review pages.
+- A worker on any machine gets everything from the issue and git; no brief points at a file on the Mac (cause of VM workers asking GOD to paste Mac files, 8 Dec).
+- Owner pages are served on the Mac only, built from what is pushed (the PR, the issue), never from a folder on another machine.
+- Only the dispatcher loop in its own Orca terminal calls Orca (decision 2 of the 8 Dec round, proposed), so no cross-machine Run binding from page servers or scripts.
+- Skills and rules reach other machines the way code does (git pull by sf-install), not by a per-tick rsync.
+
+## Round 1 decisions (owner, 8 Dec 2026: "agree"), and the rule of thumb "Embrace Orca, not fighting it"
+1. The old flow stops building factory work now: the queued software-factory tasks are held and the open software-factory PRs are closed, except #908 (every Send reaches someone) and the freeze PR.
+2. Only the dispatcher loop, in its own Orca terminal, calls Orca; page servers and scripts write an event that the loop acts on.
+3. Orca's own Needs-you items are the waiting list; our mirror of it is deleted.
+4. Our Chrome pages stay for the owner's decisions (grill, review, one question).
+5. A worktree is removed by release(task): after its PR merges or its task closes, never while work is unpushed.
+6. Accepted losses: stacked PRs, the red-test proof, post-merge outcome checks, earned autonomy (other machines stay, see the amendment above).
+7. Unfrozen: the GOD replay test only.
+Rule of thumb above all design choices: embrace Orca, not fight it. Where Orca has a feature, we use it as shipped; where it refuses something, we change our design, not wrap Orca. A "two towers" review decides the final setup before the core is built (docs/research/orca-two-towers-261208/).
+
+Amended 8 Dec 2026, decision 6 (owner: "`stacked PRs` `skipping review for trusted kinds of change` I still want this."): stacked PRs and earned autonomy (skip the review page for a kind of change that has earned trust) stay. The accepted losses are only the red-test proof and the post-merge outcome checks. Both kept features are rebuilt on the core's one store, not carried over as they are; the two-towers review decides how.

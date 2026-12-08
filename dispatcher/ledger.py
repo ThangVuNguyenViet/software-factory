@@ -32,7 +32,8 @@ OWNER_ANSWER = re.compile(r'^Owner answered "([^"]+)"')
 STOPPED = 'needs:owner'
 ASK_MARK = '<!-- dispatch:ask id='
 ASK_ANSWER_MARK = '<!-- dispatch:ask-answer id='
-TRIGGER_LABELS = ('step:', 'on:', 'approved:', 'pin', 'fix', 'separate', 'friction', 'retro', STOPPED)   # friction, retro: ADR 0025   # prefixes and names parse_task may read
+# friction, retro: ADR 0025; night-watch and signal: the night watch's signal ticket (carehub ADR-0020, owner 7 Dec 2026, sf#830), labels code writes
+TRIGGER_LABELS = ('step:', 'on:', 'approved:', 'pin', 'fix', 'separate', 'friction', 'retro', STOPPED, 'night-watch', 'signal')   # prefixes and names parse_task may read
 
 
 class GateRefused(Exception):
@@ -96,6 +97,9 @@ class Task:
     notes: Tuple[str, ...] = ()     # bodies of the comments a person or a session wrote; the dispatcher's own are left out (ADR 0030)
     last_move: Tuple[str, ...] = ()   # (from, to, note) of the newest "dispatch: a -> b: note" comment: what changed, for a worker message
     should_fix: Optional[dict] = None   # the critic's Should-Fix list the implementor recorded (dispatcher/shouldfix.py), filed after the merge
+    signal: bool = False            # labels night-watch and signal: a signal ticket, a settled bug only the loop closes (dispatcher/signals.py)
+    tier: str = ''                  # a signal ticket's Serious or Degraded, from its body
+    misses: Optional[object] = None   # a signal ticket's builds and misses read from its comments (signals.Misses)
 
     @property
     def design(self) -> Optional[WorkerRef]:
@@ -325,6 +329,7 @@ def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) 
         return None
     config = config or stepmod.load_config()
     comments = issue.get('comments', [])
+    signal = 'night-watch' in labels and 'signal' in labels
     task = Task(id=f'{repo}#{issue["number"]}', repo=repo, number=issue['number'], title=issue.get('title', ''),
                 body=issue.get('body') or '', step=steps[0], ui=False, step_labels=steps,
                 stopped=STOPPED in labels, held=held_of(comments), returns=returns_of(comments, config), spend_usd=metrics.spend_since_reset(comments),
@@ -332,6 +337,9 @@ def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) 
                 friction=tuple(retromod.friction(comments, labelled='friction' in labels)),
                 retro='retro' in labels or bool(re.search(r'^From: retro\b', issue.get('body') or '', re.M)),
                 approvals=frozenset(l[9:] for l in labels if l.startswith('approved:')) & answered_gates(comments, config))
+    if signal:
+        from . import signals
+        task = replace(task, signal=True, tier=signals.tier(task.body), misses=signals.misses(comments))
     try:
         workers, artifacts, cid = parse_block(comments)
     except (ValueError, TypeError, AttributeError) as err:
@@ -387,10 +395,17 @@ def _issues(repo: str, cache=None) -> list:
     return issues
 
 
-def load(repos, config: Optional[stepmod.Config] = None, cache=None) -> list:
+def load(repos, config: Optional[stepmod.Config] = None, cache=None, unlabelled: Optional[list] = None) -> list:
+    """The tasks of `repos`. `unlabelled`, when given, collects (repo, issue) for each open issue with no step label (a signal ticket
+    the night watch filed waits there until the tick takes it, dispatcher/signals.py)."""
     tasks = []
     for repo in repos:
-        tasks += [t for t in (parse_task(repo, i, config) for i in _issues(repo, cache)) if t]
+        for i in _issues(repo, cache):
+            t = parse_task(repo, i, config)
+            if t:
+                tasks.append(t)
+            elif unlabelled is not None:
+                unlabelled.append((repo, i))
     return tasks
 
 
@@ -568,7 +583,8 @@ def require_merge_allowed(task: Task, docs_only: bool):
 def finish(task: Task, note: str) -> Task:
     """After a merge: label step:done and close the issue. Callers have run require_merge_allowed."""
     task = _relabel(task, 'done', note)
-    gh('issue', 'close', str(task.number), '-R', task.repo)
+    if not task.signal:         # only the loop closes a signal ticket, once the error stopped on production (carehub ADR-0020)
+        gh('issue', 'close', str(task.number), '-R', task.repo)
     return task
 
 
