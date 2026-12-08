@@ -292,7 +292,8 @@ def tick(config, state: Path) -> int:
         except (ledger.GhError, workers.OrcaError, ledger.GateRefused, merge.MergeError, pages.PageError, focus.FocusError) as err:
             if workers.cannot_coordinate(err):
                 raise       # #703, sf#807 (no live Orca terminal): a worker's tick reached a step only the dispatcher runs; never a fix issue, the loop ticks next
-            if isinstance(err, workers.MachineDown) or (isinstance(err, workers.OrcaError) and fixes.unreachable(str(err))):
+            if isinstance(err, workers.MachineDown) or (isinstance(err, workers.OrcaError) and fixes.unreachable(str(err))
+                                                        and fixes.machine_of(str(err), task.machine or 'local') != 'local'):   # the Mac's own Orca failing is a fix
                 # sf#731 (ADR 0034): a machine's Orca that does not answer is a wait, like a machine ssh cannot reach (#606): no resume
                 # note, no fix issue; its waiting-list entries stay. ADR 0041: an outage, filed once only when it lasts over 30 minutes
                 # (outages(), at the end of the tick)
@@ -880,9 +881,9 @@ def failed(task, failure, log: str, ref, config, state: Path, quiet=False) -> No
         if task is not None and task.fix:
             say(task, 'fix-ignored', signature=failure.signature, why='a failure inside a fix run files nothing')
             return
-        if fixes.unreachable(log):          # ADR 0041: a machine the dispatcher cannot reach is an outage, never a factory fix
-            machine = fixes.machine_of(log, (ref.machine if ref else None) or (task.machine if task is not None else None) or 'local')
-            outage_seen(machine, log, config, state)
+        machine = fixes.machine_of(log, (ref.machine if ref else None) or (task.machine if task is not None else None) or 'local')
+        if fixes.unreachable(log) and machine != 'local':   # ADR 0041: a machine the dispatcher cannot reach is an outage, never a factory
+            outage_seen(machine, log, config, state)        # fix; the Mac's own Orca failing is a fix (sf#731)
             if task is not None:
                 say(task, 'outage-wait', machine=machine)
             return

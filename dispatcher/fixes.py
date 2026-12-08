@@ -285,8 +285,8 @@ def _held_by_record(repo: str, was: dict, now: Optional[float] = None) -> Option
     now = time.time() if now is None else now
     try:
         got = json.loads(ledger.gh('issue', 'view', str(int(was['issue'])), '-R', repo, '--json', 'state,closedAt') or '{}')
-        if str(got.get('state', '')).upper() != 'CLOSED':
-            return int(was['issue']), True
+        if str(got.get('state', '')).upper() != 'CLOSED':      # open, but missing from the search: it lags only seconds after a filing
+            return (int(was['issue']), True) if now - float(was.get('at') or 0) < HOLD else None
         closed = got.get('closedAt')
         if closed and now - datetime.fromisoformat(closed.replace('Z', '+00:00')).timestamp() < HOLD:
             return int(was['issue']), False
