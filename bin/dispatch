@@ -1429,6 +1429,12 @@ def page_event(config, state: Path, session: Path, wait: bool = True, who=None) 
         return 0
     if who.get('kind') == 'ask':
         ask = askpage.load(state, who.get('ask') or '')
+        if ask is not None and not host.in_orca():
+            # the page server's hook has no live Orca terminal: a message to the worker is refused (stable_pane_required), so the loop,
+            # inside its terminal, carries the answer out within seconds (sf#807). Item 353, 9 Dec 2026: the hook posted the answer on the
+            # issue, the send failed, the tick closed the ask as answered elsewhere and the worker never heard the owner's answer.
+            host.wake(Path(state))
+            return 0
         if ask is not None:
             askgrill.pump(state, ask, lambda i, l, t: answer_ask(config, state, i, l, t), wait=wait)
         return 0
@@ -2098,13 +2104,13 @@ def carry_out_ask(config, state: Path, ask_id: str, ask: dict, label: str, text:
             workers.reply(ask['reply_to'], answer)
         elif kind == 'ask':
             ref = None if task is None else next((w for w in task.workers if w.dispatch == ask.get('worker')), None) or primary_ref(task)
-            if task is not None:
-                ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'{ledger.ASK_ANSWER_MARK}{ask["ask_id"]} -->\nOwner answered: {answer}')
-            if ref is not None:
+            if ref is not None:     # the worker first: the issue's answer comment closes the ask, so it is written only once the worker has it
                 body = state / 'bounced' / f'{task.repo.replace("/", "__")}-{task.number}-ask-{ask["ask_id"]}.md'
                 body.parent.mkdir(parents=True, exist_ok=True)
                 body.write_text(f'The owner answered your question ({ask["question"]}):\n\n{answer}\n')
                 task = send_to(task, ref, f'Answer: {ask["question"]}'[:140], body)
+            if task is not None:
+                ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'{ledger.ASK_ANSWER_MARK}{ask["ask_id"]} -->\nOwner answered: {answer}')
         elif kind == 'stopped' and task is not None:
             answer_rework(config, state, task, 'Send back' if label == 'Start' else label)
         elif kind == 'gate' and task is not None and ask.get('step') == task.step:
@@ -2519,12 +2525,7 @@ def main(argv=None) -> int:
             return code
         if args.cmd == 'ask-serve':
             root = Path(args.state)
-            token = port = None
-            try:      # a restarted server keeps its url, so a tab the owner still has open goes on working
-                old = json.loads(askpage.info_file(root).read_text())['url']
-                port, token = int(old.split(':')[2].split('/')[0]), old.rstrip('/').rsplit('/', 1)[1]
-            except (OSError, ValueError, KeyError, IndexError):
-                pass
+            port, token = askpage.last_address(root)    # a restarted server keeps its url, so a tab the owner still has open goes on working
             try:
                 server = askpage.AskServer(root, lambda i, l, t: answer_ask(config, root, i, l, t),
                                            lambda i: open_worker(config, (askpage.load(root, i) or {}).get('task') or ''), token, port or 0,
