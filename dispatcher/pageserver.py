@@ -4,11 +4,14 @@ A click writes an answer record on the issue and advances that task at once (dis
 safety net. Nothing is kept here: the page is read from the issue on every request, and an answer that arrives twice finds the task
 moved on and changes nothing (the model's AnswerOnce).
 
-Routes: GET / (what waits on the owner), GET /t/<owner>/<repo>/<n> (the task's page), GET /f/<owner>/<repo>/<n>/<file> (the page's
-files), POST /a/<owner>/<repo>/<n> (an answer: gate, head, note)."""
+Routes: GET / (everything that waits on the owner), GET /t/<owner>/<repo>/<n> (a core task's page), GET /f/<owner>/<repo>/<n>/<file>
+(its files), POST /a/<owner>/<repo>/<n> (an answer: gate, head, note). The old flow's pages are served here too, by task id, until
+their repos move to the core: /w/<owner>/<repo>/<n>/ is the task's grill or review session and /ask/ the one-question pages, each
+passed through to the server that holds its Send and buttons (GOD's waiting list names it), so the owner has one address."""
 from __future__ import annotations
 
 import html
+import http.client
 import json
 import mimetypes
 import os
@@ -18,6 +21,8 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Optional
+
+GOD = Path(os.environ.get('GOD_HOME') or Path.home() / '.orca' / 'bots' / 'god')
 
 from . import core
 
@@ -140,6 +145,30 @@ button{{padding:8px 14px;font:inherit}}.said{{color:#06c}}</style>
 {f'<p class="said">{html.escape(said)}</p>' if said else ''}{waits}</header>{frame}'''
 
 
+def old_pages() -> list:
+    """The old flow's pages waiting on the owner, from GOD's waiting list: {key, task, title, url, what}."""
+    try:
+        items = json.loads((GOD / 'waiting.json').read_text()).get('items') or []
+    except (OSError, ValueError):
+        items = []
+    return [i for i in items if i.get('task') and i.get('url')]
+
+
+def old_target(ref: str) -> Optional[str]:
+    """Where the old page of task `ref` (owner/repo#n) is served now: a grill or review session's own server."""
+    for i in old_pages():
+        if i['task'] == ref:
+            return i['url']
+    return None
+
+
+def ask_target() -> Optional[str]:
+    try:
+        return json.loads((GOD / 'ask-server.json').read_text()).get('url')
+    except (OSError, ValueError):
+        return None
+
+
 def waiting_list(repos) -> str:
     rows = []
     for repo in repos:
@@ -148,11 +177,73 @@ def waiting_list(repos) -> str:
         except RuntimeError:
             continue
     items = ''.join(f'<li><a href="/t/{t.repo}/{t.number}">{html.escape(t.id)}</a> {html.escape(t.title)} · {t.state}</li>' for t in rows)
+    items += ''.join(f'<li><a href="/w/{html.escape(i["task"].replace("#", "/"))}/">{html.escape(i["task"])}</a> '
+                     f'{html.escape((i.get("title") or "")[:120])} · {html.escape(i.get("what") or "")}</li>' for i in old_pages())
+    items += '<li><a href="/ask/">One-question pages</a></li>' if ask_target() else ''
     return f'<!doctype html><meta charset="utf-8"><title>Waiting on you</title><ul>{items or "<li>Nothing waits on you.</li>"}</ul>'
+
+
+def relay(handler, target: str, rest: str, prefix: str) -> None:
+    """Pass a request through to the page's own server at `target`, under our `prefix`: the Host it expects, no Origin (a same-machine
+    caller), and its pages' absolute paths (grill-with-ui's withToken("/state")) rewritten under the prefix."""
+    u = urllib.parse.urlsplit(target)
+    base = u.path.rstrip('/')
+    body = handler.rfile.read(int(handler.headers.get('Content-Length') or 0)) if handler.command == 'POST' else None
+    headers = {k: v for k, v in handler.headers.items() if k.lower() not in ('host', 'origin', 'referer', 'content-length', 'accept-encoding', 'connection')}
+    conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=60)
+    try:
+        conn.request(handler.command, f'{base}/{rest}', body=body, headers={**headers, 'Host': u.netloc})
+        r = conn.getresponse()
+        data = r.read()
+    except OSError as err:
+        return handler._send(502, f'The page server at {target} does not answer: {err}'.encode())
+    finally:
+        conn.close()
+    kind = r.getheader('Content-Type') or 'application/octet-stream'
+    if kind.startswith('text/html'):
+        text = data.decode('utf-8', 'replace')
+        text = text.replace('withToken("/', f'withToken("{prefix}/').replace('withToken(`/', f'withToken(`{prefix}/')
+        if base:
+            text = text.replace(f'"{base}/', f'"{prefix}/').replace(f"'{base}/", f"'{prefix}/")
+        data = text.encode()
+    handler.send_response(r.status)
+    for k, v in r.getheaders():
+        if k.lower() in ('content-type', 'cache-control', 'content-security-policy', 'location'):
+            handler.send_header(k, v.replace(target.rstrip('/'), prefix) if k.lower() == 'location' else v)
+    handler.send_header('Content-Length', str(len(data)))
+    handler.end_headers()
+    handler.wfile.write(data)
 
 
 class Handler(BaseHTTPRequestHandler):
     repos: tuple = ()
+
+    def _old(self) -> bool:
+        """The old flow's pages: /w/<owner>/<repo>/<n>/... and /ask/..."""
+        path, _, query = self.path.partition('?')
+        parts = path.strip('/').split('/')
+        q = f'?{query}' if query else ''
+        if parts[0] == 'w' and len(parts) >= 4:
+            ref = f'{parts[1]}/{parts[2]}#{parts[3]}'
+            target = old_target(ref)
+            if not target:
+                self._send(404, f'Nothing waits on you for {ref}.'.encode())
+                return True
+            if path.count('/') == 4 and not path.endswith('/'):
+                self.send_response(301)
+                self.send_header('Location', path + '/' + q)
+                self.end_headers()
+                return True
+            relay(self, target, '/'.join(parts[4:]) + q, '/' + '/'.join(parts[:4]))
+            return True
+        if parts[0] == 'ask':
+            target = ask_target()
+            if not target:
+                self._send(404, b'The question pages are not running.')
+                return True
+            relay(self, target, '/'.join(parts[1:]) + q, '/ask')
+            return True
+        return False
 
     def _send(self, code: int, body: bytes, kind: str = 'text/html; charset=utf-8') -> None:
         self.send_response(code)
@@ -166,6 +257,8 @@ class Handler(BaseHTTPRequestHandler):
         return find(repo, number)
 
     def do_GET(self):   # noqa: N802
+        if self._old():
+            return
         parts = [urllib.parse.unquote(p) for p in self.path.split('?')[0].strip('/').split('/') if p]
         try:
             if not parts:
@@ -186,6 +279,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(500, f'{type(err).__name__}: {err}'.encode())
 
     def do_POST(self):  # noqa: N802
+        if self._old():
+            return
         parts = [urllib.parse.unquote(p) for p in self.path.strip('/').split('/') if p]
         if parts[:1] != ['a'] or len(parts) != 4:
             return self._send(404, b'Not found')

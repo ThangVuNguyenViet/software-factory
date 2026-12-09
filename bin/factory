@@ -9,13 +9,13 @@
   factory checks <owner/repo> <pr> <head>                   the repo's own checks at head, on our machine, as the PR's check
   factory deploy <owner/repo> <pr> <head>                   the repo's deploy at head, after the merge
   factory show <owner/repo#n>                               the task as the issue reads
+  factory install-pages [--port 8765]                       run the page server under launchd on this Mac (com.software-factory.pages)
 """
 from __future__ import annotations
 
 import argparse
 import json
 import os
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -69,6 +69,8 @@ def main(argv=None) -> int:
         p.add_argument('repo')
         p.add_argument('pr', type=int)
         p.add_argument('head')
+    p = sub.add_parser('install-pages')
+    p.add_argument('--port', type=int, default=pageserver.PORT)
     p = sub.add_parser('show')
     p.add_argument('task')
     a = ap.parse_args(argv)
@@ -111,6 +113,22 @@ def main(argv=None) -> int:
         return 0 if mergestep.run_checks(a.repo, a.pr, a.head) else 1
     if a.cmd == 'deploy':
         return 0 if mergestep.run_deploy(a.repo, a.pr, a.head) else 1
+    if a.cmd == 'install-pages':
+        import plistlib
+        import subprocess
+        label = 'com.software-factory.pages'
+        plist = Path.home() / 'Library' / 'LaunchAgents' / f'{label}.plist'
+        logs = Path.home() / '.orca' / 'bots' / 'god' / 'pages.log'
+        plist.write_bytes(plistlib.dumps({'Label': label, 'ProgramArguments': [sys.executable, str(Path(__file__).resolve()), 'serve',
+                                                                                 '--port', str(a.port)],
+                                          'RunAtLoad': True, 'KeepAlive': True, 'WorkingDirectory': str(ROOT),
+                                          'StandardOutPath': str(logs), 'StandardErrorPath': str(logs),
+                                          'EnvironmentVariables': {'PATH': '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin'}}))
+        domain = f'gui/{os.getuid()}'
+        subprocess.run(['launchctl', 'bootout', f'{domain}/{label}'], capture_output=True)
+        done = subprocess.run(['launchctl', 'bootstrap', domain, str(plist)], capture_output=True, text=True)
+        print(json.dumps({'plist': str(plist), 'port': a.port, 'ok': done.returncode == 0, 'error': done.stderr.strip()}))
+        return done.returncode
     if a.cmd == 'show':
         repo, n = split(a.task)
         task = pageserver.find(repo, n)
