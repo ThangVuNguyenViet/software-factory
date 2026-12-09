@@ -2,7 +2,6 @@
 served by the one Mac page server (ADR 0046). Each page opens once per url (a marker in <state>/opened)."""
 from __future__ import annotations
 
-import os
 import re
 import subprocess
 from pathlib import Path

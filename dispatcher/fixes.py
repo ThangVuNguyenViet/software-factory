@@ -6,15 +6,10 @@ build, review page, owner merge) runs on it and the change to the factory always
 from __future__ import annotations
 
 import hashlib
-import json
 import re
-import subprocess
-import time
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Optional
 
-from . import ledger
 
 FIX = 'fix'
 MARK = '<!-- dispatch:fix-signature '

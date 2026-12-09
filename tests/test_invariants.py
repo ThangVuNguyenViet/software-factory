@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-LINE_BUDGET = 14403    # #953 (owner, 9 Dec 2026): one page server, the minute check, instant clicks; dead code and page tunnels deleted. The PR body lists what replaces the rest
+LINE_BUDGET = 14397    # #953 (owner, 9 Dec 2026): one page server, the minute check, instant clicks; dead code and page tunnels deleted. The PR body lists what replaces the rest
 
 # modules that write a file of their own today (task state, pages, caches, logs): each goes or moves its state to the issue
 WRITERS_ALLOWED = {
@@ -27,7 +27,6 @@ WRITERS_ALLOWED = {
     'dispatcher/dryrun.py',
     'dispatcher/feedback.py',
     'dispatcher/focus.py',
-    'dispatcher/frontdesk.py',
     'dispatcher/gate.py',
     'dispatcher/grillpages.py',     # page files only (rule 4: an owner page is a file); replaces the per-session servers' files
     'dispatcher/host.py',
@@ -82,7 +81,6 @@ STATE_FILES_ALLOWED = {
     'dispatcher/askpage.py',
     'dispatcher/askrelay.py',
     'dispatcher/doctor.py',
-    'dispatcher/frontdesk.py',
     'dispatcher/itemthread.py',
 }
 
