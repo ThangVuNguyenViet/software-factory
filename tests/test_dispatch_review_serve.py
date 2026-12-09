@@ -248,10 +248,12 @@ class Answer(Dispatch):
         again = self.run_cli('tick')
         self.assertEqual(self.actions(again)[0], {'task': f'{REPO}#7', 'action': 'move', 'to': 'verify'})
 
-    def test_send_back_without_a_note_is_refused(self):
+    def test_send_back_without_a_note_still_goes(self):
+        # owner, 8 Dec 2026: no NO anywhere; the worker asks him what to change
         self.seed(self.gate(), prs={'12': pr()})
-        self.assertEqual(self.answer('send-back').returncode, 1)
-        self.assertEqual(self.calls('orca', 'orchestration', 'send'), [])
+        self.assertEqual(self.answer('send-back').returncode, 0)
+        self.assertEqual(len(self.calls('orca', 'orchestration', 'send')), 1)
+        self.assertIn('no note', next((self.home / 'bounced').glob('*-sendback.md')).read_text())
 
     def test_hold_only_leaves_a_comment(self):
         self.seed(self.gate(), prs={'12': pr()})
