@@ -81,7 +81,6 @@ import json
 import re
 import socket
 import subprocess
-import shutil
 import os
 import sys
 import tempfile
@@ -209,16 +208,6 @@ def tick_now(config, state: Path) -> None:
         print(f'dispatch: tick after recording failed: {type(err).__name__}: {err}', file=sys.stderr, flush=True)
 
 
-def clean_outbox(state: Path) -> None:
-    """#646: the owner's cards are gone (every decision is a page). The card folders a dispatcher before #646 left are removed once."""
-    gone = [name for name in ('outbox', 'posted') if (state / name).is_dir()]
-    for name in gone:
-        shutil.rmtree(state / name, ignore_errors=True)
-    if gone:
-        print(json.dumps({'action': 'cleanup', 'removed': gone}), flush=True)
-        gate.log(state, 'cleanup', removed=gone)
-
-
 def tick(config, state: Path) -> int:
     state.mkdir(parents=True, exist_ok=True)
     lock = open(state / 'tick.lock', 'w')
@@ -313,8 +302,6 @@ def tick(config, state: Path) -> int:
         gate.log(state, 'tick', **counts, full=full, woke=woke)
         every = [ledger.MOVED.get(t.id, t) for t in every]      # where each task is now, not when it was read
         close_answered_asks(state, every)
-        if not dryrun.active():
-            clean_outbox(state)
         askpage.write_waiting(state, list(WAITING) + outage_lines(state, waited))
         needsyou.write_links(state, every)      # sf#786: GOD's router links each task's item to its live session and PR
         keep_pages(state, every)
