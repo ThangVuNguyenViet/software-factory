@@ -251,8 +251,9 @@ def _handle_pending(session: Path, thread_file, on_answer, on_comment) -> bool:
         seq = int(ev.get('seq') or 0)
         if seq <= handled or ev.get('type') != 'send':
             continue
-        if read_state(session).get('finished'):
-            _mark_handled(session, seq)
+        if read_state(session).get('finished'):     # answered: his comments still go (carehub#1358, 9 Dec 2026), a second answer not
+            handle(session, {**ev, 'actions': [a for a in ev.get('actions') or [] if isinstance(a, dict) and a.get('type') == 'thread']},
+                   thread_file, on_answer, on_comment)
         else:
             handle(session, ev, thread_file, on_answer, on_comment)
         handled = seq

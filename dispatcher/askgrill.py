@@ -113,10 +113,9 @@ def _pump(state, ask: dict, session: Path, on_answer, on_comment=None) -> bool:
         seq = int(ev.get('seq') or 0)
         if seq <= handled or ev.get('type') != 'send':
             continue
-        if rs.read_state(session).get('finished') or (askpage.load(state, ask['id']) or {}).get('answered'):
-            rs.patch_state(session, lambda s, seq=seq: s['agent'].__setitem__('handled', max(seq, int(s['agent'].get('handled') or 0))))
-            continue
-        actions = [a for a in ev.get('actions') or [] if isinstance(a, dict)]
+        closed = rs.read_state(session).get('finished') or (askpage.load(state, ask['id']) or {}).get('answered')
+        actions = [a for a in ev.get('actions') or [] if isinstance(a, dict)
+                   if not closed or a.get('type') == 'thread']   # after the answer his words still go (carehub#1358, 9 Dec 2026)
         for a in actions:
             if a.get('type') == 'thread' and str(a.get('text') or '').strip():
                 rs.thread_add(thread, 'owner', str(a['text']).strip())
@@ -124,7 +123,7 @@ def _pump(state, ask: dict, session: Path, on_answer, on_comment=None) -> bool:
                 if got.get('message') or got.get('error'):
                     rs.thread_add(thread, 'dispatcher', got.get('message') or f'Not sent: {got["error"]}')
         answer = next((a for a in actions if a.get('type') == 'answer' and a.get('q') == QUESTION), None)
-        if answer and not done:
+        if answer and not done and not closed:
             label, text = label_of(ask, answer)
             got = on_answer(ask['id'], label, text) if label else {'ok': False, 'error': 'unknown choice'}
             rs.thread_add(thread, 'dispatcher', got.get('message') or ('Done.' if got.get('ok') else got.get('error') or 'That did not go through.'))

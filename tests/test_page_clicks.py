@@ -139,6 +139,28 @@ class AskBackstop(unittest.TestCase):
         self.assertEqual(reviewsession.read_state(session)['agent']['handled'], 2)
 
 
+class CommentAfterAnswer(unittest.TestCase):
+    """carehub#1358 (9 Dec 2026): after Go, the owner's comment on the gate page was dropped. A comment after the answer still goes;
+    a second answer does not."""
+    def test_a_comment_after_the_answer_still_reaches_the_worker(self):
+        state = Path(tempfile.mkdtemp())
+        ask = askpage.create(state, 'k', 'gate', 'Build it?', askpage.options_of(['Go | build', 'Change | back']), 'context', 'a/b#1', 'T')
+        session = askgrill.create(state, ask)
+        answers, comments = [], []
+
+        def on(i, label, text):
+            answers.append(label)
+            askpage.mark_answered(state, i, label, text)
+            return {'ok': True, 'message': 'Sent.'}
+        on_comment = lambda a, t: comments.append(t) or {'ok': True, 'message': 'Sent to the worker, as an Orca message.'}  # noqa: E731
+        save_click(session, 1, MERGE)
+        askgrill.pump(state, ask, on, on_comment=on_comment)
+        save_click(session, 2, {'q': 'q1', 'type': 'thread', 'text': 'can the user still use our bot on day 1?'},
+                   {'q': 'q1', 'type': 'answer', 'kind': 'option', 'option': 'B'})
+        askgrill.pump(state, ask, on, on_comment=on_comment)
+        self.assertEqual((answers, comments), (['Go'], ['can the user still use our bot on day 1?']))
+
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
