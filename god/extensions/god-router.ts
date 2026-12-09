@@ -37,7 +37,10 @@ const orcaAsync = (args: string[]) => runAsync("orca", args)
 const SAFETY_MS = 60_000     // a change the watch misses (a grill session finishing in its own folder) is synced within a minute
 const SETTLE_MS = 1_500      // writes come in bursts (the tick rewrites waiting.json): sync once they settle
 
-export function watchNeedsYou(log: (line: string) => void, sync = () => syncNeedsYou(dispatchAsync, orcaAsync)) {
+// one sync at a time across every Pi process in GOD's folder (owner, 9 Dec 2026: items 373 and 374 for one page, see core.mjs)
+const LOCK = join(HOME, "needs-you.lock")
+
+export function watchNeedsYou(log: (line: string) => void, sync = () => syncNeedsYou(dispatchAsync, orcaAsync, { lock: LOCK })) {
   let timer: ReturnType<typeof setTimeout> | null = null
   let running = false
   let again = false
@@ -47,7 +50,8 @@ export function watchNeedsYou(log: (line: string) => void, sync = () => syncNeed
     running = true
     try {
       const results = await sync()
-      if (results.length) log(JSON.stringify({ action: "needs-you-sync", via: "watch", ops: results.length, failed: results.filter((r: any) => !r.ok).length }) + "\n")
+      if (results === null) again = true      // another process holds the sync: try again once it settles
+      else if (results.length) log(JSON.stringify({ action: "needs-you-sync", via: "watch", pid: process.pid, ops: results.length, failed: results.filter((r: any) => !r.ok).length }) + "\n")
     } catch (e) {
       log(JSON.stringify({ action: "needs-you-sync-failed", why: String(e).slice(0, 300) }) + "\n")
     } finally {
