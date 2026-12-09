@@ -136,6 +136,16 @@ class SpawnGate(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertRegex(r.stdout, r'^HOLD target=brother-vm mem_free=12% \(min 20%\) swap_used=99% \(max 50%\)')
 
+    def test_one_install_brings_the_wait_rule_and_the_gate_and_restore_takes_both_back(self):
+        # sf#802 meets sf#877 in god-install: the router's wait-rule.md (read by tools.mjs) and the queue's gate pointer in one run.
+        out = self.cli('--checkout', str(ROOT))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual((self.home / '.pi/router/wait-rule.md').read_bytes(), (ROOT / 'god/router/wait-rule.md').read_bytes())
+        self.assertEqual(self.ask_gate(DROP_READING).returncode, 1)
+        self.assertEqual(self.cli('--restore').returncode, 0)
+        self.assertFalse((self.home / '.pi/router/wait-rule.md').exists(), 'the install created it, so restore removes it')
+        self.assertEqual(self.gate.read_text(), HOME_GATE)
+
     def test_restore_puts_the_home_copy_back(self):
         self.cli('--checkout', str(ROOT))
         self.assertEqual(self.cli('--restore').returncode, 0)
