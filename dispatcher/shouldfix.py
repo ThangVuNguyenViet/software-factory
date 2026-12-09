@@ -104,19 +104,3 @@ def record(task, pr: str, head: Optional[str], items: list, must_fix: int = 0) -
     ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', comment(pr, head, items, must_fix))
     return True
 
-
-def file_all(task) -> list:
-    """After the merge: file every recorded Should-Fix not filed yet; returns the new issue urls."""
-    from . import ledger
-    got = task.should_fix
-    if not got or not got.get('items'):
-        return []
-    sha, _, done = str(task.artifacts.get(DONE_KEY) or '').partition(':')
-    count = int(done) if sha == got['sha'] and done.isdigit() else 0
-    urls = []
-    for i, x in enumerate(got['items'][count:], start=count):
-        ledger.ensure_label(task.repo, x['priority'])
-        out = ledger.gh('issue', 'create', '-R', task.repo, '--title', title(x), '--body', body(task, got, x), '--label', x['priority'])
-        urls.append(out.strip().splitlines()[-1] if out.strip() else '')
-        task = ledger.record_artifacts(task, {DONE_KEY: f'{got["sha"]}:{i + 1}'})
-    return urls
