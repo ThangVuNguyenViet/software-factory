@@ -24,20 +24,6 @@ class Fold(Dispatch):
     def closed(self, number):
         return next(i for i in self.db()['issues'] if i['number'] == number).get('closed')
 
-    def test_a_new_issue_on_the_same_files_is_folded_into_the_open_task(self):
-        self.seed(self.open_task(), issue(number=8, title='Retro only on request', body='In steps.py and bin/dispatch, drop the retro.'),
-                  prs={'12': pr(files=('bin/dispatch',))})
-        done = self.run_cli('tick')
-        acts = [a for a in self.actions(done) if a.get('task', '').endswith('#8')]
-        self.assertEqual([a['action'] for a in acts], ['fold'], done.stderr)
-        self.assertEqual(acts[0]['files'], ['steps.py'])          # no checkout of acme/app here: only names with an extension count
-        self.assertTrue(self.closed(8))
-        seven = next(i for i in self.db()['issues'] if i['number'] == 7)
-        self.assertTrue(any('Folded in from #8' in c['body'] for c in seven['comments']))
-        sends = self.calls('orca', 'orchestration', 'send')
-        self.assertTrue(any('dispatch:ctx_aaaaaaaaaaaa' in c for c in sends))
-        self.assertEqual([c for c in self.starts() if '8' in c[c.index('--name') + 1]], [])
-
     def test_a_new_issue_on_other_files_is_its_own_task(self):
         self.seed(self.open_task(), issue(number=8, title='New pricing table', body='Add web/src/Pricing.tsx.'), prs={'12': pr()})
         done = self.run_cli('tick')

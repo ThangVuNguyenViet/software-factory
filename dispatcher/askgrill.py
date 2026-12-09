@@ -91,19 +91,19 @@ def label_of(ask: dict, action: dict) -> tuple:
     return None, ''
 
 
-def pump(state, ask: dict, on_answer: Callable[[str, str, str], dict], wait: bool = True) -> Optional[bool]:
+def pump(state, ask: dict, on_answer: Callable[[str, str, str], dict], wait: bool = True, on_comment=None) -> Optional[bool]:
     """Handle the session's Sends past agent.handled once each: an answer calls on_answer(ask id, label, text) and is recorded on the
-    page; a comment is kept on the thread for the record. An answer after the ask was answered (a second click, or the ask answered or
+    page; a comment goes on the thread and to on_comment(ask, text), which sends it to the worker or GOD (owner, 8 Dec 2026). An answer after the ask was answered (a second click, or the ask answered or
     closed elsewhere) is marked handled and changes nothing. True when the ask got its answer now; None when another process is handling
     the session (wait=False, the tick)."""
     session = session_dir(state, ask)
     if not (session / 'state.json').exists():
         return False
     with rs.session_lock(session, wait) as got:
-        return _pump(state, ask, session, on_answer) if got else None
+        return _pump(state, ask, session, on_answer, on_comment) if got else None
 
 
-def _pump(state, ask: dict, session: Path, on_answer) -> bool:
+def _pump(state, ask: dict, session: Path, on_answer, on_comment=None) -> bool:
     from . import askpage
     st = rs.read_state(session)
     handled = int(st['agent'].get('handled') or 0)
@@ -120,6 +120,9 @@ def _pump(state, ask: dict, session: Path, on_answer) -> bool:
         for a in actions:
             if a.get('type') == 'thread' and str(a.get('text') or '').strip():
                 rs.thread_add(thread, 'owner', str(a['text']).strip())
+                got = on_comment(ask, str(a['text']).strip()) if on_comment else {}
+                if got.get('message') or got.get('error'):
+                    rs.thread_add(thread, 'dispatcher', got.get('message') or f'Not sent: {got["error"]}')
         answer = next((a for a in actions if a.get('type') == 'answer' and a.get('q') == QUESTION), None)
         if answer and not done:
             label, text = label_of(ask, answer)
@@ -151,14 +154,14 @@ def url(state, ask: dict, hook: Optional[list] = None) -> str:
     return rs.start_server(session)['url']
 
 
-def pump_all(state, on_answer: Callable[[str, str, str], dict]) -> list:
+def pump_all(state, on_answer: Callable[[str, str, str], dict], on_comment=None) -> list:
     """The tick's backstop: every open ask's session handles the Sends its hook did not (a crash, a server started before #717).
     Returns the ask ids answered now."""
     from . import askpage
     out = []
     for ask in askpage.open_asks(state):
         try:
-            if pump(state, ask, on_answer, wait=False):
+            if pump(state, ask, on_answer, wait=False, on_comment=on_comment):
                 out.append(ask['id'])
         except (OSError, ValueError, KeyError) as err:     # one broken session never stops the others
             print(f'dispatch: ask page {ask["id"]}: {err}', flush=True)

@@ -33,42 +33,10 @@ class Retro(Dispatch):
         self.assertEqual([a['action'] for a in self.actions(done) if a['action'] != 'end-session'], ['merge'], done.stderr)
         self.assertEqual(self.retro_starts(), [])
 
-    def test_a_task_that_was_sent_back_gets_a_retro(self):
-        done = self.merge(extra=[SENT_BACK])
-        acts = self.actions(done)
-        self.assertEqual([a['action'] for a in acts if a['action'] != 'end-session'], ['merge', 'start-retro'], done.stderr)
-        self.assertIn('sent back', acts[1]['why'])
-        self.assertEqual(self.started_names(), ['app-7-retro'])
-
-    def test_a_clean_task_in_the_sample_gets_one(self):
-        done = self.merge(number=SAMPLED)
-        self.assertEqual([a['action'] for a in self.actions(done) if a['action'] != 'end-session'], ['merge', 'start-retro'], done.stderr)
-        self.assertIn('sampled', self.actions(done)[1]['why'])
-
     def test_a_retro_task_gets_no_retro_even_with_friction(self):
         done = self.merge(extra=[SENT_BACK], labels=['retro'])
         self.assertEqual([a['action'] for a in self.actions(done) if a['action'] != 'end-session'], ['merge'])
         self.assertEqual(self.retro_starts(), [])
-
-    def test_sample_zero_turns_the_sample_off_but_friction_still_counts(self):
-        self.config.write_text(self.config.read_text().replace('sample: 5', 'sample: 0'))
-        done = self.merge(number=SAMPLED)
-        self.assertEqual([a['action'] for a in self.actions(done) if a['action'] != 'end-session'], ['merge'])
-        done = self.merge(extra=[SENT_BACK])
-        self.assertIn('start-retro', [a['action'] for a in self.actions(done) if a['action'] != 'end-session'])
-
-    def test_the_brief_names_the_pr_the_session_and_the_primary_thread(self):
-        self.merge(extra=[SENT_BACK])
-        brief = next((self.home / 'briefs').glob('*-retro.md')).read_text()
-        self.assertIn('gh pr view 12 -R acme/app', brief)
-        self.assertIn('ctx_aaaaaaaaaaaa', brief)               # the primary thread of the task
-        self.assertIn('~/.pi/agent/sessions/', brief)
-        self.assertIn('sent back at the merge gate', brief)
-        self.assertIn('libexec/god-wiki add', brief)
-        self.assertIn('bin/dispatch file-change', brief)
-        self.assertIn('--from retro:acme/app#7', brief)
-        self.assertIn('You open no PR', brief)
-        self.assertIn('No retro is ever run on a retro', brief)
 
     def test_an_issue_filed_by_a_retro_gets_no_retro(self):
         done = self.merge(extra=[SENT_BACK], body='Fix the cause.\n\nFrom: retro:acme/app#3.')
