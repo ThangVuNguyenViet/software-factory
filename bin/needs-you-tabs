@@ -104,6 +104,13 @@ def answers_once(url: str) -> bool:
         return False
 
 
+def server_up(url: str) -> bool:
+    """The server of this page answers at all (any reply under 500 to a path no page has, which reads no issue and no session): it is
+    alive, whatever one page of it says."""
+    u = urllib.parse.urlsplit(url)
+    return answers(f'{u.scheme}://{u.netloc}/alive')
+
+
 def port_of(url: str) -> int:
     return urllib.parse.urlsplit(url).port or 80
 
@@ -165,6 +172,11 @@ def revive(url: str) -> bool:
     if answers(url):
         return True
     session = None if port == PAGES_PORT else session_on(port)
+    if port == PAGES_PORT and server_up(url):
+        # the server answers; only this page does not. A restart would cut every other page off mid-answer ("Server gone") and fix
+        # nothing: launchd's last exit was -15 from this kickstart (item 478, 10 Dec 2026). The page's own fault is logged instead.
+        log(action='page-error', url=url, why='the page server answers, this page does not')
+        return False
     if port == PAGES_PORT:
         log(action='restart', server=PAGES_LABEL, url=url)
         if not DRY:
