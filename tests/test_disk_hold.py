@@ -82,7 +82,29 @@ class DiskHold(unittest.TestCase):
             self.assertEqual(len(self.wt_cap_runs()), 4)
             self.assertEqual(len(self.asked), 4)        # first read: hold, after cleanup, after prune; second read: one ask
             reach.forget()
-            wtcap.forget()                               # the next tick (bin/dispatch tick) cleans again
+            wtcap.forget()                               # a tick 10 minutes later (bin/dispatch tick) cleans again
+            later = __import__('time').time() + wtcap.DISK_HOLD_EVERY + 1
+            with mock.patch.object(wtcap.time, 'time', lambda: later):
+                self.read()
+        self.assertEqual(len(self.wt_cap_runs()), 8)
+
+    def test_a_disk_still_full_is_cleaned_again_only_after_10_minutes(self):
+        # owner, ask 34a0e50f42 on #827 (8 Dec 2026): "Wait 10 minutes between cleanups"
+        import time
+        start = time.time()
+        with self.gate(DISK), mock.patch.object(wtcap.time, 'time', lambda: now[0]):
+            now = [start]
+            self.read()
+            self.assertEqual(len(self.wt_cap_runs()), 4)
+            for minutes in (1, 5, 9.9):                  # the next ticks, each a fresh round
+                reach.forget()
+                wtcap.forget()
+                now[0] = start + minutes * 60
+                self.assertFalse(self.read().open)
+            self.assertEqual(len(self.wt_cap_runs()), 4)
+            reach.forget()
+            wtcap.forget()
+            now[0] = start + 10 * 60 + 1
             self.read()
         self.assertEqual(len(self.wt_cap_runs()), 8)
 

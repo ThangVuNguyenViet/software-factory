@@ -67,6 +67,7 @@ def run(config, state: Path, dry_run: bool = False, skip=()) -> None:
                 run_machine(name, machine, state, held, log, dry_run)
 
 
+DISK_HOLD_EVERY = 600    # owner, #827 ask 34a0e50f42: "Wait 10 minutes between cleanups" while the disk stays full
 _cleaned: dict = {}      # machine -> the gate's answer after this tick's disk-hold cleanup
 
 
