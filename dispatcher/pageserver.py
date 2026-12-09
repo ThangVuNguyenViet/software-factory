@@ -71,8 +71,8 @@ def build_review(task: core.Task) -> Optional[Path]:
     out = STAGING / f'{task.repo.split("/")[1]}-pr-{task.pr}'
     out.mkdir(parents=True, exist_ok=True)
     body = pr.get('body') or ''
-    fence = re.search(r'(`{3,})system\.md\n(.*?)\n\1', body, re.S)
-    (out / 'system.md').write_text(fence.group(2) if fence else f'# {pr.get("title") or task.title}\n\n{body[:3000]}\n')
+    notes = system_notes(body)
+    (out / 'system.md').write_text(notes if notes else f'# {pr.get("title") or task.title}\n\n{body[:3000]}\n')
     (out / 'base.txt').write_text(base + '\n')
     (out / 'request.json').write_text(json.dumps({'commit': head, 'pr': str(task.pr)}))
     screens = checkout / 'review' / 'screens.json'
@@ -82,6 +82,25 @@ def build_review(task: core.Task) -> Optional[Path]:
                    capture_output=True, text=True, timeout=900)
     open_in_chrome(url(task))
     return out / 'index.html'
+
+
+def system_notes(body: str) -> str:
+    """The ```system.md block of a PR description, nested fences (```mermaid, ```nodes) included, whatever the outer fence's length."""
+    lines, out, depth, inside = body.splitlines(), [], 0, False
+    for line in lines:
+        m = re.match(r'^\s*(`{3,})\s*(\S*)\s*$', line)
+        if not inside:
+            if m and m.group(2) == 'system.md':
+                inside, depth = True, 0
+            continue
+        if m and m.group(2):
+            depth += 1
+        elif m and depth:
+            depth -= 1
+        elif m:
+            return '\n'.join(out)
+        out.append(line)
+    return '\n'.join(out) if inside else ''
 
 
 def open_in_chrome(link: str) -> None:

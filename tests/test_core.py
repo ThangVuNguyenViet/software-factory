@@ -166,5 +166,14 @@ class Rules(unittest.TestCase):
         self.assertEqual(effects[0], ('label', 'checks'))
 
 
+    def test_review_notes_keep_their_nested_fences(self):
+        from dispatcher import pageserver
+        body = 'Closes #1\n\n```system.md\n# Subtract\n\n```mermaid\nflowchart LR\n  a --> b\n```\n```\nafter'
+        self.assertEqual(pageserver.system_notes(body), '# Subtract\n\n```mermaid\nflowchart LR\n  a --> b\n```')
+        self.assertEqual(pageserver.system_notes(body.replace('```system.md', '````system.md').replace('```\nafter', '````\nafter')),
+                         '# Subtract\n\n```mermaid\nflowchart LR\n  a --> b\n```')
+        self.assertEqual(pageserver.system_notes('no notes'), '')
+
+
 if __name__ == '__main__':
     unittest.main()
