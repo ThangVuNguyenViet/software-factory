@@ -126,6 +126,26 @@ class Ask(Page):
         self.assertEqual(self.ask_thread()[-1], ('dispatcher', askpage.SENT_TO_GOD))
 
 
+class OutsideOrca(unittest.TestCase):
+    """The root cause of "Not sent": a page server runs outside an Orca terminal, where Orca refuses run-use (stable_pane_required) and
+    takes the send itself with --run. The refused bind is skipped, never the send."""
+    def test_a_bind_refused_for_want_of_a_terminal_still_sends_with_its_run(self):
+        from unittest import mock
+        from dispatcher import ledger, workers
+        calls = []
+
+        def orca(cmd, machine='local'):
+            calls.append(cmd[:2])
+            if cmd[1] == 'run-use':
+                raise workers.OrcaError('orca orchestration run-use --id run_1 --from bot:GOD: error: stable_pane_required: no stable pane')
+            return 'ok'
+        ref = ledger.WorkerRef(dispatch='ctx_aaaaaaaaaaaa', run='run_1', machine='local', role='build', step='build')
+        body = Path(self.id().replace('.', '_'))
+        with mock.patch.object(workers, '_orca', orca), mock.patch.object(workers, '_wake', lambda *a, **k: None):
+            self.assertIsNone(workers.send(ref, 'Review comment', body, task_id='a/b#7'))
+        self.assertEqual(calls, [['orchestration', 'run-use'], ['orchestration', 'send']])
+
+
 class GrillSession(unittest.TestCase):
     """A grill page with no handler: a Send past agent.handled waits on the worker, or on GOD when the server forwarded it there."""
     def test_sent_to_reads_the_sessions_events_and_where_the_server_forwarded(self):
