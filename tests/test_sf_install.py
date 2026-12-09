@@ -23,8 +23,7 @@ if sys.argv[1:3] == ['project', 'setups']:
 if sys.argv[1:3] == ['automations', 'list']:
     made = [json.loads(l) for l in open(log) if '"automations", "create"' in l]
     gone = [json.loads(l)[-1] for l in open(log) if '"automations", "remove"' in l]
-    have = [{'id': 'old-sync', 'name': 'GOD needs-you sync'}] if os.environ.get('FAKE_OLD_SYNC') else []
-    have += [{'id': f'a{i}', 'name': m[m.index('--name') + 1]} for i, m in enumerate(made)]
+    have = [{'id': f'a{i}', 'name': m[m.index('--name') + 1]} for i, m in enumerate(made)]
     print(json.dumps({'result': {'automations': [a for a in have if a['id'] not in gone]}}))
 '''
 
@@ -227,21 +226,6 @@ class Install(unittest.TestCase):
         self.assertTrue(cmd[cmd.index('--precheck') + 1].endswith('dream --pending'))
         self.assertIn('claude-sonnet-5-5', ' '.join(cmd))
         self.assertNotIn('GOD dream', self.run_install('--check').stdout)
-
-    def test_the_retired_needs_you_automation_is_removed_and_never_made_again(self):
-        god = self.home / '.orca' / 'bots' / 'god'
-        (god / '.pi' / 'extensions').mkdir(parents=True)
-        (god / '.pi' / 'extensions' / 'god-router.ts').write_text('watchNeedsYou')
-        os.environ['FAKE_OLD_SYNC'] = '1'
-        try:
-            self.assertIn('orca automation GOD needs-you sync: retired', self.run_install('--check').stdout)
-            self.run_install()
-            removed = [json.loads(l) for l in self.log.read_text().splitlines() if '"automations", "remove"' in l]
-            self.assertEqual(removed, [['automations', 'remove', '--id', 'old-sync']])
-            self.assertNotIn('needs-you sync', self.run_install('--check').stdout)
-            self.assertFalse(any('needs-you sync' in l for l in self.log.read_text().splitlines() if '"create"' in l))
-        finally:
-            del os.environ['FAKE_OLD_SYNC']
 
     def test_a_router_without_the_watch_is_reported(self):
         god = self.home / '.orca' / 'bots' / 'god'

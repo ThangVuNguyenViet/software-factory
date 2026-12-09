@@ -150,17 +150,14 @@ def subagent_package_items() -> List[Item]:
 
 def pi_provider_items(sf: Path) -> List[Item]:
     """Pi names Claude models one way, anthropic/ (owner, 9 Dec 2026); pi/one-provider says what differs and fixes it."""
-    tool = sf / 'pi' / 'one-provider'
-    if not tool.exists():
-        return []
-    done = subprocess.run([sys.executable, str(tool), '--check'], capture_output=True, text=True, check=False)
-    if not done.returncode:
+    tool = [sys.executable, str(sf / 'pi' / 'one-provider')]
+    done = subprocess.run([*tool, '--check'], capture_output=True, text=True, check=False) if Path(tool[1]).exists() else None
+    if not done or not done.returncode:
         return []
 
     def fix():
-        again = subprocess.run([sys.executable, str(tool)], capture_output=True, text=True, check=False)
-        if again.returncode != 1 or subprocess.run([sys.executable, str(tool), '--check'], capture_output=True, check=False).returncode:
-            raise RuntimeError((again.stderr or again.stdout).strip()[-300:])
+        if subprocess.run(tool, capture_output=True, check=False).returncode != 1 or subprocess.run([*tool, '--check'], capture_output=True, check=False).returncode:
+            raise RuntimeError(f'{tool[1]} left drift; run it by hand to see why')
     return [('pi providers', '; '.join((done.stdout or done.stderr).split('\n')).strip('; ')[:400], fix)]
 
 
@@ -181,14 +178,8 @@ def dream_command() -> list:
             '--prompt', f'Run `{dispatch} dream --brief` and do exactly what it prints. Open no PR.', '--enabled', '--json']
 
 
-# Retired (owner, 6 Dec 2026: it posted a "nudge: needs-you sync" line into GOD's chat every minute something changed). The sync runs in
-# GOD's router extension on a file watch (god/extensions/god-router.ts watchNeedsYou); a leftover automation of this name is removed.
-RETIRED = ('GOD needs-you sync',)
-
-
 def automation_items() -> List[Item]:
-    """On the Mac only (GOD's home is there): the nightly dream exists, once; a retired automation (RETIRED) does not, and the router
-    extension GOD runs carries the Needs-you watch that replaced it."""
+    """On the Mac only (GOD's home is there): the nightly dream exists, once, and the router extension GOD runs carries the Needs-you watch."""
     god = Path(os.environ.get('GOD_HOME') or '~/.orca/bots/god').expanduser()
     if not (god / '.pi' / 'extensions' / 'god-router.ts').exists():     # GOD's chat lives here (the Mac); brother-vm keeps only state
         return []
@@ -198,12 +189,6 @@ def automation_items() -> List[Item]:
     except (ValueError, AttributeError):
         return [('orca automation GOD dream', f'cannot list automations ({(done.stderr or done.stdout).strip()[:120]})', None)]
     out: List[Item] = []
-    for found in [a for a in listed if a.get('name') in RETIRED]:
-        def remove(found=found):
-            done = subprocess.run(['orca', 'automations', 'remove', '--id', str(found.get('id'))], capture_output=True, text=True, check=False)
-            if done.returncode:
-                raise RuntimeError((done.stderr or done.stdout).strip()[-300:])
-        out.append((f'orca automation {found.get("name")}', 'retired (it posted messages into GOD\'s chat; the router extension watches instead)', remove))
     if 'watchNeedsYou' not in (god / '.pi' / 'extensions' / 'god-router.ts').read_text():
         out.append(("GOD's router extension", 'has no Needs-you watch (run libexec/god-install, then start a new GOD chat session)', None))
     for name, why, command in ((DREAM_NAME, "nightly feedback into GOD's wiki", dream_command),):
