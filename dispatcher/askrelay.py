@@ -16,6 +16,7 @@ TYPES = 'ask,escalation,decision_gate,status'     # mail that needs a person, an
 WAITING = re.compile(r'^\s*waiting\b', re.I)
 WAIT_HOURS = 6
 STOPPED = re.compile(r'stopped without reporting|exited without reporting', re.I)
+CHAT = re.compile(r'\bstructworker_[0-9a-f-]{36}\b')    # "asked once" per chat too: each ask opens a new dispatch on it (9 Dec 2026)
 
 
 def _wait_file(state: Path, dispatch: str) -> Path:
@@ -72,7 +73,7 @@ def stop_verdict(state: Path, dispatch: Optional[str], text: str, now: Optional[
         return 'other'
     if progress_waiting(dispatch, now):
         return 'quiet'
-    return 'file' if _asked(state, dispatch, now) else 'ask'
+    return 'file' if any(_asked(state, d, now) for d in [dispatch, *CHAT.findall(text or '')[:1]]) else 'ask'
 
 
 def finished(ref, dispatch: Optional[str] = None) -> bool:
@@ -136,7 +137,7 @@ def unowned_ref(dispatch: str) -> 'ledger.WorkerRef':
     return ledger.WorkerRef(dispatch=dispatch, run=worker_show(dispatch).get('runId'), machine='local', role='', step='')
 
 
-def ask_stopped(state: Path, task, ref=None, dispatch: Optional[str] = None) -> bool:
+def ask_stopped(state: Path, task, ref=None, dispatch: Optional[str] = None, text: str = '') -> bool:
     """Ask a worker whose turn ended with no Waiting note whether it waits, is done or is stuck; its answer is a fact, a guess is not.
     A worker no task owns is named by its dispatch id (sf#877). False when the message could not be sent (its machine unreachable) or
     there is no worker to ask: the caller files the stop as before, so it is never lost."""
@@ -153,7 +154,8 @@ def ask_stopped(state: Path, task, ref=None, dispatch: Optional[str] = None) -> 
             ledger.heal_worker(task, healed)        # ADR 0045: the next message binds the right Run at once
     except (workers.OrcaError, OSError):
         return False
-    note_asked(state, ref.dispatch)
+    for asked in [ref.dispatch, *CHAT.findall(text)[:1]]:
+        note_asked(state, asked)
     return True
 
 
@@ -209,7 +211,7 @@ def relay(config, state: Path, mail: Optional[list] = None, on_escalation=None) 
             verdict = stop_verdict(state, ctx.group(0) if ctx else None, text)
             if verdict == 'quiet' or (verdict in ('ask', 'file') and finished(ref, ctx.group(0) if ctx else None)):
                 continue
-            if verdict == 'ask' and not waits_for_owner(task, config) and ask_stopped(state, task, ref, ctx.group(0) if ctx else None):
+            if verdict == 'ask' and not waits_for_owner(task, config) and ask_stopped(state, task, ref, ctx.group(0) if ctx else None, text):
                 continue
             if task is None and verdict in ('ask', 'file'):     # sf#877: a worker no task owns is GOD's to judge, never the fix path
                 continue

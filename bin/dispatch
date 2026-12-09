@@ -488,7 +488,10 @@ def request_pass(asked, config, state: Path = None) -> None:
             return None
 
     def tell(req):
-        workers._orca(['orchestration', 'send', *workers._env(req.machine), '--to', f'dispatch:{req.worker}', '--type', 'handoff', '--subject', f'{req.id} is still open',
+        # its Run bound and --on, as every worker message (workers._send): a bare send --environment was fenced every tick (sf#970, 9 Dec)
+        rec = workers.mac_record(req.worker)
+        workers._send(req.machine, (rec and rec.run) or workers.dispatcher_run(config, req.machine),
+                      ['--to', f'dispatch:{req.worker}', '--type', 'handoff', '--subject', f'{req.id} is still open',
                        '--body', f'You reported, but {req.id} is still open. Close it with your report (gh issue close {req.number} -R '
                        f'{req.repo} --comment "<report>"), or comment what is left.'])
 
@@ -1991,11 +1994,15 @@ def event_one(config, state: Path, text: str) -> tuple:
         return {'action': 'event', 'type': 'escalation', 'handled': True, 'dropped': True, 'why': 'the worker said it is waiting'}, False
     if mail['type'] == 'escalation':
         task, ref = frontdesk.owning(ledger.load(config.repos, config), mail['dispatch'])
+        refused = fixes.classify(text, ref.role if ref else '')
+        if refused is not None and refused.kind == 'model' and task is None:
+            # 9 Dec 2026: never asked (each ask opens one more failing dispatch on the chat); GOD's chat sees it, the fix is the model
+            return {'action': 'event', 'type': 'escalation', 'handled': False, 'why': refused.summary}, False
         if askrelay.waits_for_owner(task, config):    # #605: the task already waits on an owner page; a stopped worker is no news
             return {'action': 'event', 'type': 'escalation', 'handled': True, 'dropped': True}, False
         if verdict in ('ask', 'file') and askrelay.finished(ref, mail['dispatch']):     # sf#918: Orca shows its worker_done went out
             return {'action': 'event', 'type': 'escalation', 'handled': True, 'dropped': True, 'why': 'the worker finished'}, False
-        if verdict == 'ask' and askrelay.ask_stopped(state, task, ref, mail['dispatch']):
+        if verdict == 'ask' and askrelay.ask_stopped(state, task, ref, mail['dispatch'], text):
             # sf#656: a first silent stop asks the worker once; a second one, or an ask that could not be sent, files below.
             # sf#877: a worker no task owns (GOD's own) is asked the same way, by its dispatch id
             return {'action': 'event', 'type': 'escalation', 'handled': True, 'asked': True}, False

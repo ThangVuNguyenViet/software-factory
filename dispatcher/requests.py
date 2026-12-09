@@ -75,30 +75,40 @@ def is_lost(st, now: float) -> bool:
 def check_all(issues, status, restart, tell, say, now=None) -> list:
     """issues: (repo, issue) pairs; status(dispatch) -> workers.Status or None (Orca cannot say); restart(req, why) -> (new dispatch,
     its machine), or None when no machine has room (the next tick tries again);
-    tell(req) messages the worker; say(req, text) comments on the issue. status is asked with the Request (its worker and machine). One {'request', 'action'} per owner-request issue."""
+    tell(req) messages the worker; say(req, text) comments on the issue. status is asked with the Request (its worker and machine). One {'request', 'action'} per owner-request issue.
+    One request's error is its own row ('error', 'why'), never the pass's: on 9 Dec 2026 a fenced tell to sf#970's worker raised out of
+    the loop every tick, so the requests after it were never looked at and the restarts made before it were never logged."""
     now, out = now or time.time(), []
     for repo, issue in issues:
         if LABEL not in [l.get('name') for l in issue.get('labels') or []]:
             continue
-        req, action = Request(repo, issue), 'none'
-        st = status(req) if req.worker and not req.gave_up else None
-        if st is not None and st.state == 'succeeded' and not req.told:
-            tell(req)
-            say(req, f'{TOLD} Worker {req.worker} reported with this request still open: told to close it or say what is left.')
-            action = 'tell'
-        elif is_lost(st, now) and len(req.workers) > RESTARTS:
-            say(req, f'{GAVE_UP} {len(req.workers)} workers ended without closing this request; it stays open for GOD and the owner.')
-            action = 'give-up'
-        elif is_lost(st, now):
-            why = (f'Restarted by the dispatcher: worker {req.worker} ended with no report. Its workspace may hold work it never pushed '
-                   f'(`orca orchestration worker-show --dispatch {req.worker} --json`): carry it over before you redo anything.')
-            got = restart(req, why)
-            if got:
-                new, machine = got
-                say(req, f'{marker(new, machine)} Worker {req.worker} ended with no report; {new} takes over'
-                         + ('' if machine == 'local' else f' on {machine}') + '.')
-                action = 'restart'
-            else:
-                action = 'held'
-        out.append({'request': req.id, 'action': action, 'worker': req.worker})
+        req = Request(repo, issue)
+        try:
+            out.append(_check(req, status, restart, tell, say, now))
+        except Exception as err:        # noqa: BLE001 -- the next request is still checked
+            out.append({'request': req.id, 'action': 'error', 'worker': req.worker, 'why': f'{type(err).__name__}: {err}'[:400]})
     return out
+
+
+def _check(req, status, restart, tell, say, now) -> dict:
+    action = 'none'
+    st = status(req) if req.worker and not req.gave_up else None
+    if st is not None and st.state == 'succeeded' and not req.told:
+        tell(req)
+        say(req, f'{TOLD} Worker {req.worker} reported with this request still open: told to close it or say what is left.')
+        action = 'tell'
+    elif is_lost(st, now) and len(req.workers) > RESTARTS:
+        say(req, f'{GAVE_UP} {len(req.workers)} workers ended without closing this request; it stays open for GOD and the owner.')
+        action = 'give-up'
+    elif is_lost(st, now):
+        why = (f'Restarted by the dispatcher: worker {req.worker} ended with no report. Its workspace may hold work it never pushed '
+               f'(`orca orchestration worker-show --dispatch {req.worker} --json`): carry it over before you redo anything.')
+        got = restart(req, why)
+        if got:
+            new, machine = got
+            say(req, f'{marker(new, machine)} Worker {req.worker} ended with no report; {new} takes over'
+                     + ('' if machine == 'local' else f' on {machine}') + '.')
+            action = 'restart'
+        else:
+            action = 'held'
+    return {'request': req.id, 'action': action, 'worker': req.worker}

@@ -102,6 +102,11 @@ def package_folder(root: Path, file: str) -> Path:
     return root
 
 
+def js_pattern(name: str) -> str:
+    """A JavaScript RegExp that matches `name` as written: its pattern characters escaped, spaces left alone."""
+    return re.sub(r'[.*+?^${}()|[\]\\/]', lambda match: '\\' + match.group(0), name)
+
+
 def runner_for(root: Path, test: str) -> Optional[tuple]:
     """(argv, cwd): the command that runs one test and the folder it runs from, read from the test's package folder the way its own tests
     run; paths in argv are relative to cwd. None when no runner can be determined."""
@@ -124,7 +129,7 @@ def runner_for(root: Path, test: str) -> Optional[tuple]:
             return [sys.executable, str(Path(__file__).with_name('plugintest.py')), leaf], cwd
         pkg = cwd / 'package.json'
         if pkg.is_file() and 'vitest' in pkg.read_text(errors='replace'):
-            return ['npx', 'vitest', 'run', rel, '-t', leaf], cwd
+            return ['npx', 'vitest', 'run', rel, '-t', js_pattern(leaf)], cwd    # -t is a pattern: a name with ( ) must match itself
         return ['node', '--test', f'--test-name-pattern={re.escape(leaf)}', rel], cwd
     pubspec = cwd / 'pubspec.yaml'
     flutter = pubspec.is_file() and 'sdk: flutter' in pubspec.read_text(errors='replace')
@@ -169,11 +174,21 @@ def escaped_forms(name: str) -> list:
 def adding_commit(repo: str, base: str, head: str, file: str, name: str) -> Optional[str]:
     """The earliest commit of base..head that brings the test's name, or one of its source-escaped forms, into its file (git pickaxe)."""
     leaf = name.split('::')[-1]
-    found = set()
-    for form in escaped_forms(leaf):
-        done = subprocess.run(['git', '-C', repo, 'log', '--format=%H', f'-S{form}', f'{base}..{head}', '--', file],
-                              capture_output=True, text=True, check=False)
-        found.update(done.stdout.split())
+    def pickaxe(forms) -> set:
+        found = set()
+        for form in forms:
+            done = subprocess.run(['git', '-C', repo, 'log', '--format=%H', f'-S{form}', f'{base}..{head}', '--', file],
+                                  capture_output=True, text=True, check=False)
+            found.update(done.stdout.split())
+        return found
+    found = pickaxe(escaped_forms(leaf))
+    # A formatter may split a long name into adjacent string literals (Dart, paino PR #222): then its opening words, the longest
+    # run of at least four that a commit brings in, stand for it.
+    words = leaf.split(' ')
+    for cut in range(len(words) - 1, 3, -1):
+        if found:
+            break
+        found = pickaxe(escaped_forms(' '.join(words[:cut])))
     if not found:
         return None
     order = subprocess.run(['git', '-C', repo, 'rev-list', '--reverse', '--topo-order', f'{base}..{head}'], capture_output=True, text=True, check=False).stdout.split()

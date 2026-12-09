@@ -18,6 +18,9 @@ TAIL_LINES = 40
 NETWORK = re.compile(r'\b(?:ENOTFOUND|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN)\b(?:[^\n]*?\b((?:[a-z0-9-]+\.)+[a-z]{2,}))?', re.I)
 PROVIDER = re.compile(r'\b(?:HTTP |status |error )?(5\d\d)\b[^\n]*(?:overloaded|unavailable|bad gateway|internal server|gateway)|'
                       r'(?:overloaded|service unavailable|bad gateway)[^\n]*', re.I)
+# a model Pi cannot run refuses every message; asking its worker opens one more failing dispatch (9 Dec 2026: 110 asks in an hour)
+MODEL = re.compile(r"Model not found: \S+|No API key found for \S+", re.I)
+REFUSED = re.compile(r"didn't accept this message|providerRejected", re.I)
 NO_DONE = re.compile(r'(?:ended|stopped|exited|finished)\b[^\n]{0,40}without\b[^\n]{0,30}(?:worker_done|report)|without (?:sending |reporting )?worker_done', re.I)
 NOT_READY = re.compile(r'never[ -]ready|not ready|trust (?:prompt|this)|awaiting[ _]agent', re.I)
 START_REFUSED = re.compile(r'worker-start[^\n]*(?:refus|denied|rejected|failed)|(?:refus|denied)[^\n]*worker-start', re.I)
@@ -27,7 +30,7 @@ TICK = re.compile(r'tick (?:raised|crashed|failed)|Traceback \(most recent call 
 
 @dataclass(frozen=True)
 class Failure:
-    kind: str           # network | provider | no-worker-done | not-ready | start-refused | setup | tick-error
+    kind: str           # network | provider | model | no-worker-done | not-ready | start-refused | setup | tick-error
     key: str            # what tells two failures of the same kind apart (a host, a role, a message)
     transient: bool     # one automatic resume before it files
     factory: bool       # the cause is in the factory, so a fix worker may attempt it
@@ -56,6 +59,9 @@ def classify(text: str, role: str = '') -> Optional[Failure]:
         return Failure('network', host, True, False, f'network failure reaching {host}' if host else 'network failure')
     if PROVIDER.search(text):
         return Failure('provider', '5xx', True, False, 'provider error (5xx)')
+    model = MODEL.search(text) or REFUSED.search(text)
+    if model:
+        return Failure('model', _plain(model.group(0)), False, False, f'the worker\'s model refuses every message ({model.group(0)})')
     if NO_DONE.search(text):
         return Failure('no-worker-done', role, False, True, f'{role + " worker" if role else "worker"} ended without worker_done')
     if START_REFUSED.search(text):

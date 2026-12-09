@@ -13,6 +13,21 @@ from pathlib import Path
 WT_CAP = Path(__file__).resolve().parent.parent / 'libexec' / 'wt-cap'
 
 
+# Every fake Orca below answers `worktree ps` and `orchestration worker-list` first: from the files in $ORCA_PS and $ORCA_WORKERS when a
+# test sets them, else as an Orca with no agent and no worker would. wt-cap keeps every worktree when it cannot read them (9 Dec 2026).
+ORCA_STATE = ('if [ "$1 $2" = "worktree ps" ]; then [ -n "$ORCA_PS" ] && { cat "$ORCA_PS"; exit 0; }\n'
+              '  echo \'{"ok":true,"result":{"worktrees":[],"totalCount":0,"truncated":false,"hostScope":{"hostIds":["local"],"omittedHostIds":[]}}}\'; exit 0; fi\n'
+              'if [ "$1 $2" = "orchestration worker-list" ]; then [ -n "$ORCA_WORKERS" ] && { cat "$ORCA_WORKERS"; exit 0; }\n'
+              '  echo \'{"ok":true,"result":{"workers":[],"scope":{"source":"all"}}}\'; exit 0; fi\n')
+
+
+def fake_cli(path, body):
+    """Write an executable fake Orca at `path`: the agent and worker answers above, then `body` (sh, after its #! line)."""
+    Path(path).write_text('#!/bin/sh\n' + ORCA_STATE + body)
+    Path(path).chmod(0o755)
+    return Path(path)
+
+
 def git(cwd, *a):
     subprocess.run(['git', '-c', 'user.email=t@t', '-c', 'user.name=t', *a], cwd=cwd, check=True, capture_output=True)
 
@@ -57,8 +72,7 @@ class Fixture(unittest.TestCase):
         status, out = self.ORCA[answer]
         fake = Path(self.tmp.name) / f'orca-{answer}'
         if not fake.exists():
-            fake.write_text(f"#!/bin/sh\ncat <<'EOF'\n{out}\nEOF\nexit {status}\n")
-            fake.chmod(0o755)
+            fake_cli(fake, f"cat <<'EOF'\n{out}\nEOF\nexit {status}\n")
         return fake
 
     def worktree(self, name, push=True, branch=None):
@@ -116,7 +130,8 @@ class WtCap(Fixture):
 
     def test_orca_failure_falls_back_to_git(self):
         p = self.worktree('done')
-        env = dict(os.environ, WT_CAP_GH=str(self.gh), MERGED_BRANCH='done', WT_CAP_ORCA=shutil.which('false'))
+        failing = fake_cli(Path(self.tmp.name) / 'orca-rm-fails', 'exit 1\n')     # reads agents and workers, refuses `worktree rm`
+        env = dict(os.environ, WT_CAP_GH=str(self.gh), MERGED_BRANCH='done', WT_CAP_ORCA=str(failing))
         out = subprocess.run([sys.executable, str(WT_CAP), '--repo', str(self.repo), '--orca'], capture_output=True, text=True, env=env).stdout
         self.assertIn('deleted', out)
         self.assertFalse(p.exists())
@@ -356,10 +371,7 @@ class Orphans(Fixture):
         answer['result']['totalCount'] = len(paths) + 1
         answer['result']['truncated'] = truncated
         listing.write_text(json.dumps(answer))
-        fake = Path(self.tmp.name) / 'orca-lister'
-        fake.write_text(f'#!/bin/sh\n[ "$2" = list ] && cat "{listing}" && exit 0\nexit 1\n')
-        fake.chmod(0o755)
-        return fake
+        return fake_cli(Path(self.tmp.name) / 'orca-lister', f'[ "$2" = list ] && cat "{listing}" && exit 0\nexit 1\n')
 
     def age(self, path, days):
         """Set every file of the worktree and of its git folder (HEAD reflog, index) to `days` ago."""
@@ -507,8 +519,7 @@ class WslOrca(Fixture):
     def managed_cli(self, script):
         cli = Path(self.tmp.name) / 'Roaming' / 'orca' / 'wsl-managed-cli' / 'abc123' / 'orca-ide'
         cli.parent.mkdir(parents=True)
-        cli.write_text(script)
-        cli.chmod(0o755)
+        fake_cli(cli, script)
         return str(Path(self.tmp.name) / 'Roaming' / 'orca' / 'wsl-managed-cli' / '*' / 'orca-ide')
 
     @staticmethod
@@ -522,18 +533,19 @@ class WslOrca(Fixture):
     def test_with_no_orca_on_path_the_managed_orca_ide_removes_the_worktree_and_its_session(self):
         p = self.worktree('done')
         log = Path(self.tmp.name) / 'log'
-        where = self.managed_cli(f'#!/bin/sh\n[ "$2" = rm ] || exit 1\necho "$@" > "{log}"\ngit -C "{self.repo}" worktree remove "${{4#path:}}"\n')
+        where = self.managed_cli(f'[ "$2" = rm ] || exit 1\necho "$@" > "{log}"\ngit -C "{self.repo}" worktree remove "${{4#path:}}"\n')
         out = self.run_bare(merged='done', WT_CAP_WSL_ORCA=where).stdout
         self.assertIn(f'deleted {p} (done) and its Orca session', out)
         self.assertIn(f'worktree rm --worktree path:{p}', log.read_text())
 
-    def test_with_no_orca_cli_at_all_git_removes_the_worktree_and_the_run_does_not_crash(self):
+    def test_with_no_orca_cli_at_all_the_worktree_is_kept_and_the_run_does_not_crash(self):
+        # with no Orca to ask, nobody can say no agent runs there (9 Dec 2026), so it stays
         p = self.worktree('done')
         done = self.run_bare(merged='done')
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertNotIn('Traceback', done.stderr)
-        self.assertIn(f'deleted {p} (done)', done.stdout)
-        self.assertFalse(p.exists())
+        self.assertIn(f'refuse {p} (done): Orca state unknown', done.stdout)
+        self.assertTrue(p.exists())
 
     def test_wsl_paths_in_orcas_list_name_the_main_checkout_so_orphans_are_judged(self):
         listed, orphan = self.orphan('listed'), self.orphan('orphan')
@@ -545,7 +557,7 @@ class WslOrca(Fixture):
         answer['result']['worktrees'] = [dict(row, path=self.unc(x)) for x in (self.repo, listed)]
         answer['result']['totalCount'] = 2
         listing.write_text(json.dumps(answer))
-        where = self.managed_cli(f'#!/bin/sh\n[ "$2" = list ] && cat "{listing}" && exit 0\nexit 1\n')
+        where = self.managed_cli(f'[ "$2" = list ] && cat "{listing}" && exit 0\nexit 1\n')
         out = self.run_bare('--save-leftovers', str(Path(self.tmp.name) / 'keep'), WT_CAP_WSL_ORCA=where).stdout
         self.assertNotIn('orphans not judged', out)
         self.assertFalse(orphan.exists(), out)
@@ -640,6 +652,103 @@ class Critics(Fixture):
                              env=self.env(MERGED_PRS='860')).stdout
         self.assertTrue(p.exists())
         self.assertIn('no --save-leftovers', out)
+
+
+
+class LiveAgents(Fixture):
+    """9 Dec 2026: wt-cap deleted lancetfish at 16:02 while worker ctx_b6e6b629e148, its PR #978 just merged, waited at its prompt on a
+    watch, and Orca closed the worker as lost; ctx_e134daf560b4 (char, PR #992) went the same way. A worktree with a live Orca agent or
+    an unsettled worker stays, whatever its PR. The Orca answers are a capture of that shape (tests/fixtures/orca-live-agents.json)."""
+
+    CAPTURED = json.loads((Path(__file__).parent / 'fixtures' / 'orca-live-agents.json').read_text())
+
+    def orca_state(self, path, agent='done', worker='ready', liveness='live', host='local', ps_ok=True, scope='all'):
+        """Orca's answers for one workspace at `path`: its agent in state `agent` (None: no agent), its worker in state `worker` (None: none)."""
+        ps, workers = json.loads(json.dumps(self.CAPTURED['ps'])), json.loads(json.dumps(self.CAPTURED['workers']))
+        row = ps['result']['worktrees'][0]
+        row['path'] = str(path)
+        row['agents'] = [dict(row['agents'][0], state=agent, mainAgent={'state': agent})] if agent else []
+        w = workers['result']['workers'][0]
+        workers['result']['workers'] = [dict(w, workspace=f'{w["workspace"].partition("::")[0]}::{path}', state=worker, liveness=liveness,
+                                             host=host, **({'outcome': 'in_progress'} if worker == 'ready' else {}))] if worker else []
+        workers['result']['scope'] = {'source': scope}
+        files = {}
+        for name, answer in (('ps', ps if ps_ok else {'ok': False, 'error': {'code': 'runtime_unavailable'}}), ('workers', workers)):
+            files[name] = Path(self.tmp.name) / f'orca-{name}.json'
+            files[name].write_text(json.dumps(answer))
+        return {'ORCA_PS': str(files['ps']), 'ORCA_WORKERS': str(files['workers'])}
+
+    def cap(self, state, *args, merged='done'):
+        return subprocess.run([sys.executable, str(WT_CAP), '--repo', str(self.repo), '--orca', *args], capture_output=True, text=True,
+                              env=self.env(merged, **state)).stdout
+
+    def test_a_merged_worktree_whose_worker_waits_at_its_prompt_is_kept(self):
+        p = self.worktree('done')
+        out = self.cap(self.orca_state(p, agent='done', worker='ready'))
+        self.assertTrue(p.exists(), out)
+        self.assertIn(f'refuse {p} (done): Orca worker ctx_dac084ef4b4f runs', out)
+
+    def test_a_merged_worktree_with_an_agent_at_work_and_no_worker_is_kept(self):
+        p = self.worktree('done')
+        out = self.cap(self.orca_state(p, agent='working', worker=None))
+        self.assertTrue(p.exists(), out)
+        self.assertIn('Orca agent working', out)
+
+    def test_a_merged_worktree_whose_worker_finished_goes(self):
+        for worker in ('succeeded', 'failed', 'stopped'):
+            with self.subTest(worker=worker):
+                p = self.worktree(f'done-{worker}')
+                out = self.cap(self.orca_state(p, agent='done', worker=worker), merged=f'done-{worker}')
+                self.assertFalse(p.exists(), out)
+
+    def test_a_worker_whose_terminal_exited_or_on_another_machine_does_not_hold_it(self):
+        for name, state in (('exited', {'liveness': 'exited'}), ('remote', {'host': 'runtime:b64a5c73'})):
+            with self.subTest(name):
+                p = self.worktree(name)
+                out = self.cap(self.orca_state(p, agent=None, **state), merged=name)
+                self.assertFalse(p.exists(), out)
+
+    def test_a_worker_whose_liveness_orca_cannot_verify_keeps_it(self):
+        p = self.worktree('done')
+        out = self.cap(self.orca_state(p, agent=None, liveness='unverifiable'))
+        self.assertTrue(p.exists(), out)
+
+    def test_a_worker_orca_names_by_its_wsl_path_keeps_it(self):
+        p = self.worktree('done')
+        out = self.cap(self.orca_state(WslOrca.unc(p), agent=None))
+        self.assertTrue(p.exists(), out)
+
+    def test_when_orca_cannot_say_who_runs_where_nothing_goes(self):
+        for name, state in (('ps-fails', {'ps_ok': False}), ('one-run-only', {'scope': 'bound'})):
+            with self.subTest(name):
+                p = self.worktree(name)
+                out = self.cap(self.orca_state(Path(self.tmp.name) / 'elsewhere', **state), merged=name)
+                self.assertTrue(p.exists(), out)
+                self.assertIn('Orca state unknown', out)
+
+    def test_a_finished_critic_and_an_old_orphan_with_a_live_worker_stay(self):
+        critic = Path(self.tmp.name) / 'critic-861-abc1234'
+        git(self.repo, 'worktree', 'add', '--detach', str(critic))
+        orphan = Orphans.orphan(self, 'orphan')
+        Orphans.age(self, orphan, 8)
+        self.gh.write_text('#!/bin/sh\n[ "$1 $2" = "pr view" ] && { echo \'{"state":"MERGED"}\'; exit 0; }\necho "[]"\n')
+        state = self.orca_state(critic, agent='working')
+        ps = json.loads(Path(state['ORCA_PS']).read_text())
+        listed = json.loads(json.dumps(ps['result']['worktrees'][0]))
+        ps['result']['worktrees'] += [dict(listed, path=str(self.repo), agents=[])]
+        Path(state['ORCA_PS']).write_text(json.dumps(ps))
+        listing = Path(self.tmp.name) / 'orca-list.json'
+        listing.write_text(json.dumps({'ok': True, 'result': {'worktrees': [{'path': str(self.repo)}, {'path': str(critic)}], 'truncated': False}}))
+        workers = json.loads(Path(state['ORCA_WORKERS']).read_text())
+        workers['result']['workers'].append(dict(workers['result']['workers'][0], workspace=f'x::{orphan}'))
+        Path(state['ORCA_WORKERS']).write_text(json.dumps(workers))
+        orca = fake_cli(Path(self.tmp.name) / 'orca-lister', f'[ "$2" = list ] && cat "{listing}" && exit 0\nexit 1\n')
+        out = subprocess.run([sys.executable, str(WT_CAP), '--repo', str(self.repo), '--orca', '--save-leftovers', str(Path(self.tmp.name) / 'keep')],
+                             capture_output=True, text=True, env=self.env(WT_CAP_ORCA=str(orca), **state)).stdout
+        self.assertTrue(critic.exists(), out)
+        self.assertTrue(orphan.exists(), out)
+        self.assertIn('Orca agent working', out)
+        self.assertIn('orphan, Orca worker', out)
 
 
 if __name__ == '__main__':

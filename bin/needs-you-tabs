@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+"""needs-you-tabs: every page that waits on the owner is open, and answering, in one Chrome window kept for those pages only.
+
+The owner, 9 Dec 2026: "let's have a separated Chrome session window, only for html need me pages"; "ticker on X seconds: making sure
+those need me actually on those Chrome tabs, and making sure none of those Chrome tabs' servers are down"; "making sure that there is no
+one sweeping an on going in progress server".
+
+One pass (launchd com.software-factory.needs-you-tabs runs it every 15 seconds):
+  1. The pages: every local link (localhost / 127.0.0.1) in the question of an Orca item in Needs you, for the bots GOD and Factory.
+  2. Each page must answer. One that does not is served again: the one page server (launchd com.software-factory.pages, localhost:8765)
+     is restarted. It serves every page, a grill session on another machine included, with no tunnel and no server of the page's own
+     (ADR 0046, sf#953), so a link to any other port is logged as dead and left to the minute check, which relinks the item.
+  3. The window: a Chrome of its own (--user-data-dir ~/.needs-you-chrome, DevTools on 127.0.0.1:9333), started in the background.
+     It holds exactly the Needs-you pages: a missing one is opened, a page no longer waiting is closed, a tab showing Chrome's error page
+     or whose server was just started again is reloaded.
+Plain code, no model call. Log: ~/.orca/bots/god/needs-you-tabs.log (one JSON line per change).
+
+  needs-you-tabs            one pass
+  needs-you-tabs --dry-run  say what it would do
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+HOME = Path.home()
+STATE = HOME / '.orca' / 'bots' / 'god'
+LOG = STATE / 'needs-you-tabs.log'
+BOTS = ('GOD', 'Factory')
+DEVTOOLS = 9333
+PROFILE = HOME / '.needs-you-chrome'
+PAGES_LABEL = 'com.software-factory.pages'
+PAGES_PORT = 8765
+LINK = re.compile(r'https?://(?:localhost|127\.0\.0\.1):\d+[^\s)\]"\'<>\\]*')
+DRY = '--dry-run' in sys.argv
+
+
+def log(**row):
+    row['at'] = time.strftime('%Y-%m-%dT%H:%M:%S')
+    line = json.dumps(row)
+    if DRY:
+        print(line)
+        return
+    with LOG.open('a') as f:
+        f.write(line + '\n')
+
+
+def run(cmd, timeout=20):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ''
+
+
+def norm(url: str) -> str:
+    u = urllib.parse.urlsplit(url.replace('://localhost:', '://127.0.0.1:'))
+    return f'{u.scheme}://{u.netloc}{u.path.rstrip("/") or "/"}'
+
+
+def wanted() -> dict:
+    """norm(url) -> {url, item, bot} for every Needs-you item's local page link."""
+    out = {}
+    for bot in BOTS:
+        try:
+            items = json.loads(run(['orca', 'bot', 'item', 'list', '--bot', bot, '--json']) or '{}')['result']['items']
+        except (ValueError, KeyError, TypeError):
+            continue
+        for item in items:
+            if item.get('status') != 'needs_you':
+                continue
+            text = ' '.join(str(item.get(k) or '') for k in ('question', 'description'))
+            for url in dict.fromkeys(m.rstrip('.,') for m in LINK.findall(text)):
+                out.setdefault(norm(url), {'url': url.replace('://localhost:', '://127.0.0.1:'), 'item': item['number'], 'bot': bot,
+                                          'prs': [l['ref'] for l in item.get('links') or [] if l.get('kind') == 'pr' and l.get('ref')]})
+    return out
+
+
+def answers(url: str) -> bool:
+    """Two tries, 10 s each, 3 s apart: a busy server is not a dead one, and restarting it would cut off the owner mid-page."""
+    if answers_once(url):
+        return True
+    time.sleep(3)
+    return answers_once(url)
+
+
+def answers_once(url: str) -> bool:
+    try:
+        req = urllib.request.Request(url, method='GET')
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status < 500
+    except urllib.error.HTTPError as e:
+        return e.code < 500
+    except Exception:  # noqa: BLE001 -- refused, reset, timeout: the page does not answer
+        return False
+
+
+def port_of(url: str) -> int:
+    return urllib.parse.urlsplit(url).port or 80
+
+
+def revive(url: str) -> bool:
+    """Start the page server again when the page is one of its pages. True when it answers afterwards."""
+    if port_of(url) != PAGES_PORT:
+        log(action='dead', url=url, why=f'only the page server on {PAGES_PORT} serves pages (ADR 0046)')
+        return False
+    log(action='restart', server=PAGES_LABEL, url=url)
+    if not DRY:
+        run(['launchctl', 'kickstart', '-k', f'gui/{os.getuid()}/{PAGES_LABEL}'])
+    for _ in range(20):
+        if DRY or answers(url):
+            return True
+        time.sleep(0.5)
+    log(action='dead', url=url, why='started again but does not answer')
+    return False
+
+
+def devtools(path: str, method='GET'):
+    req = urllib.request.Request(f'http://127.0.0.1:{DEVTOOLS}{path}', method=method)
+    with urllib.request.urlopen(req, timeout=4) as r:
+        body = r.read()
+    return json.loads(body) if body.strip().startswith((b'[', b'{')) else body
+
+
+def chrome() -> bool:
+    """The Needs-you Chrome answers on its DevTools port; started in the background when it does not."""
+    try:
+        devtools('/json/version')
+        return True
+    except Exception:  # noqa: BLE001
+        pass
+    log(action='chrome-start', profile=str(PROFILE))
+    if DRY:
+        return False
+    PROFILE.mkdir(exist_ok=True)
+    subprocess.run(['open', '-g', '-n', '-a', 'Google Chrome', '--args', f'--user-data-dir={PROFILE}',
+                    f'--remote-debugging-port={DEVTOOLS}', '--no-first-run', '--no-default-browser-check', 'about:blank'], check=False)
+    for _ in range(30):
+        try:
+            devtools('/json/version')
+            return True
+        except Exception:  # noqa: BLE001
+            time.sleep(0.5)
+    log(action='chrome-dead', why='DevTools did not answer')
+    return False
+
+
+def landing(url: str):
+    """Where the page lands after its redirects (the dispatcher's ask server sends a page on to its own port); None when unknown now."""
+    try:
+        with urllib.request.urlopen(url, timeout=10) as r:
+            return r.geturl()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def finished(url: str):
+    """A grill page whose session says finished (its spec approved): the dict grill-with-ui keeps there, else None."""
+    base = url if url.endswith('/') else url + '/'
+    try:
+        with urllib.request.urlopen(base + 'state', timeout=4) as r:
+            got = json.loads(r.read())
+        return got.get('finished') or None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def settled_pr(page: dict):
+    """'merged' or 'closed' when a PR the item links is no longer open: nothing on its page waits on the owner."""
+    for ref in page.get('prs') or []:
+        repo, _, n = ref.partition('#')
+        state = run(['gh', 'pr', 'view', n, '-R', repo, '--json', 'state', '-q', '.state']).strip().lower()
+        if state in ('merged', 'closed'):
+            return f'PR {ref} is {state}'
+    return None
+
+
+def told_lately(item: int) -> bool:
+    try:
+        lines = LOG.read_text().splitlines()[-2000:]
+    except OSError:
+        return False
+    for line in reversed(lines):
+        row = json.loads(line)
+        if row.get('action') == 'finished' and row.get('item') == item:
+            return time.time() - time.mktime(time.strptime(row['at'], '%Y-%m-%dT%H:%M:%S')) < 1800
+    return False
+
+
+def main() -> int:
+    pages = wanted()
+    for key in list(pages):
+        page = pages[key]
+        done = finished(page['url'])
+        why = f'its session finished at {done.get("at", "?")}' if done is not None else settled_pr(page)
+        if why is None:
+            continue
+        pages.pop(key)          # nothing waits on the owner there: no tab
+        if told_lately(page['item']):
+            continue
+        log(action='finished', url=page['url'], item=page['item'], bot=page['bot'], why=why)
+        if not DRY:
+            run(['orca', 'orchestration', 'send', '--to', f'bot:{page["bot"]}', '--type', 'handoff', '--item', str(page['item']),
+                 '--subject', f'Item {page["item"]}: nothing on its page waits on the owner', '--body',
+                 f'Item {page["item"]} is in Needs you, but {why} ({page["url"]}). Move it out of Needs you to what is true now '
+                 '(done, or in progress for the next step), with a one-line note.'])
+    revived = set()
+    for key, page in pages.items():
+        if not answers(page['url']):
+            log(action='down', url=page['url'], item=page['item'], bot=page['bot'])
+            if revive(page['url']):
+                revived.add(key)
+    unsure = False
+    for key in list(pages):
+        final = landing(pages[key]['url'])
+        if final is None:
+            unsure = True       # tabs stay as they are this pass: a tab may be this page at its landing address
+            continue
+        if norm(final) != key:
+            pages[norm(final)] = dict(pages.pop(key), url=final)
+    if not chrome():
+        return 1
+    tabs = [t for t in devtools('/json/list') if t.get('type') == 'page']
+    seen = set()
+    for tab in tabs:
+        url = tab.get('url', '')
+        key = norm(url) if url.startswith('http') else ''
+        broken = url.startswith('chrome-error://')
+        if key in pages and key not in seen and not broken and key not in revived:
+            seen.add(key)
+            continue
+        if key in pages and key not in seen and key in revived:
+            seen.add(key)
+            log(action='reload', url=url)
+            if not DRY:
+                devtools(f'/json/close/{tab["id"]}')
+                devtools(f'/json/new?{urllib.parse.quote(pages[key]["url"], safe="")}', 'PUT')
+            continue
+        if url in ('about:blank', 'chrome://newtab/') and len(tabs) == 1:
+            continue
+        if unsure and not broken:
+            continue
+        if broken:
+            # an error page: its page is reopened below when it still waits on the owner
+            pass
+        log(action='close', url=url)
+        if not DRY:
+            devtools(f'/json/close/{tab["id"]}')
+    for key, page in pages.items():
+        if key not in seen and not (unsure and urllib.parse.urlsplit(page['url']).port not in {urllib.parse.urlsplit(t.get('url', '')).port for t in tabs}):
+            log(action='open', url=page['url'], item=page['item'], bot=page['bot'])
+            if not DRY:
+                devtools(f'/json/new?{urllib.parse.quote(page["url"], safe="")}', 'PUT')
+    if not pages and not DRY:
+        try:
+            if not [t for t in devtools('/json/list') if t.get('type') == 'page']:
+                devtools('/json/new?about:blank', 'PUT')
+        except Exception:  # noqa: BLE001
+            pass
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
