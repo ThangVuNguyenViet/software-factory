@@ -189,7 +189,7 @@ def waits_for_owner(task, config) -> bool:
     return task.stopped or bool(page and step.gate not in task.approvals and task.artifacts.get(page))
 
 
-def relay(config, state: Path, mail: Optional[list] = None, argv: Optional[list] = None, on_escalation=None) -> list:
+def relay(config, state: Path, mail: Optional[list] = None, on_escalation=None) -> list:
     """A question in the loop's mail becomes a one-question page (askpage) with its options, recommended first, and a text box; the owner's
     answer goes back as `orchestration reply`. An escalation is not a question for the owner: `on_escalation(task, ref, text)` files it
     on the fix-task path (dropped when the task waits on a page). Returns [(task id, first line)] for the questions."""

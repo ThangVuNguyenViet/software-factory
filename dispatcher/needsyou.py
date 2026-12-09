@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import json
 import time
+import urllib.parse
 from pathlib import Path
 from typing import Optional
 
-from . import askpage, frontdesk, ledger, reviewsession
+from . import askpage, frontdesk, ledger
 
 NUDGE = 'nudge: needs-you sync'      # the retired automation's prompt; GOD's router drops a leftover one
 
@@ -28,13 +29,6 @@ def mirrored(state) -> dict:
         return {}
 
 
-def _base(state) -> str:
-    try:
-        return json.loads((Path(state) / 'ask-server.json').read_text()).get('url', '')
-    except (OSError, ValueError):
-        return ''
-
-
 def line(entry: dict) -> str:
     """One line, ADR 0016: what waits, never the question list (the page holds the content)."""
     what = entry.get('what') or 'your answer'
@@ -45,48 +39,29 @@ def line(entry: dict) -> str:
     return text[:200]
 
 
-def _sessions_by_url(state) -> dict:
-    """The review pages served now, url -> session folder (a merge gate's waiting entry names only its url)."""
-    try:
-        return {r['url']: r['session'] for r in reviewsession.current(Path(state)) if r.get('url') and r.get('session')}
-    except (OSError, ValueError, KeyError):
-        return {}
-
-
-def lasting(state, url: str, session=None, base: str = '', by_url: Optional[dict] = None) -> str:
-    """The link that goes on the item: the ask server's page/... link for a page this Mac can serve again, so the link outlives the page's
-    own server (owner, 9 Dec 2026: items 364-370 linked ports nothing listened on); else the page's url as it is."""
-    if not base:
-        return url
-    if url.startswith('ask/'):
-        return base + url
-    rel = reviewsession.stable_path(Path(state), session or (by_url or {}).get(url))
-    return base + rel if rel else url
-
-
 PAGES = 'http://localhost:8765'      # the one page server (ADR 0046; owner, 9 Dec 2026: every owner link on localhost:8765)
 
 
 def page_link(entry: dict, task: Optional[str]) -> str:
     """The fixed address of the page on the one page server: its task's page, or the question page. '' for a page with neither."""
     if entry.get('ask') or (entry.get('url') or '').startswith('ask/'):
-        return f'{PAGES}/ask/{entry["url"]}' if entry.get('url') else ''
+        return f'{PAGES}/{entry["url"].rstrip("/")}/' if entry.get('url') else ''
     gate = (entry.get('key') or '').split(':', 1)[0]
     if task and '#' in task and gate in ('grill', 'merge', 'prototype'):
         return f'{PAGES}/w/{task.replace("#", "/")}/{gate}/'
+    if entry.get('session') and entry.get('key'):       # a page a session put up with no gate behind it (`dispatch page`)
+        return f'{PAGES}/page/{urllib.parse.quote(entry["key"], safe="")}/'
     return ''
 
 
 def desired(state) -> dict:
     out = {}
-    base = _base(state)
-    by_url = _sessions_by_url(state)
     for e in askpage.waiting(state)['items']:
         if e.get('sent'):       # the owner sent on its page: it waits on the worker or GOD, not on him (owner, 8 Dec 2026)
             continue
         task = e.get('task') or _task_of_ask(state, e['key'])
         out[e['key']] = {'key': e['key'], 'task': task, 'title': e.get('title', ''), 'line': line(e),
-                         'url': page_link(e, task) or lasting(state, e.get('url') or '', e.get('session'), base, by_url)}
+                         'url': page_link(e, task) or e.get('url') or ''}
     return out
 
 

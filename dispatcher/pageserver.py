@@ -11,12 +11,12 @@ passed through to the server that holds its Send and buttons (GOD's waiting list
 from __future__ import annotations
 
 import html
-import http.client
 import json
 import mimetypes
 import os
 import re
 import subprocess
+import sys
 import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -163,22 +163,15 @@ def _pick(ref: str, gate: str = '') -> list:
     return [i for i in rows if i['key'] == f'{gate}:{ref}'] if gate else rows
 
 
-def old_target(ref: str, gate: str = '') -> Optional[str]:
-    """Where the old page of task `ref` (owner/repo#n), at `gate` when named, is served now: a review session's own server."""
-    for i in _pick(ref, gate):
-        return i['url']
-    return None
-
-
 def local_session(ref: str, gate: str = '') -> Optional['grillpages.Session']:
     """The grill-with-ui session of task `ref` (at `gate` when named), on this Mac or another machine: served here, with no server of
-    its own. A page with no session folder (a review page the dispatcher serves) is passed through to its server instead."""
+    its own. A review page's session is the dispatcher's (reviewsession.current)."""
     for i in _pick(ref, gate):
         if i.get('session'):
             s = grillpages.Session(i['session'], i.get('machine') or 'local', i['key'])
             if s.exists('state.json'):
                 return s
-    return None
+    return review_session(ref) if gate in ('', 'merge') else None
 
 
 def deliver_all(log=print) -> None:
@@ -195,11 +188,37 @@ def deliver_all(log=print) -> None:
             log(json.dumps({'task': i['task'], 'action': 'error', 'why': f'{type(err).__name__}: {err}'[:300]}))
 
 
-def ask_target() -> Optional[str]:
-    try:
-        return json.loads((GOD / 'ask-server.json').read_text()).get('url')
-    except (OSError, ValueError):
+def hook_argv() -> list:
+    """The dispatcher's `page-event`, run on every Send of a page it owns (dispatch page_hook)."""
+    return [sys.executable, str(ROOT / 'bin' / 'dispatch'), '--state', str(GOD), 'page-event']
+
+
+def review_session(ref: str) -> Optional['grillpages.Session']:
+    from . import reviewsession
+    for row in reviewsession.current(GOD):
+        if row.get('task') == ref and Path(row['session'], 'state.json').exists():
+            return grillpages.Session(row['session'], 'local', f'merge:{ref}')
+    return None
+
+
+def ask_session(ask_id: str) -> Optional['grillpages.Session']:
+    """A one-question page: its grill-with-ui session, made on first open with the dispatcher's handler."""
+    from . import askgrill, askpage, reviewsession
+    ask = askpage.load(GOD, ask_id)
+    if not ask:
         return None
+    session = askgrill.create(GOD, ask)
+    if not (session / 'on-send.json').exists():
+        reviewsession.set_hook(session, hook_argv(), {'kind': 'ask', 'ask': ask_id})
+    return grillpages.Session(session, 'local', ask_id)
+
+
+def owner_page(key: str) -> Optional['grillpages.Session']:
+    from . import askpage
+    for row in askpage.open_pages(GOD):
+        if row.get('key') == key:
+            return grillpages.Session(row['session'], 'local', key)
+    return None
 
 
 def waiting_list(repos) -> str:
@@ -210,46 +229,26 @@ def waiting_list(repos) -> str:
         except RuntimeError:
             continue
     items = ''.join(f'<li><a href="/t/{t.repo}/{t.number}">{html.escape(t.id)}</a> {html.escape(t.title)} · {t.state}</li>' for t in rows)
-    items += ''.join(f'<li><a href="/w/{html.escape(i["task"].replace("#", "/"))}/">{html.escape(i["task"])}</a> '
+    items += ''.join(f'<li><a href="/w/{html.escape(i["task"].replace("#", "/"))}/{html.escape(i["key"].split(":", 1)[0])}/">{html.escape(i["task"])}</a> '
                      f'{html.escape((i.get("title") or "")[:120])} · {html.escape(i.get("what") or "")}</li>' for i in old_pages())
-    items += '<li><a href="/ask/">One-question pages</a></li>' if ask_target() else ''
+    from . import askpage
+    items += ''.join(f'<li><a href="/ask/{html.escape(a["id"])}/">{html.escape((a.get("title") or a["question"])[:120])}</a></li>'
+                     for a in askpage.open_asks(GOD))
+    items += ''.join(f'<li><a href="/page/{urllib.parse.quote(r["key"], safe="")}/">{html.escape(r.get("title") or r["key"])}</a></li>'
+                     for r in askpage.open_pages(GOD))
     return f'<!doctype html><meta charset="utf-8"><title>Waiting on you</title><ul>{items or "<li>Nothing waits on you.</li>"}</ul>'
-
-
-def relay(handler, target: str, rest: str, prefix: str) -> None:
-    """Pass a request through to the page's own server at `target`, under our `prefix`: the Host it expects, no Origin (a same-machine
-    caller), and its pages' absolute paths (grill-with-ui's withToken("/state")) rewritten under the prefix."""
-    u = urllib.parse.urlsplit(target)
-    base = u.path.rstrip('/')
-    body = handler.rfile.read(int(handler.headers.get('Content-Length') or 0)) if handler.command == 'POST' else None
-    headers = {k: v for k, v in handler.headers.items() if k.lower() not in ('host', 'origin', 'referer', 'content-length', 'accept-encoding', 'connection')}
-    conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=60)
-    try:
-        conn.request(handler.command, f'{base}/{rest}', body=body, headers={**headers, 'Host': u.netloc})
-        r = conn.getresponse()
-        data = r.read()
-    except OSError as err:
-        return handler._send(502, f'The page server at {target} does not answer: {err}'.encode())
-    finally:
-        conn.close()
-    kind = r.getheader('Content-Type') or 'application/octet-stream'
-    if kind.startswith('text/html'):
-        text = data.decode('utf-8', 'replace')
-        text = text.replace('withToken("/', f'withToken("{prefix}/').replace('withToken(`/', f'withToken(`{prefix}/')
-        if base:
-            text = text.replace(f'"{base}/', f'"{prefix}/').replace(f"'{base}/", f"'{prefix}/")
-        data = text.encode()
-    handler.send_response(r.status)
-    for k, v in r.getheaders():
-        if k.lower() in ('content-type', 'cache-control', 'content-security-policy', 'location'):
-            handler.send_header(k, v.replace(target.rstrip('/'), prefix) if k.lower() == 'location' else v)
-    handler.send_header('Content-Length', str(len(data)))
-    handler.end_headers()
-    handler.wfile.write(data)
 
 
 class Handler(BaseHTTPRequestHandler):
     repos: tuple = ()
+
+    def _send(self, code: int, body: bytes, kind: str = 'text/html; charset=utf-8') -> None:
+        self.send_response(code)
+        self.send_header('Content-Type', kind)
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def _grill(self, session, ref: str, rel: str, prefix: str) -> None:
         """grill-with-ui's routes for one session, served here (dispatcher/grillpages.py)."""
@@ -299,50 +298,35 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(404, b'{"error": "not found"}', 'application/json')
 
     def _old(self) -> bool:
-        """The old flow's pages: /w/<owner>/<repo>/<n>/... and /ask/..."""
+        """Every page that waits on the owner, by a fixed address: /w/<owner>/<repo>/<n>/<gate>/ (a task's grill, prototype or review
+        page), /ask/<id>/ (a one-question page) and /page/<key>/ (a page a session put up)."""
         path, _, query = self.path.partition('?')
-        parts = path.strip('/').split('/')
-        q = f'?{query}' if query else ''
+        parts = [urllib.parse.unquote(p) for p in path.strip('/').split('/')]
         if parts[0] == 'w' and len(parts) >= 4:
             ref = f'{parts[1]}/{parts[2]}#{parts[3]}'
             gate = parts[4] if len(parts) >= 5 and parts[4] in GATES else ''
             depth = 5 if gate else 4
-            prefix = '/' + '/'.join(parts[:depth])
-            if len(parts) == depth and not path.endswith('/'):
-                self.send_response(301)
-                self.send_header('Location', path + '/' + q)
-                self.end_headers()
-                return True
-            rest = '/'.join(parts[depth:])
-            session = local_session(ref, gate)
-            if session is not None:
-                self._grill(session, ref, rest, prefix)
-                return True
-            target = old_target(ref, gate)
-            if not target:
-                self._send(404, f'Nothing waits on you for {ref}.'.encode())
-                return True
-            relay(self, target, rest + q, prefix)
+            find = lambda: local_session(ref, gate)  # noqa: E731
+        elif parts[0] == 'ask' and len(parts) >= 2:
+            ref, depth = parts[1], 2
+            find = lambda: ask_session(parts[1])  # noqa: E731
+        elif parts[0] == 'page' and len(parts) >= 2:
+            ref, depth = parts[1], 2
+            find = lambda: owner_page(parts[1])  # noqa: E731
+        else:
+            return False
+        if len(parts) == depth and not path.endswith('/'):
+            self.send_response(301)
+            self.send_header('Location', path + '/' + (f'?{query}' if query else ''))
+            self.end_headers()
             return True
-        if parts[0] == 'ask':
-            target = ask_target()
-            if not target:
-                self._send(404, b'The question pages are not running.')
-                return True
-            relay(self, target, '/'.join(parts[1:]) + q, '/ask')
+        session = find()
+        if session is None:
+            self._send(404, f'Nothing waits on you for {ref}.'.encode())
             return True
-        return False
-
-    def _send(self, code: int, body: bytes, kind: str = 'text/html; charset=utf-8') -> None:
-        self.send_response(code)
-        self.send_header('Content-Type', kind)
-        self.send_header('Content-Length', str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def _task(self, parts):
-        repo, number = f'{parts[0]}/{parts[1]}', int(parts[2])
-        return find(repo, number)
+        prefix = '/' + '/'.join(urllib.parse.quote(p, safe='') for p in parts[:depth])
+        self._grill(session, ref if '#' in ref else '', '/'.join(parts[depth:]), prefix)
+        return True
 
     def do_GET(self):   # noqa: N802
         if self._old():

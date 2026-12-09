@@ -4,9 +4,9 @@ for everything else: a worker's question, the rework-cap stop (Send back / Hold 
 gate, a worker parked on a prompt, and the loop failing. It is also the waiting-list page: one local page that links every decision still
 waiting on him, shows the ones open for over an hour, and opens itself again once a day while anything waits. Plain code, no model call.
 
-An ask is one JSON file <state>/asks/<id>.json. One small HTTP server (`dispatch ask-serve`, one process per state dir, token in the url)
-serves the list at / and redirects /ask/<id> to the ask's grill-with-ui page, whose server runs the dispatcher's `page-event` on each
-saved click; that and the tick's backstop call the dispatcher's own handler (`answer_ask` in bin/dispatch)."""
+An ask is one JSON file <state>/asks/<id>.json. The one page server (dispatcher/pageserver.py, localhost:8765) serves the list at / and
+the ask's grill-with-ui page at /ask/<id>/, and runs the dispatcher's `page-event` on each saved click; that and the tick's backstop call
+the dispatcher's own handler (`answer_ask` in bin/dispatch)."""
 from __future__ import annotations
 
 import fcntl
@@ -15,14 +15,12 @@ import json
 import os
 import re
 import secrets
-import subprocess
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import askgrill, focus, host, proc, reviewsession
+from . import askgrill, focus, reviewsession
 
 LONG_WAIT = 3600            # an ask opened and not answered after this long is listed as over an hour
 REOPEN_EVERY = 24 * 3600    # the waiting list opens itself again this often while anything waits
@@ -329,150 +327,14 @@ def render_list(data: dict, now: Optional[float] = None) -> str:
 
 # ---- the server ------------------------------------------------------------------------------------------------------------------
 
-def info_file(state) -> Path:
-    return Path(state) / 'ask-server.json'
+PAGES = os.environ.get('FACTORY_PAGES') or 'http://localhost:8765'     # the one page server (dispatcher/pageserver.py, ADR 0046)
 
 
-_alive = proc.alive        # a server that exited and was never reaped (a zombie of the loop) is not alive
+def url_for(state, ask: dict) -> str:
+    return f'{PAGES}/ask/{ask["id"]}/'
 
 
-class AskServer:
-    def __init__(self, state, on_answer: Callable[[str, str, str], dict], on_open: Optional[Callable[[str], dict]] = None,
-                 token: Optional[str] = None, port: int = 0, hook: Optional[list] = None):
-        self.state, self.on_answer, self.on_open, self.hook = Path(state), on_answer, on_open, hook
-        self.token = token or secrets.token_urlsafe(16)
-        outer = self
-
-        class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *a):
-                pass
-
-            def _send(self, code, body: bytes, kind='text/html; charset=utf-8'):
-                self.send_response(code)
-                self.send_header('content-type', kind)
-                self.send_header('content-length', str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-            def _rel(self):
-                prefix = f'/{outer.token}/'
-                p = self.path.split('?', 1)[0]
-                return p[len(prefix):] if p.startswith(prefix) else None
-
-            def do_GET(self):
-                rel = self._rel()
-                if rel is None:
-                    return self._send(404, b'not found', 'text/plain')
-                if rel in ('', 'index.html'):
-                    return self._send(200, render_list(waiting(outer.state)).encode())
-                if rel.startswith('page/'):     # a Needs-you link: the page served again when its server stopped (9 Dec 2026)
-                    session = reviewsession.resolve(outer.state, rel[len('page/'):])
-                    if session is None:
-                        return self._send(404, b'not found', 'text/plain')
-                    try:
-                        to = reviewsession.revive(session)
-                    except (RuntimeError, OSError, ValueError, KeyError) as err:
-                        return self._send(503, f'The page did not start: {err}'.encode(), 'text/plain; charset=utf-8')
-                    self.send_response(302)
-                    self.send_header('location', to)
-                    self.send_header('content-length', '0')
-                    self.end_headers()
-                    return
-                m = re.fullmatch(r'ask/([\w-]+)', rel)
-                ask = load(outer.state, m.group(1)) if m else None
-                if ask is None:
-                    return self._send(404, b'not found', 'text/plain')
-                try:            # one template: the ask is a one-question grill-with-ui session (owner, 6 Dec 2026)
-                    to = askgrill.url(outer.state, ask, outer.hook)
-                except (RuntimeError, OSError) as err:
-                    return self._send(503, f'The page did not start: {err}'.encode(), 'text/plain; charset=utf-8')
-                self.send_response(302)
-                self.send_header('location', to)
-                self.send_header('content-length', '0')
-                self.end_headers()
-
-            def do_POST(self):
-                rel = self._rel() or ''
-                m = re.fullmatch(r'ask/([\w-]+)/(answer|open-worker)', rel)
-                if not m:
-                    return self._send(404, b'not found', 'text/plain')
-                try:
-                    body = json.loads(self.rfile.read(int(self.headers.get('content-length') or 0)) or b'{}')
-                except ValueError:
-                    return self._send(400, b'{"ok":false,"error":"bad request"}', 'application/json')
-                if m.group(2) == 'open-worker':
-                    out = outer.on_open(m.group(1)) if outer.on_open else {'ok': False, 'error': 'not available'}
-                else:
-                    label = str(body.get('label') or '')
-                    ask = load(outer.state, m.group(1))
-                    if ask is None:
-                        out = {'ok': False, 'error': 'unknown ask'}
-                    elif ask.get('answered'):
-                        out = {'ok': False, 'error': 'already answered'}
-                    elif label != 'Text' and label not in [o['label'] for o in ask['options']]:
-                        out = {'ok': False, 'error': 'unknown option'}
-                    else:
-                        out = outer.on_answer(m.group(1), label, str(body.get('text') or ''))
-                self._send(200 if out.get('ok') else 409, json.dumps(out).encode(), 'application/json')
-
-        self.httpd = ThreadingHTTPServer(('127.0.0.1', port), Handler)
-        self.port = self.httpd.server_address[1]
-
-    @property
-    def url(self) -> str:
-        return f'http://localhost:{self.port}/{self.token}/'
-
-    def announce(self) -> None:
-        tmp = info_file(self.state).with_suffix('.tmp')
-        tmp.write_text(json.dumps({'url': self.url, 'pid': os.getpid(), 'code': _code_stamp()}))
-        tmp.replace(info_file(self.state))
-
-    def run(self) -> None:
-        self.announce()
-        self.httpd.serve_forever(poll_interval=0.5)
-
-
-def _code_stamp() -> str:
-    """The page code's version: askpage.py and grill.css, so a server started before a change is replaced."""
-    here = Path(__file__).resolve()
-    return f'{int(here.stat().st_mtime)}:{int((here.parent / "askgrill.py").stat().st_mtime)}:{int((here.parent.parent / "review" / "grill.css").stat().st_mtime)}'
-
-
-def ensure_server(state, argv: list, wait: float = 10.0) -> str:
-    """The base url of the ask server for this state dir; starts `argv` (the dispatcher's ask-serve) when none is alive. The info file
-    is kept, so ask-serve comes back on the same port and token and every posted link still works (items 353 and 373, 9 Dec 2026)."""
-    info, old = info_file(state), None
-    if info.exists():
-        got = json.loads(info.read_text() or '{}')
-        old = got.get('pid')
-        if _alive(old) and got.get('code') == _code_stamp():
-            return got['url']
-        if _alive(old):      # it runs older page code (owner, 5 Dec 2026: an old-look page after the style change): replace it
-            os.kill(int(old), 15)
-            end = time.time() + 3
-            while _alive(old) and time.time() < end:     # its port is free before the new server takes it again
-                time.sleep(0.05)
-    Path(state).mkdir(parents=True, exist_ok=True)
-    subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=host.server_env())  # speaks as GOD's bot
-    end = time.time() + wait
-    while time.time() < end:
-        got = json.loads(info.read_text() or '{}') if info.exists() else {}
-        if got.get('url') and got.get('pid') != old:
-            return got['url']
-        time.sleep(0.05)
-    raise RuntimeError('the ask page server did not start')
-
-
-def keep_server(state, argv: list) -> Optional[str]:
-    """The tick's keeper: a server that ran for this state dir and died comes back on its url; a state dir that never had one gets none."""
-    return ensure_server(state, argv) if info_file(state).exists() else None
-
-
-def url_for(state, ask: dict, argv: list) -> str:
-    return f'{ensure_server(state, argv)}ask/{ask["id"]}'
-
-
-def attend(state, argv: list, now: Optional[float] = None, opener=focus.open_in_chrome) -> list:
+def attend(state, now: Optional[float] = None, opener=focus.open_in_chrome) -> list:
     """Open in Chrome every ask not yet opened, and the waiting list once a day while anything waits. Returns the urls opened.
     A failed open is left unmarked, so the next tick tries again."""
     now = now or time.time()
@@ -480,7 +342,7 @@ def attend(state, argv: list, now: Optional[float] = None, opener=focus.open_in_
     for ask in open_asks(state):
         if ask.get('opened'):
             continue
-        url = url_for(state, ask, argv)
+        url = url_for(state, ask)
         opener(url)
         mark_opened(state, ask, now)
         opened.append(url)
@@ -490,16 +352,16 @@ def attend(state, argv: list, now: Optional[float] = None, opener=focus.open_in_
         if not last:                    # the first sighting: the pages that wait opened when they were made, the clock starts now
             mark.write_text(str(now))
         elif now - last >= REOPEN_EVERY:
-            url = ensure_server(state, argv)
+            url = PAGES + '/'
             opener(url)
             opened.append(url)
             mark.write_text(str(now))
     return opened
 
 
-def raise_now(state, ask: dict, argv: list, opener=focus.open_in_chrome) -> str:
+def raise_now(state, ask: dict, opener=focus.open_in_chrome) -> str:
     """For a caller with no tick of its own (ensure-loop from launchd): serve and open this ask at once."""
-    url = url_for(state, ask, argv)
+    url = url_for(state, ask)
     opener(url)
     mark_opened(state, ask)
     return url

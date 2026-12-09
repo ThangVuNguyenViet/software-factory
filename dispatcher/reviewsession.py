@@ -11,18 +11,12 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import threading
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import proc
 
-GRACE_SECONDS = 300          # a page stays up this long after its answer, so "Handled" is read; then the tick stops its server
 HOOK_FILE = 'on-send.json'   # grill-with-ui runs this argv on every saved Send (#717)
 WHO_FILE = 'dispatch.json'   # what the session is for: {"kind": "review", "task", "head"} or {"kind": "ask", "ask"}
 HANDLING = set()             # sessions this process is handling a click on: a merge that click starts never stops their page
@@ -345,24 +339,12 @@ def who(session: Path) -> dict:
         return {}
 
 
-# ---- the grill-with-ui server and the info file that says it is up ----
-def start_server(session: Path, own_home: bool = True) -> dict:
-    """`server.mjs serve --detach`: prints the ready line with the page's url; reuses a server already up for this session. A design
-    session under grill-with-ui's own home (own_home False) keeps that home."""
-    from . import host
-    env = host.server_env()  # the server would record this process's terminal over the worker's, and speak as this session
-    if own_home:
-        env['GRILL_HOME'] = str(Path(session).parent)
-    done = subprocess.run([node(), str(grill_home() / 'server.mjs'), 'serve', '--session', str(session), '--detach'],
-                          capture_output=True, text=True, check=False, env=env)
-    for line in done.stdout.splitlines():
-        try:
-            got = json.loads(line)
-        except ValueError:
-            continue
-        if got.get('type') == 'ready':
-            return got
-    raise RuntimeError(f'the review page server did not start: {(done.stderr or done.stdout).strip()[:300]}')
+# ---- the page: served by the one page server (dispatcher/pageserver.py, ADR 0046), never a server of its own ----
+PAGES = os.environ.get('FACTORY_PAGES') or 'http://localhost:8765'
+
+
+def page_url(task) -> str:
+    return f'{PAGES}/w/{task.repo}/{task.number}/merge/'
 
 
 def _info(state: Path, task) -> Path:
@@ -370,32 +352,15 @@ def _info(state: Path, task) -> Path:
 
 
 def current(state: Path) -> list:
-    """The review pages being served now: [{task, url, server_pid, head, page, session}] from the info files. An info file written
-    before #717 names neither task nor session (and names its listener as pid): both are filled in from its name and head, and its
-    listener is stopped and dropped from the file, so the tick handles that page's clicks alone."""
+    """The review pages waiting now: [{task, url, head, page, session}] from their info files."""
     out = []
     for f in sorted((Path(state) / 'review-serve').glob('*.json')):
         try:
             got = json.loads(f.read_text())
         except (OSError, ValueError):
             continue
-        if not got.get('task'):
-            slug, _, number = f.stem.rpartition('-')
-            if not slug or not number.isdigit():
-                continue
-            got['task'] = f'{slug.replace("__", "/", 1)}#{number}'
-        if not got.get('session') and got.get('head'):
-            repo, _, number = got['task'].partition('#')
-            got['session'] = str(session_dir(state, _Task(repo, number), got['head']))
-        if got.get('pid'):
-            if proc.alive(got['pid']) and int(got['pid']) != os.getpid():
-                try:
-                    os.kill(int(got['pid']), 15)
-                except (OSError, ValueError):
-                    pass
-            got.pop('pid')
-            _write(f, got)
-        out.append(got)
+        if got.get('task') and got.get('session'):
+            out.append(got)
     return out
 
 
@@ -405,187 +370,37 @@ class _Task:
 
 
 def ensure(state: Path, task, page: Path, head: str, hook: list, prepare: Optional[Callable[[Path], None]] = None) -> str:
-    """The url of this task's review session at this head. When its server is not up, the session is made (kept when it exists), its
-    on-send hook set (`hook` + the session folder), `prepare` run on it (the Open in Orca terminal) and the server started; a new head
-    replaces the old session. No listener process (#717): the server runs the hook, the tick is the backstop."""
+    """The url of this task's review session at this head on the one page server. The session is made (kept when it exists at this
+    head and page), its on-send hook set (`hook` + the session folder) and `prepare` run on it (the Open in Orca terminal); a new head
+    replaces the old session. The page server runs the hook on every Send; the tick is the backstop."""
     info = _info(state, task)
-    if info.exists():
-        try:
-            got = json.loads(info.read_text())
-        except (OSError, ValueError):
-            got = {}
-        if got.get('head') == head and got.get('page') == str(page) and got.get('session') and proc.alive(got.get('server_pid')):
-            return got['url']
-        stop(state, task)
+    try:
+        got = json.loads(info.read_text())
+    except (OSError, ValueError):
+        got = {}
+    if got.get('head') == head and got.get('page') == str(page) and got.get('session') and _state_file(Path(got['session'])).exists():
+        return page_url(task)
     session = create(state, task, page, head)
     set_hook(session, hook, {'kind': 'review', 'task': f'{task.repo}#{task.number}', 'head': head})
     if prepare:
         prepare(session)
-    served = start_server(session)
-    announce(state, task, served['url'], head, page, session)
-    return served['url']
+    announce(state, task, page_url(task), head, page, session)
+    return page_url(task)
 
 
 def announce(state: Path, task, url: str, head: str, page: Path, session: Path) -> None:
     info = _info(state, task)
     info.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        server_pid = json.loads((Path(session) / 'server.json').read_text()).get('pid')
-    except (OSError, ValueError):
-        server_pid = None
-    _write(info, {'task': f'{task.repo}#{task.number}', 'url': url, 'server_pid': server_pid, 'head': head, 'page': str(page),
-                  'session': str(session)})
+    _write(info, {'task': f'{task.repo}#{task.number}', 'url': url, 'head': head, 'page': str(page), 'session': str(session)})
 
 
 def stop(state: Path, task) -> bool:
-    """End the task's review page. A page answered in the last GRACE_SECONDS keeps its server, so the owner reads "Handled"; the tick's
-    `reap` stops it after that. An info file from before #717 also names its listener process, which is stopped."""
+    """End the task's review page: it leaves the list of pages served."""
     info = _info(state, task)
     if not info.exists():
         return False
-    try:
-        got = json.loads(info.read_text())
-    except (OSError, ValueError):
-        got = {}
-    if got.get('pid') and proc.alive(got['pid']) and int(got['pid']) != os.getpid():     # a listener started before #717
-        try:
-            os.kill(int(got['pid']), 15)
-        except (OSError, ValueError, TypeError):
-            pass
-    session = got.get('session')
-    if not session or not (_answered_lately(Path(session)) or busy(Path(session))):
-        if session:
-            kill_server(Path(session))
-        elif got.get('server_pid') and proc.alive(got['server_pid']):
-            try:
-                os.kill(int(got['server_pid']), 15)
-            except (OSError, ValueError, TypeError):
-                pass
     info.unlink(missing_ok=True)
     return True
-
-
-def _answered_lately(session: Path, now: Optional[float] = None) -> bool:
-    try:
-        done = read_state(session).get('finished') or {}
-    except (OSError, ValueError):
-        return False
-    return bool(done) and (now or time.time()) - float(done.get('ts') or 0) < GRACE_SECONDS
-
-
-def serves(session: Path) -> Optional[int]:
-    """The pid of the server that answers for this session now (server.json's pid alive and its url naming this session), else None:
-    a pid reused by another process is never killed."""
-    try:
-        got = json.loads((Path(session) / 'server.json').read_text())
-    except (OSError, ValueError):
-        return None
-    if not proc.alive(got.get('pid')):
-        return None
-    try:
-        parts = urllib.parse.urlsplit(got['url'])
-        probe = urllib.parse.urlunsplit((parts.scheme, parts.netloc, '/listener', parts.query, ''))
-        with urllib.request.urlopen(probe, timeout=3) as r:
-            if os.path.realpath(str(json.loads(r.read().decode() or '{}').get('session') or '')) == os.path.realpath(str(session)):   # /var is /private/var
-                return int(got['pid'])
-    except (OSError, ValueError, KeyError, urllib.error.URLError):
-        return None
-    return None
-
-
-def kill_server(session: Path) -> None:
-    pid = serves(Path(session))
-    if pid:
-        try:
-            os.kill(pid, 15)
-        except OSError:
-            pass
-
-
-# ---- the page link that never dies (owner, 9 Dec 2026: "all five item page links are dead") ----
-# A page's own url names its grill-with-ui server's port, and that server stops when the page is answered and its task leaves the gate
-# (`reap`, `stop`), or dies with the Mac's sleep. Needs you kept the port link, so every item whose page had finished linked a dead port.
-# The item now links the dispatcher's ask server (`page/<root>/<session>`, its port and token kept across restarts), which serves the
-# session again on its old port when nothing answers, and the tick leaves a page opened that way up for REVIVE_KEEP.
-REVIVE_KEEP = 3600
-REVIVED_FILE = 'revived'
-
-
-def grill_sessions() -> Path:
-    return Path(os.environ.get('GRILL_SESSIONS') or Path.home() / '.grill-with-ui' / 'sessions')
-
-
-def _roots(state: Path) -> dict:
-    return {'r': Path(state) / 'review-sessions', 'a': Path(state) / 'ask-sessions', 'g': grill_sessions()}
-
-
-def stable_path(state: Path, session) -> Optional[str]:
-    """'page/<root>/<session under it>' for a session this Mac can serve again, else None (a session on another machine)."""
-    if not session:
-        return None
-    here = Path(os.path.realpath(str(session)))
-    for key, root in _roots(state).items():
-        try:
-            rel = here.relative_to(os.path.realpath(str(root)))
-        except ValueError:
-            continue
-        if rel.parts and _state_file(here).exists():
-            return f'page/{key}/' + '/'.join(urllib.parse.quote(p) for p in rel.parts)
-    return None
-
-
-def resolve(state: Path, path: str) -> Optional[Path]:
-    """The session folder a 'page/...' path names, only inside the page roots and only a real session (its state.json)."""
-    key, _, rest = urllib.parse.unquote(path).partition('/')
-    root = _roots(state).get(key)
-    if root is None or not rest:
-        return None
-    base = os.path.realpath(str(root))
-    session = Path(os.path.realpath(os.path.join(base, rest)))
-    if not str(session).startswith(base + os.sep) or not _state_file(session).exists():
-        return None
-    return session
-
-
-def revive(session: Path, now: Optional[float] = None) -> str:
-    """The url of the session's page, served again (on its last port, grill-with-ui's own choice) when nothing answers for it; the page
-    is marked revived so the tick's `reap` leaves it up for REVIVE_KEEP. Raises RuntimeError when the server does not start."""
-    session = Path(session)
-    (session / REVIVED_FILE).write_text(str(now or time.time()))
-    if serves(session):
-        return json.loads((session / 'server.json').read_text())['url']
-    under_grill = str(os.path.realpath(str(session))).startswith(os.path.realpath(str(grill_sessions())) + os.sep)
-    return start_server(session, own_home=not under_grill)['url']
-
-
-def _revived_lately(session: Path, now: float) -> bool:
-    try:
-        return now - float((Path(session) / REVIVED_FILE).read_text() or 0) < REVIVE_KEEP
-    except (OSError, ValueError):
-        return False
-
-
-def reap(state: Path, keep: set, now: Optional[float] = None) -> list:
-    """Stop the page servers no one needs (the tick): a session under review-sessions/ or ask-sessions/ that is not in `keep`, once its
-    answer is over GRACE_SECONDS old. A session in `keep` stays up even when answered: a review page whose task is still at the merge gate
-    (an approved merge waiting its turn) stays the owner's page until the task leaves the gate (carehub#1267, 8 Dec 2026: the page died
-    5 minutes after Merge while the merge waited behind another PR, and Needs you still linked it). Returns the sessions stopped."""
-    now = now or time.time()
-    out = []
-    for parent in ('review-sessions', 'ask-sessions'):
-        for session in sorted((Path(state) / parent).glob('*')):
-            if not (session / 'server.json').exists() or _answered_lately(session, now) or busy(session) or _revived_lately(session, now):
-                continue
-            if str(session) in keep:
-                continue
-            pid = serves(session)
-            if pid:
-                try:
-                    os.kill(pid, 15)
-                    out.append(str(session))
-                except OSError:
-                    pass
-    return out
 
 
 def merge_waits(state: Path, task, why: str) -> Optional[str]:
@@ -596,10 +411,6 @@ def merge_waits(state: Path, task, why: str) -> Optional[str]:
         session = Path(got['session'])
         if not _state_file(session).exists():
             return None
-        if not proc.alive(got.get('server_pid')):
-            served = start_server(session)
-            announce(state, task, served['url'], got.get('head') or '', Path(got.get('page') or ''), session)
-            got['url'] = served['url']
         text = f'Merge approved; not merged yet: {why}'
 
         def fn(st):
@@ -632,7 +443,7 @@ def live(state: Path, task) -> Optional[dict]:
         got = json.loads(_info(state, task).read_text())
     except (OSError, ValueError):
         return None
-    if not isinstance(got, dict) or not got.get('session') or not proc.alive(got.get('server_pid')):
+    if not isinstance(got, dict) or not got.get('session'):
         return None
     return got if _state_file(Path(got['session'])).exists() else None
 

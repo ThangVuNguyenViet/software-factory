@@ -1,6 +1,6 @@
 """An ask is a one-question grill-with-ui session (owner, 6 Dec 2026: "does it invent its own template?"). One template for every page
 the owner answers: grill-with-ui's page.html with its question card, the recommended choice first, "Pick this if" on the others, and
-the discussion thread. The ask server (askpage.AskServer) redirects /ask/<id> to the session's grill server; the grill server runs the
+the discussion thread. The one page server serves it at /ask/<id>/ and runs the
 session's on-send hook (`dispatch page-event <session>`) on every saved Send and the tick handles any Send left unhandled (#717), turning the
 page's answer into the same answer the dispatcher always carried out. The page shows only the task the question is about: its title and
 a link, never another issue's body."""
@@ -146,12 +146,12 @@ def _pump(state, ask: dict, session: Path, on_answer, on_comment=None) -> bool:
 
 
 def url(state, ask: dict, hook: Optional[list] = None) -> str:
-    """The session's page url; its grill server is started when it is not up (server.mjs reuses one already running). hook is the
-    dispatcher's `page-event` command: the server runs it with the session folder on every saved Send."""
+    """The session's page on the one page server (made when missing). hook is the dispatcher's `page-event` command: the page server
+    runs it with the session folder on every saved Send."""
     session = create(state, ask)
     if hook:
         rs.set_hook(session, hook, {'kind': 'ask', 'ask': ask['id']})
-    return rs.start_server(session)['url']
+    return f'{rs.PAGES}/ask/{ask["id"]}/'
 
 
 def pump_all(state, on_answer: Callable[[str, str, str], dict], on_comment=None) -> list:
@@ -169,5 +169,4 @@ def pump_all(state, on_answer: Callable[[str, str, str], dict], on_comment=None)
 
 
 def stop(state, ask: dict) -> None:
-    session = session_dir(state, ask)
-    rs.kill_server(session)
+    """Nothing to stop: the page server serves an ask only while it is open."""

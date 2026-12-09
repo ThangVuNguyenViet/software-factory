@@ -127,6 +127,19 @@ def record(key: str, rec: Optional[dict] = None) -> dict:
     return data.get(key, {}) if key else data
 
 
+REVIEW_BRIDGE = ('<script>(function(){var up=function(a){parent.postMessage({grillAnchor:a},"*")};'
+                 'window.addEventListener("message",function(e){var d=e.data;if(d&&d.ndNode&&e.source!==window)up("graph "+(Number(d.ndGraph)+1)+" node "+d.ndNode)});'
+                 'document.addEventListener("click",function(e){var h=e.target.closest&&e.target.closest(".nd-hunk-head,.nd-hunk");if(!h)return;'
+                 'var head=h.classList.contains("nd-hunk")?h.previousElementSibling:h;if(head)up("hunk "+head.textContent.trim().slice(0,120))},true)})()</script>')
+REVIEW_FILL = '<style data-grill-fill>html,body{min-height:100%}html{background:inherit}body{box-sizing:border-box;padding:18px 24px}</style>'
+
+
+def review_bridge(html: str) -> str:
+    """grill-with-ui's injectReviewBridge: a hunk or graph-node click in the review reaches the page as a "comment on" anchor."""
+    html = html.replace('</head>', REVIEW_FILL + '</head>', 1) if '</head>' in html else REVIEW_FILL + html
+    return html.replace('</body>', REVIEW_BRIDGE + '</body>', 1) if '</body>' in html else html + REVIEW_BRIDGE
+
+
 def theme() -> str:
     try:
         t = json.loads((GRILL_HOME / 'ui.json').read_text()).get('theme')
@@ -197,6 +210,8 @@ def file(session: Session, rel: str) -> Optional[tuple]:
     else:
         return None
     body = session.read(name)
+    if body is not None and name == 'review/index.html':
+        body = review_bridge(body.decode('utf-8', 'replace')).encode()
     return (name, body) if body is not None else None
 
 
@@ -243,10 +258,10 @@ def deliver(session: Session, task: str = '', orca: str = 'orca') -> Optional[di
         return None
     seq = int(sends[-1]['seq'])
     argv = hook(session)
-    if argv:
-        done = subprocess.run(argv, capture_output=True, text=True, timeout=300, env={**os.environ, 'GRILL_SESSION': str(session)})
-        to = 'handler' if done.returncode == 0 else None
-        address = argv[0]
+    if argv:    # the dispatcher's own page (review, question): its handler runs detached; the tick's backstop takes what it misses
+        subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+                         env={**os.environ, 'GRILL_SESSION': str(session)})
+        to, address = 'handler', argv[0]
     else:
         st = _load(session, 'state.json') or {}
         agent = _load(session, 'orca.json') or {}
