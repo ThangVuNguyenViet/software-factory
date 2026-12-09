@@ -17,6 +17,7 @@ import mimetypes
 import os
 import re
 import subprocess
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -24,7 +25,7 @@ from typing import Optional
 
 GOD = Path(os.environ.get('GOD_HOME') or Path.home() / '.orca' / 'bots' / 'god')
 
-from . import core
+from . import core, grillpages
 
 PORT = int(os.environ.get('FACTORY_PAGES_PORT') or 8765)
 STAGING = Path(os.environ.get('FACTORY_REVIEW_STAGING') or Path.home() / 'review-staging')
@@ -162,6 +163,30 @@ def old_target(ref: str) -> Optional[str]:
     return None
 
 
+def local_session(ref: str) -> Optional[Path]:
+    """The grill-with-ui session of task `ref` when it is on this Mac: served here, with no server of its own."""
+    for i in old_pages():
+        if i['task'] == ref and i.get('session') and i.get('machine') in (None, '', 'local'):
+            p = Path(i['session'])
+            if (p / 'state.json').exists():
+                return p
+    return None
+
+
+def deliver_all(log=print) -> None:
+    """The minute loop: every Send saved on a page here and not delivered yet goes out (Orca down, a chat gone)."""
+    for i in old_pages():
+        session = local_session(i['task'])
+        if session is None:
+            continue
+        try:
+            got = grillpages.deliver(session, i['task'])
+            if got:
+                log(json.dumps({'task': i['task'], 'action': 'delivered', **got}))
+        except Exception as err:    # noqa: BLE001 -- one page never stops the others
+            log(json.dumps({'task': i['task'], 'action': 'error', 'why': f'{type(err).__name__}: {err}'[:300]}))
+
+
 def ask_target() -> Optional[str]:
     try:
         return json.loads((GOD / 'ask-server.json').read_text()).get('url')
@@ -218,6 +243,56 @@ def relay(handler, target: str, rest: str, prefix: str) -> None:
 class Handler(BaseHTTPRequestHandler):
     repos: tuple = ()
 
+    def _grill(self, session: Path, ref: str, rel: str, prefix: str) -> None:
+        """grill-with-ui's routes for one session, served here (dispatcher/grillpages.py)."""
+        g = grillpages
+        if self.command == 'GET':
+            if rel in ('', 'index.html'):
+                return self._send(200, g.page(prefix))
+            if rel == 'state':
+                body = g.state(session)
+                return self._send(200, body, 'application/json') if body else self._send(404, b'{"error": "no state"}', 'application/json')
+            if rel == 'listener':
+                return self._send(200, json.dumps(g.listener(session)).encode(), 'application/json')
+            if rel == 'events':
+                f = session / 'events.jsonl'
+                return self._send(200, f.read_bytes() if f.exists() else b'', 'application/x-ndjson')
+            f = g.file(session, rel)
+            if f is None:
+                return self._send(404, b'{"error": "not found"}', 'application/json')
+            body = f.read_bytes()
+            if f.name == 'index.html' and f.parent.name == 'review':
+                body = body.replace(b'</body>', b'<script>window.addEventListener("message",function(){});</script></body>', 1)
+            self.send_response(200)
+            self.send_header('Content-Type', g.TYPES.get(f.suffix.lower(), 'application/octet-stream'))
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Content-Security-Policy', 'sandbox allow-scripts')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        try:
+            data = json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)) or b'{}')
+        except ValueError:
+            return self._send(400, b'{"error": "body must be JSON"}', 'application/json')
+        if rel == 'send':
+            actions = data.get('actions')
+            if not isinstance(actions, list) or not actions:
+                return self._send(400, b'{"error": "actions must be a non-empty array"}', 'application/json')
+            seq = g.save_send(session, actions)
+            try:
+                got = g.deliver(session, ref)
+            except Exception as err:    # noqa: BLE001 -- the Send is saved; the minute loop delivers it
+                got = {'error': str(err)[:200]}
+            return self._send(200, json.dumps({'ok': True, 'seq': seq, 'delivered': got}).encode(), 'application/json')
+        if rel == 'theme':
+            ok = g.set_theme(data.get('theme'))
+            return self._send(200 if ok else 400, json.dumps({'ok': ok}).encode(), 'application/json')
+        if rel == 'open-agent':
+            r = g.open_agent(session)
+            return self._send(200 if r['ok'] else 409, json.dumps(r).encode(), 'application/json')
+        return self._send(404, b'{"error": "not found"}', 'application/json')
+
     def _old(self) -> bool:
         """The old flow's pages: /w/<owner>/<repo>/<n>/... and /ask/..."""
         path, _, query = self.path.partition('?')
@@ -225,6 +300,15 @@ class Handler(BaseHTTPRequestHandler):
         q = f'?{query}' if query else ''
         if parts[0] == 'w' and len(parts) >= 4:
             ref = f'{parts[1]}/{parts[2]}#{parts[3]}'
+            session = local_session(ref)
+            if session is not None:
+                if path.count('/') == 4 and not path.endswith('/'):
+                    self.send_response(301)
+                    self.send_header('Location', path + '/' + q)
+                    self.end_headers()
+                    return True
+                self._grill(session, ref, '/'.join(parts[4:]), '/' + '/'.join(parts[:4]))
+                return True
             target = old_target(ref)
             if not target:
                 self._send(404, f'Nothing waits on you for {ref}.'.encode())
@@ -294,6 +378,13 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-def serve(repos, port: int = PORT) -> None:
+def serve(repos, port: int = PORT, every: int = 60) -> None:
+    import threading
+
+    def minute():
+        while True:
+            time.sleep(every)
+            deliver_all()
+    threading.Thread(target=minute, daemon=True).start()
     Handler.repos = tuple(repos)
     ThreadingHTTPServer(('127.0.0.1', port), Handler).serve_forever()
