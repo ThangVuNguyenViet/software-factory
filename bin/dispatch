@@ -506,7 +506,10 @@ def request_pass(asked, config, state: Path = None) -> None:
             return None
 
     def tell(req):
-        workers._orca(['orchestration', 'send', *workers._env(req.machine), '--to', f'dispatch:{req.worker}', '--type', 'handoff', '--subject', f'{req.id} is still open',
+        # its Run bound and --on, as every worker message (workers._send): a bare send --environment was fenced every tick (sf#970, 9 Dec)
+        rec = workers.mac_record(req.worker)
+        workers._send(req.machine, (rec and rec.run) or workers.dispatcher_run(config, req.machine),
+                      ['--to', f'dispatch:{req.worker}', '--type', 'handoff', '--subject', f'{req.id} is still open',
                        '--body', f'You reported, but {req.id} is still open. Close it with your report (gh issue close {req.number} -R '
                        f'{req.repo} --comment "<report>"), or comment what is left.'])
 
