@@ -9,6 +9,7 @@ Plain code, no model call."""
 from __future__ import annotations
 
 import re
+import time
 import subprocess
 from pathlib import Path
 from typing import Callable, Optional
@@ -17,6 +18,7 @@ from . import reach
 from .ledger import DESIGN_ROLES, LOST_MARK, PENDING, Task, WorkerRef
 from .workers import OrcaError
 
+IDLE_MINUTES = 45
 ENDED = ('stopped',)     # Orca's state for a session someone ended (operator_close, an audit, a hand stop); 'failed' takes the fix path
 SESSION = re.compile(r'(/\S*?\.grill-with-ui/sessions/[^\s,;)`]+)')
 
@@ -89,6 +91,10 @@ def lost(task: Task, config, rows: Optional[list], show: Callable, exists: Calla
         return None
     if st.stage == 'gone' or st.state in ENDED:
         return 'worker'
+    # owner, 9 Dec 2026 ("these issue are not picked up"): 47 of 54 tasks waited on a session idle for up to 4 days, its process gone
+    # after a "Waiting: <tests>" note whose background job died with it (carehub#1158); nothing counted it lost
+    if st.liveness == 'exited' and st.state == 'ready' and (st.progress_at is None or time.time() - st.progress_at > IDLE_MINUTES * 60):
+        return 'idle'
     path = workspace_path(st.workspace or (row or {}).get('workspace'))
     if path and exists(ref.machine, path) is False:
         return 'workspace'
@@ -108,13 +114,14 @@ def grill_session(task: Task) -> Optional[str]:
 
 def why(task: Task, old: WorkerRef, kind: str) -> str:
     """The resume part of the fresh worker's brief (after the cold brief of ADR 0023)."""
-    gone = 'its session was stopped or is gone' if kind == 'worker' else 'its workspace folder was removed'
+    gone = {'worker': 'its session was stopped or is gone', 'idle': 'its session sat idle, its process gone'}.get(kind, 'its workspace folder was removed')
     name = f'{task.repo.split("/")[-1]}-{task.number}-{old.role}'
     lines = [f'\nResumed by the dispatcher (sf#702, ADR 0030): the previous {old.role} session {old.dispatch} on {old.machine} is lost '
              f'({gone}) while the task is open. Start from what it pushed: `git fetch origin` and check out '
              + (f'the PR branch (PR #{task.artifacts["pr"]})' if task.artifacts.get('pr') else
                 f'its branch if it pushed one (`git ls-remote --heads origin "*{name}"`), else start from main')
-             + '. Work it left unpushed is gone; redo it from the issue.\n']
+             + ('. Its workspace may hold work it never pushed (`orca orchestration worker-show --dispatch ' + old.dispatch + ' --json`): carry it over first.\n'
+                if kind == 'idle' else '. Work it left unpushed is gone; redo it from the issue.\n')]
     session, page = grill_session(task), task.artifacts.get('grill-page')
     if old.role in DESIGN_ROLES and (session or page):
         lines.append('The owner may have answered on the grill page while no session listened. Before anything else, resume the grill '
@@ -128,5 +135,5 @@ def why(task: Task, old: WorkerRef, kind: str) -> str:
 
 def line(old: WorkerRef, new: WorkerRef, kind: str) -> str:
     """The one line on the issue. It starts with LOST_MARK, so it counts toward the rework cap (ledger.returns_of)."""
-    gone = 'its session ended' if kind == 'worker' else 'its workspace was removed'
+    gone = {'worker': 'its session ended', 'idle': 'its session sat idle, its process gone'}.get(kind, 'its workspace was removed')
     return f'{LOST_MARK} the {old.role} worker {old.dispatch} on {old.machine} was lost ({gone}); {new.dispatch} starts from the pushed branch.'

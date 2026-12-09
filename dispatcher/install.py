@@ -1,7 +1,7 @@
 """#596: one install for every machine and repo. `bin/sf-install` makes this machine match what software-factory expects; the tick runs it
 with --check on every machine in dispatcher.yaml and fixes drift (like dispatcher/sync.py); `dispatch doctor` shows what differs. No model call.
 
-Per machine: Pi extensions (symlinks from ~/.pi/agent/extensions into hooks/pi), the Claude Code git-guardrail hook in ~/.claude/settings.json,
+Per machine: Pi extensions (symlinks from ~/.pi/agent/extensions into hooks/pi), Pi's Claude models under the one name anthropic/, the Claude Code git-guardrail hook in ~/.claude/settings.json,
 the sweep's timer (ADR 0035: a systemd user timer or a launchd agent running `dispatch sweep`),
 ~/AGENTS.md and the skills present (copied by dispatcher/sync.py, not here).
 Per repo in dispatcher.yaml (the machine's checkout, ~/Workspace/<name>): the AGENTS.md SDLC block (reported only: it is fixed by the
@@ -146,6 +146,22 @@ def subagent_package_items() -> List[Item]:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(d, indent=2) + '\n')
     return [('pi reviewer tool', doctor.REVIEWER_MISSING, fix)]
+
+
+def pi_provider_items(sf: Path) -> List[Item]:
+    """Pi names Claude models one way, anthropic/ (owner, 9 Dec 2026); pi/one-provider says what differs and fixes it."""
+    tool = sf / 'pi' / 'one-provider'
+    if not tool.exists():
+        return []
+    done = subprocess.run([sys.executable, str(tool), '--check'], capture_output=True, text=True, check=False)
+    if not done.returncode:
+        return []
+
+    def fix():
+        again = subprocess.run([sys.executable, str(tool)], capture_output=True, text=True, check=False)
+        if again.returncode != 1 or subprocess.run([sys.executable, str(tool), '--check'], capture_output=True, check=False).returncode:
+            raise RuntimeError((again.stderr or again.stdout).strip()[-300:])
+    return [('pi providers', '; '.join((done.stdout or done.stderr).split('\n')).strip('; ')[:400], fix)]
 
 
 DREAM_NAME = 'GOD dream'
@@ -587,7 +603,7 @@ def has_setup(repo: Path) -> bool:
 
 def drift(slugs: List[str]) -> List[Item]:
     sf = sf_dir()
-    items = [*pi_items(sf), *claude_items(sf), *rules_items(), *subagent_items(), *subagent_package_items(), *automation_items(), *god_items(sf),
+    items = [*pi_items(sf), *claude_items(sf), *rules_items(), *subagent_items(), *subagent_package_items(), *pi_provider_items(sf), *automation_items(), *god_items(sf),
              *opener_items(sf), *sf_current_items(sf), *worker_tool_items(sf), *node_items(sf), *grill_css_items(sf), *sweep_items(sf)]
     setups, error = orca_setups() if slugs else ([], '')
     for slug in slugs:

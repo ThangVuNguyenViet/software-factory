@@ -99,7 +99,7 @@ PRIMARY_BRIEF = ('You are this idea\'s design session (ADR 0024, 0026): you gril
                  '(a prototype in the real app for UI, a graph or a checked statechart otherwise); when the topic moves between states (a user flow, a lifecycle, retries, a queue, a sync), model it with /statechart from round 1: Today is the current flow, checked, the proposed flow follows the settled answers, a rule that breaks (a red state) becomes a grill question, and the checked chart is the picture (beside the prototype for a UI flow); then a last round that shows the design doc and asks Approve '
                  'spec / Change / Hold. Every task is grilled (ADR 0013): a small one is one round, and you never ask whether to skip the grill. '
                  'As soon as round 1 is on the page, run `bin/dispatch grill-ready <task> --url <url> --session <the grill-with-ui session folder>`: '
-                 'that opens the page in the owner\'s Chrome (through a tunnel from brother-vm). Never wait for the last round to call him. '
+                 'that opens the page in the owner\'s Chrome, served by the one Mac page server at localhost:8765 (ADR 0046: the design session runs on the Mac; no tunnels). Never wait for the last round to call him. '
                  'When the owner approves the spec on the last round, run `bin/dispatch approve <task> grill --answer "Approve spec"`; it is '
                  'refused until that round is on the page, and it records the grill, prototype and spec approvals at once.\n'
                  'Constraints (ADR 0040): the design doc and every ticket body carry a `## Constraints` section, one line per limit, '
@@ -768,6 +768,8 @@ class Status:
     context_tokens: Optional[int]
     workspace: Optional[str] = None   # '<repo-id>::<path>' or 'folder:<id>'
     state: Optional[str] = None       # Orca's task state: ready, succeeded, failed, stopped (someone ended it), ...
+    liveness: Optional[str] = None    # live, exited (the agent process is gone: no background job of its can wake it), unverifiable
+    progress_at: Optional[float] = None   # its last progress note (progressUpdatedAt), epoch seconds
 
     @property
     def awaiting_agent(self) -> bool:
@@ -806,7 +808,8 @@ def status(ref: WorkerRef, raw: bool = False):
     tokens = d.get('contextTokens')
     return Status(live=d.get('liveness') == 'live', stage=d.get('stage') or '', run=d.get('runId'), terminal=d.get('terminal'),
                   finished_at=_epoch(d.get('finishedAt') or d.get('settledAt')),
-                  context_tokens=tokens if isinstance(tokens, int) else None, workspace=d.get('workspace'), state=d.get('state'))
+                  context_tokens=tokens if isinstance(tokens, int) else None, workspace=d.get('workspace'), state=d.get('state'),
+                  liveness=d.get('liveness'), progress_at=_epoch(d.get('progressUpdatedAt')))
 
 
 GONE = re.compile(r'not found|no such|unknown|does not exist|consumer_fenced|fenced|gone', re.I)
