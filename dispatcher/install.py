@@ -1,7 +1,7 @@
 """#596: one install for every machine and repo. `bin/sf-install` makes this machine match what software-factory expects; the tick runs it
 with --check on every machine in dispatcher.yaml and fixes drift (like dispatcher/sync.py); `dispatch doctor` shows what differs. No model call.
 
-Per machine: Pi extensions (symlinks from ~/.pi/agent/extensions into hooks/pi), the Claude Code git-guardrail hook in ~/.claude/settings.json,
+Per machine: Pi extensions (symlinks from ~/.pi/agent/extensions into hooks/pi), Pi's Claude models under the one name anthropic/, the Claude Code git-guardrail hook in ~/.claude/settings.json,
 the sweep's timer (ADR 0035: a systemd user timer or a launchd agent running `dispatch sweep`),
 ~/AGENTS.md and the skills present (copied by dispatcher/sync.py, not here).
 Per repo in dispatcher.yaml (the machine's checkout, ~/Workspace/<name>): the AGENTS.md SDLC block (reported only: it is fixed by the
@@ -16,6 +16,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple
 
@@ -146,6 +147,105 @@ def subagent_package_items() -> List[Item]:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(d, indent=2) + '\n')
     return [('pi reviewer tool', doctor.REVIEWER_MISSING, fix)]
+
+
+ONE_PROVIDER = 'anthropic'
+RETIRED_PROVIDERS = ('claude-code', 'cliproxy')     # same proxy as anthropic on every machine (Mac and my-pc, 9 Dec 2026)
+RETIRED_PACKAGE = 'pi-claude-code'
+ALIAS_SCRIPT = 'bin/pi-claude-code-alias.py'      # route_3028c52fc9 put it on each machine by hand; it re-adds claude-code
+MODEL_DROP = ('provider', 'baseUrl', 'api', 'headers')
+
+
+def _retired_ref(ref) -> Optional[str]:
+    """'claude-code/claude-opus-5-5' -> 'anthropic/claude-opus-5-5'; None for any other reference."""
+    if isinstance(ref, str) and '/' in ref and ref.split('/', 1)[0] in RETIRED_PROVIDERS:
+        return f'{ONE_PROVIDER}/{ref.split("/", 1)[1]}'
+    return None
+
+
+def one_provider(models: dict, settings: dict, auth: dict, catalog: List[str]) -> Tuple[dict, dict, dict, List[str]]:
+    """Pi's Claude models under one name, anthropic/ (owner, 9 Dec 2026: "we have anthropic/ and claude-code/, which is very confusing
+    for PI ... consolidate back to 1"). Returns the three files as they should be and what changed. claude-code and cliproxy go from
+    models.json; anthropic keeps its own endpoint, else takes the retired provider's (the machine's proxy); a model only a retired
+    provider listed moves under anthropic. settings.json and auth.json lose every retired name. `catalog`: Pi's own anthropic model ids."""
+    models, settings, auth = json.loads(json.dumps(models)), json.loads(json.dumps(settings)), json.loads(json.dumps(auth))
+    changed: List[str] = []
+    providers = models.get('providers') or {}
+    gone = {name: providers.pop(name) for name in RETIRED_PROVIDERS if name in providers}
+    if gone:
+        one = providers.setdefault(ONE_PROVIDER, {})
+        if not one.get('baseUrl'):
+            source = next((p for p in gone.values() if p.get('baseUrl') and p.get('apiKey')), None)
+            if source:
+                one.update(baseUrl=source['baseUrl'], apiKey=source['apiKey'])
+        have = set(catalog) | {m.get('id') for m in one.get('models') or []}
+        for p in gone.values():
+            for m in p.get('models') or []:
+                if m.get('id') and m['id'] not in have:
+                    one.setdefault('models', []).append({k: v for k, v in m.items() if k not in MODEL_DROP})
+                    have.add(m['id'])
+        if one.get('models') and not one.get('api'):
+            one['api'] = 'anthropic-messages'
+        changed.append(f'models.json: {", ".join(gone)} folded into {ONE_PROVIDER}')
+    if settings.get('defaultProvider') in RETIRED_PROVIDERS:
+        changed.append(f'settings.json: defaultProvider {settings["defaultProvider"]} -> {ONE_PROVIDER}')
+        settings['defaultProvider'] = ONE_PROVIDER
+    overrides = (settings.get('compaction') or {}).get('modelOverrides') or {}
+    for key in [k for k in overrides if _retired_ref(k)]:
+        value = overrides.pop(key)
+        overrides.setdefault(_retired_ref(key), value)
+        changed.append(f'settings.json: compaction override {key} -> {_retired_ref(key)}')
+    if settings.get('enabledModels'):
+        renamed = list(dict.fromkeys(_retired_ref(p) or p for p in settings['enabledModels']))
+        if renamed != settings['enabledModels']:
+            settings['enabledModels'] = renamed
+            changed.append('settings.json: enabledModels renamed to anthropic/')
+    for name, agent in ((settings.get('subagents') or {}).get('agentOverrides') or {}).items():
+        if _retired_ref(agent.get('model')):
+            changed.append(f'settings.json: subagent {name} {agent["model"]} -> {_retired_ref(agent["model"])}')
+            agent['model'] = _retired_ref(agent['model'])
+    packages = settings.get('packages') or []
+    keep = [p for p in packages if RETIRED_PACKAGE not in str(p)]
+    if keep != packages:
+        settings['packages'] = keep
+        changed.append(f'settings.json: {RETIRED_PACKAGE} package removed')
+    for name in [n for n in RETIRED_PROVIDERS if n in auth]:
+        auth.pop(name)
+        changed.append(f'auth.json: {name} key removed')
+    return models, settings, auth, changed
+
+
+def pi_provider_items() -> List[Item]:
+    """~/.pi/agent names Claude models only as anthropic/<model> (one_provider); a session saved on claude-code/ or cliproxy/ resumes on
+    the same model through hooks/pi/one-anthropic.ts. The fix backs each file up as <name>.bak-<stamp>-one-anthropic first."""
+    agent = Path(os.environ.get('PI_AGENT_DIR') or '~/.pi/agent').expanduser()
+    files = {name: agent / f'{name}.json' for name in ('models', 'settings', 'auth')}
+    try:
+        data = {name: json.loads(path.read_text() or '{}') if path.exists() else {} for name, path in files.items()}
+        store = json.loads((agent / 'models-store.json').read_text() or '{}') if (agent / 'models-store.json').exists() else {}
+    except ValueError as err:
+        return [('pi providers', f'a file in {agent} is not JSON ({err})', None)]
+    catalog = [m.get('id') for m in ((store.get(ONE_PROVIDER) or {}).get('models') or [])]
+    models, settings, auth, changed = one_provider(data['models'], data['settings'], data['auth'], catalog)
+    items: List[Item] = []
+    if changed:
+        def fix():
+            stamp = time.strftime('%Y%m%d%H%M%S')
+            for name, new in (('models', models), ('settings', settings), ('auth', auth)):
+                path = files[name]
+                if new == data[name]:
+                    continue
+                if path.exists():
+                    path.with_name(f'{path.name}.bak-{stamp}-one-anthropic').write_bytes(path.read_bytes())
+                tmp = path.with_name(f'.{path.name}.sf-install')
+                tmp.write_text(json.dumps(new, indent=2) + '\n')
+                tmp.chmod(0o600)
+                tmp.replace(path)
+        items.append(('pi providers', '; '.join(changed), fix))
+    script = agent / ALIAS_SCRIPT
+    if script.exists():
+        items.append(('pi providers', f'{script} re-adds claude-code', script.unlink))
+    return items
 
 
 DREAM_NAME = 'GOD dream'
@@ -587,7 +687,7 @@ def has_setup(repo: Path) -> bool:
 
 def drift(slugs: List[str]) -> List[Item]:
     sf = sf_dir()
-    items = [*pi_items(sf), *claude_items(sf), *rules_items(), *subagent_items(), *subagent_package_items(), *automation_items(), *god_items(sf),
+    items = [*pi_items(sf), *claude_items(sf), *rules_items(), *subagent_items(), *subagent_package_items(), *pi_provider_items(), *automation_items(), *god_items(sf),
              *opener_items(sf), *sf_current_items(sf), *worker_tool_items(sf), *node_items(sf), *grill_css_items(sf), *sweep_items(sf)]
     setups, error = orca_setups() if slugs else ([], '')
     for slug in slugs:

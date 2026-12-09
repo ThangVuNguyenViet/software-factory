@@ -8,6 +8,10 @@ Which model a Pi agent runs on. One rule: the cheapest model that does the task,
 | sonnet (`claude-sonnet-5-5`) | `coding` (default when unsure) | coding and test-first implementation |
 | opus (`claude-opus-5-5`) | `planning`, `architecture`, `risky-review`, `hard-debug` | planning, architecture, review of a risky diff, a failing step after one sonnet attempt |
 
+Claude models have one name in Pi: `anthropic/<model>` (owner, 9 Dec 2026). `claude-code/` and `cliproxy/` were the same local proxy
+under other names; `bin/sf-install` folds them into `anthropic` on every machine (`dispatcher/install.py`, `pi_provider_items`), and
+`hooks/pi/one-anthropic.ts` resumes a chat saved on an old name on the same model under `anthropic/`.
+
 Never fable, unless the person asks for it in their own words: the launcher refuses it without `--person-said "<quote>"`.
 Profile YAMLs pin their own models per step; leave those alone.
 
@@ -15,13 +19,13 @@ Profile YAMLs pin their own models per step; leave those alone.
 
 Pi's default model (`defaultModel` in `~/.pi/agent/settings.json`) is Sonnet. Pane starts an orchestrator with an empty
 `launchCommand`, so it takes that default. A Session that needs Opus gets it by its own choice: set the Session's `launchCommand` to
-`pi --model claude-code/claude-opus-5-5`. `pane/setup check` notes the effective default; `pane/setup install --pi-default-model`
+`pi --model anthropic/claude-opus-5-5`. `pane/setup check` notes the effective default; `pane/setup install --pi-default-model`
 sets it to Sonnet and keeps every other key.
 
 ## Workers
 
 Start every worker with `libexec/worker-start start --task-class <class> --reason "<one line>" --name N --prompt P ...`. It builds
-`runpane agents start --agent pi --tool-command "pi --model claude-code/<model>"` and writes one line to
+`runpane agents start --agent pi --tool-command "pi --model anthropic/<model>"` and writes one line to
 `~/.dsh/state/worker-models.jsonl` (`SF_WORKER_MODELS_LEDGER` moves it): ts, session, todo, pane, panel, task_class, model, reason,
 attempt, escalated_from. A launch without a reason is refused.
 
