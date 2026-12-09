@@ -73,3 +73,6 @@ Round 3:
 3. Review pages are built and served on the Mac; a build on another machine names its page's path in worker_done and the Mac copies it.
 4. brother-vm is fixed: a working model login, paired over Tailscale (no ssh tunnel), Orca cleanup rules on. my-pc has all 8 repos set up in Orca (8 Dec); its briefs call orca-ide.
 Placement checks that a machine can run a model, not only that it answers.
+
+## ADE landscape check (owner, 8 Dec 2026: "okay agree")
+docs/research/ade-landscape-261208.md: the issue -> worktree agents -> review -> merge loop is common (Pogon, Devin, Kiro Crew; bb and Paradev are open source and run Pi). No product covers the design session with an in-app prototype, the visual review page, earned per-kind auto-merge and Pi on our own machines together. Decision: keep our thin core on Orca and Pi; adopt no product. Borrowable ideas (Pogon's 3-round CI fix cap and Mac-VM move, Claude Approvals' risky-path file, Devin's stacked-PR grouping, bb's warm worktrees, Kiro's proof cards) are not decided; each comes back to the owner as its own question.
