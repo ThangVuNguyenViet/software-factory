@@ -38,11 +38,6 @@ done
 
 case "$cmd" in
 work)
-  # Requests over many projects, sessions, PRs or machines are sweeps, decided in code, not by the model (9 Dec 2026: Haiku sent
-  # "check for all red sessions & resume them, on every machine" to one worker, which Orca refuses --on, resumes and items).
-  if printf '%s' "$words" | grep -qiE '\b(all|every|each|everything|sweep|audit|stale)\b.*\b(sessions?|prs?|pull requests?|repos?|projects?|machines?|workers?|issues?|items?|tasks?|threads?|branches|worktrees?)\b|\b(merge|resume|restart|close|clean ?up|check) (them )?all\b'; then
-    exec "$0" sweep "$words"
-  fi
   [ -n "$words" ] || { echo 'usage: god work "<owner words>" [--repo owner/repo] [--on <machine>]' >&2; exit 2; }
   r="${repo:-ThangVuNguyenViet/software-factory}"
   name=$(basename "$r")
@@ -111,12 +106,6 @@ except Exception: print("")' || true)
       [ -n "$l" ] || continue
       if awk -v a="$l" -v b="$best_load" 'BEGIN{exit !(a<b)}'; then best=$m; best_load=$l; fi
     done
-    # Work tied to this Mac stays here (owner, 9 Dec 2026 "agree": a grill-session restart went to khampha and my-pc, where the
-    # session does not exist): owner pages (grill, review, ask, Needs you links), UI and screenshots, Chrome, and any /Users/ path.
-    # A session found on another machine above (Placement 1) is not overridden here.
-    if printf '%s' "$words" | grep -qiE 'grill|review page|page|session|needs.you|chrome|screenshot|prototype|\bui\b|/Users/|localhost|127\.0\.0\.1'; then
-      best=local; best_load="pinned to the Mac: owner pages, UI or a Mac path"
-    fi
   fi
   slug=$(printf '%s' "$r" | tr 'A-Z' 'a-z')
   # The single-job model is one setting, dispatcher.yaml worker.roles.request, which the dispatcher's restart of a lost worker reads
