@@ -20,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ROOTS = ['god', 'sdlc', 'docs', 'skills', '.claude/skills', 'procedures', 'pi/agent-skills', 'dispatcher.yaml']
-HISTORY = ['docs/adr', 'docs/research']
+HISTORY = ['docs/adr', 'docs/research', 'docs/pane-bugs']   # pane-bugs: dated bug reports filed upstream
 # A design record (docs/<name>-design.md, docs/design/) is the dated spec of one past task, history like an ADR;
 # the how-to pages (docs/agents/, docs/flows/, ...) are scanned.
 def is_history(rel):
@@ -43,7 +43,8 @@ RULES = [
     ('quick-reply card', r'(?i)quick[- ]reply|Needs[- ]you (card|cards|comment|comments|line|mirror)|bot item set[^\n]*--option', "Orca's own Needs-you items, no options or cards on them; decisions are Chrome pages"),
     ('CI as a blocker', r'(?i)\b(wait|waits|waiting|blocks?|blocked|hold|holds)\s+(for|on|until)\s+(a |the )?(green )?CI\b|\bCI (must|has to) (be )?(green|pass)|checks --watch|after (a )?green CI|until CI (is )?green', 'CI is never a blocker; run the same checks on the Mac or a VM at that head'),
     ('GOD investigates', r'(?i)check (it|things) yourself|look before you answer', 'GOD routes to god work; the worker investigates'),
-    ('frozen job', r'(?i)\b(bin/)?dispatch (metrics|dream|bench|retro|judge|weekly|outcome|feedback|fold|fixes)\b|god-wiki lint|wiki-lint|/retro-tickets|\brun (a |the )?retro\b', 'retro, judge, weekly, metrics, outcome, feedback, wiki-lint, fixes and fold are frozen (ADR 0046)'),
+    ('frozen job', r'(?i)\b(bin/)?dispatch (metrics|dream|bench|retro|judge|weekly|outcome|feedback|fold|fixes)\b|god-wiki lint|wiki-lint|\b(run|runs|starts?)[^\n]{0,30}\blint\b[^\n]{0,20}\bonce a week|\b(start|starts|run|runs) (a |the )?retro (worker|after)', 'retro, judge, weekly, metrics, outcome, feedback, wiki-lint, fixes and fold are frozen (ADR 0046)'),
+    ('Pane', r'\brunpane\b|\bpane/setup\b', 'Pane is retired; work runs in Orca workers (owner, 29 Nov 2026: "WE ARE IN ORCA NOW")'),
     ('pinned to the Mac', r'\bon:local\b', 'placement picks the Mac, brother-vm or my-pc'),
     ('approve in chat', r'(?i)\bapprov\w*\b[^\n]{0,40}\bin (the )?(orca )?chat\b', 'the owner approves on a page (grill, review, one question), never in chat'),
 ]
@@ -105,8 +106,9 @@ class NoLegacyPaths(unittest.TestCase):
             'quick-reply card': 'the owner answers on the Needs-you card with quick-reply options',
             'CI as a blocker': 'wait for CI before you merge',
             'GOD investigates': 'Check it yourself before answering the owner',
-            'frozen job': 'run bin/dispatch metrics --since 7d every week',
+            'frozen job': 'After a merge the dispatcher starts a retro worker for every task with friction',
             'pinned to the Mac': 'label the task on:local',
+            'Pane': 'End with runpane report --state ready --pr <n>',
             'approve in chat': 'ask the owner to approve the plan in chat',
         }
         for name, _, _ in RULES:
