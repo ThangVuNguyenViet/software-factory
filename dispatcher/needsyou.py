@@ -300,8 +300,7 @@ def applied(state, results: list) -> dict:
     items = frontdesk._items(Path(state))
     linked, refused = _read(_linked_path(state)), _read(_refused_path(state))
     posted = _read(_posts_path(state))
-    record = _read(_done_path(state))
-    closed, tries = record.get('items', []), record.get('refused', {})
+    closed, tries = _read(_done_path(state)).get('items', []), _read(_done_path(state)).get('refused', {})
     done = 0
     for r in results:
         for ref in r.get('unlinked') or []:

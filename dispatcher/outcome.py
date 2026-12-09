@@ -32,14 +32,6 @@ def save(state, data: Dict[str, dict]) -> None:
     _file(state).write_text(json.dumps(data, indent=1, sort_keys=True))
 
 
-def note_merge(state, task_id: str, repo: str, pr: str, files: List[str], kind: str, sent_back: bool, now: Optional[float] = None) -> None:
-    """At merge: what the later checks need. The merge commit is read at the first check (the merge has just been asked for)."""
-    data = load(state)
-    data[task_id] = {'repo': repo, 'pr': str(pr), 'files': list(files)[:200], 'kind': kind, 'sent_back': sent_back,
-                     'merged_at': now or time.time(), 'checks': {}, 'outcome': None}
-    save(state, data)
-
-
 def _gh(*args) -> str:
     done = subprocess.run(['gh', *args], capture_output=True, text=True, check=False, timeout=60)
     if done.returncode:
