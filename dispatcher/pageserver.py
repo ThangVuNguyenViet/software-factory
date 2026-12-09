@@ -4,10 +4,14 @@ A click writes an answer record on the issue and advances that task at once (dis
 safety net. Nothing is kept here: the page is read from the issue on every request, and an answer that arrives twice finds the task
 moved on and changes nothing (the model's AnswerOnce).
 
-Routes: GET / (everything that waits on the owner), GET /t/<owner>/<repo>/<n> (a core task's page), GET /f/<owner>/<repo>/<n>/<file>
-(its files), POST /a/<owner>/<repo>/<n> (an answer: gate, head, note). The old flow's pages are served here too, by task id, until
-their repos move to the core: /w/<owner>/<repo>/<n>/ is the task's grill or review session and /ask/ the one-question pages, each
-passed through to the server that holds its Send and buttons (GOD's waiting list names it), so the owner has one address."""
+Two page styles and no other (owner, 10 Dec 2026: "Keep one grill-with-ui page style and the one review page style only. Stop
+inventing new page templates"): every decision is grill-with-ui's own page (page.html, one question with the recommended choice first),
+and a PR merge is the review page (the review artifact in grill-with-ui's review mode, Merge / Send back / Hold). template() is the one
+place that picks between them.
+
+Routes: GET / (the list of what waits, links only), GET /t/<owner>/<repo>/<n>/ (a core task's decision: the spec gate as a grill page,
+the merge as the review page), GET /f/<owner>/<repo>/<n>/<file> (the task's files), /w/<owner>/<repo>/<n>/ (an old-flow task's grill or
+review session) and /ask/<id>/ (a one-question page), every one served here from its session folder, with no server of its own."""
 from __future__ import annotations
 
 import html
@@ -19,6 +23,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -31,17 +36,25 @@ from . import core, grillpages
 PORT = int(os.environ.get('FACTORY_PAGES_PORT') or 8765)
 STAGING = Path(os.environ.get('FACTORY_REVIEW_STAGING') or Path.home() / 'review-staging')
 ROOT = Path(__file__).resolve().parent.parent
-BUTTONS = {
+# A core task's decision: (gate recorded on the issue, label on the page, what it leads to); the first is the recommended one.
+CHOICES = {
     'waiting-spec': (('spec', 'Approve spec', 'The build starts on this spec.'),
                      ('change', 'Change', 'The design worker changes the spec with your note.')),
     'waiting-merge': (('merge', 'Merge', 'Merges this head once its checks are green.'),
                       ('back', 'Send back', 'The build worker fixes it with your note.'),
                       ('hold', 'Hold', 'Nothing more happens until you say.')),
 }
+CORE_PAGES = GOD / 'core-pages'     # the sessions of core tasks' decision pages
+
+
+def template(kind: str) -> str:
+    """The page an owner decision gets: 'review' for a PR merge, 'grill' for every other decision (a question, a gate, the prototype's
+    Go / Change, the spec, a rework cap, a stuck worker). The only two templates (owner, 10 Dec 2026)."""
+    return 'review' if kind in ('merge', 'waiting-merge') else 'grill'
 
 
 def url(task: core.Task) -> str:
-    return f'http://127.0.0.1:{PORT}/t/{task.repo}/{task.number}'
+    return f'http://127.0.0.1:{PORT}/t/{task.repo}/{task.number}/'
 
 
 def page_dir(task: core.Task) -> Optional[Path]:
@@ -132,19 +145,53 @@ def find(repo: str, number: int) -> Optional[core.Task]:
     return core.fetch(repo, number)
 
 
-def render(task: core.Task, said: str = '') -> str:
-    buttons = BUTTONS.get(task.state, ())
-    form = ''.join(f'<button name="gate" value="{g}" title="{html.escape(why)}">{html.escape(label)}</button>' for g, label, why in buttons)
-    frame = f'<iframe src="/f/{task.repo}/{task.number}/{page_file(task).name}"></iframe>' if page_file(task) else ''
-    waits = (f'<form method="post" action="/a/{task.repo}/{task.number}"><input type="hidden" name="head" value="{task.head}">'
-             f'<textarea name="note" placeholder="A note for the worker (optional)"></textarea><div>{form}</div></form>') if buttons else \
-        '<p>Nothing here waits on you.</p>'
-    return f'''<!doctype html><meta charset="utf-8"><title>{html.escape(task.title)}</title>
-<style>body{{margin:0;font:15px system-ui;display:flex;flex-direction:column;height:100vh}}header{{padding:10px 16px;border-bottom:1px solid #ddd}}
-iframe{{flex:1;border:0;width:100%}}form{{display:flex;gap:8px;align-items:flex-start}}textarea{{flex:1;height:38px}}
-button{{padding:8px 14px;font:inherit}}.said{{color:#06c}}</style>
-<header><b>{html.escape(task.id)}</b> {html.escape(task.title)} · {html.escape(task.state)}{f" · PR #{task.pr} at {task.head[:7]}" if task.pr else ""}
-{f'<p class="said">{html.escape(said)}</p>' if said else ''}{waits}</header>{frame}'''
+def core_session(task: core.Task) -> Optional['grillpages.Session']:
+    """The decision page of a core task that waits on the owner, as a grill-with-ui session made on first open: the review page for a
+    merge (the review artifact in review mode), a one-question grill page for every other gate. None when nothing waits on him."""
+    from . import askgrill, reviewsession
+    choices = CHOICES.get(task.state)
+    page = page_file(task)
+    if not choices or page is None:
+        return None
+    if template(task.state) == 'review':
+        pr = types.SimpleNamespace(repo=task.repo, number=task.number, title=task.title, artifacts={'pr': task.pr})
+        session = reviewsession.create(CORE_PAGES, pr, page.parent, task.head or 'nohead')
+    else:
+        mark = f'{int(page.stat().st_mtime)}'
+        ask = {'id': f'{task.repo.replace("/", "__")}-{task.number}-{task.state}-{mark}', 'kind': task.state, 'task': task.id,
+               'title': task.title, 'question': f'Approve the spec for "{task.title[:90]}"?',
+               'context': 'The spec the design worker wrote is beside this question.', 'recommended': 0,
+               'options': [{'label': label, 'detail': why} for _, label, why in choices],
+               'visual_url': f'/f/{task.repo}/{task.number}/{page.name}'}
+        session = askgrill.create(CORE_PAGES / 'spec', ask)
+        (session / 'ask.json').write_text(json.dumps(ask))
+    return grillpages.Session(session, 'local', f'{task.state}:{task.id}')
+
+
+def core_send(task: core.Task, session: 'grillpages.Session', seq: int) -> dict:
+    """A Send on a core task's page: an answer becomes the task's answer record (answer()); a comment waits and goes with the answer as
+    its note. Marks the Send handled, and the page finished once answered."""
+    from . import askgrill, reviewsession as rs
+    st = rs.read_state(Path(session.path))
+    sends = [e for e in grillpages.events(session) if e.get('type') == 'send']
+    notes = [str(a.get('text') or '').strip() for e in sends for a in e.get('actions') or []
+             if a.get('type') == 'thread' and str(a.get('text') or '').strip()]
+    picked = next((a for e in reversed(sends) if int(e.get('seq') or 0) == seq for a in e.get('actions') or []
+                   if a.get('type') == 'answer'), None)
+    said = ''
+    if picked and not st.get('finished') and task.state in CHOICES:
+        choices = CHOICES[task.state]
+        ask = {'options': [{'label': label} for _, label, _ in choices]}
+        label, text = askgrill.label_of(ask, picked)
+        if label == 'Text':
+            label = choices[1][1]       # a typed answer is a note for the worker: Change / Send back
+        gate = next((g for g, lb, _ in choices if lb == label), '')
+        if gate:
+            said = answer(task.repo, task.number, gate, task.head, '\n\n'.join([*notes, text] if text else notes))
+            rs.patch_state(Path(session.path), lambda s: s.__setitem__('finished', {'at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+                                                                                    'note': f'{label}. {said}'}))
+    rs.patch_state(Path(session.path), lambda s: s['agent'].__setitem__('handled', max(seq, int(s['agent'].get('handled') or 0))))
+    return {'to': 'the task', 'said': said}
 
 
 def old_pages() -> list:
@@ -247,24 +294,6 @@ def review_session(ref: str) -> Optional['grillpages.Session']:
     return None
 
 
-def backlog_tasks() -> dict:
-    """'owner/repo#pr' -> the dispatcher task whose PR it is (task-links.json, written by the tick)."""
-    from . import minute
-    return {r[3:]: t for t, refs in minute.task_refs(GOD).items() for r in refs if r.startswith('pr:')}
-
-
-def review_merge(task: str, head: str) -> str:
-    """The review page's Merge for a task's PR from the backlog page: `dispatch review-answer`, so the approval is on the issue and the
-    task takes its next step under the tick lock (advance_now), as from the review page itself."""
-    got = subprocess.run([sys.executable, str(ROOT / 'bin' / 'dispatch'), '--state', str(GOD), 'review-answer', task, '--head', head,
-                          '--choice', 'merge'], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=600)
-    try:
-        out = json.loads(got.stdout.strip().splitlines()[-1])
-    except (ValueError, IndexError):
-        return f'not merged: {(got.stderr or got.stdout).strip()[-200:]}'
-    return out.get('message') or f'not merged: {out.get("error")}'
-
-
 def ask_session(ask_id: str) -> Optional['grillpages.Session']:
     """A one-question page: its grill-with-ui session, made on first open with the dispatcher's handler."""
     from . import askgrill, askpage, reviewsession
@@ -289,7 +318,7 @@ def waiting_list(repos) -> str:
     rows = []
     for repo in repos:
         try:
-            rows += [t for t in core.load(repo) if t.state in BUTTONS]
+            rows += [t for t in core.load(repo) if t.state in CHOICES]
         except RuntimeError:
             continue
     items = ''.join(f'<li><a href="/t/{t.repo}/{t.number}">{html.escape(t.id)}</a> {html.escape(t.title)} · {t.state}</li>' for t in rows)
@@ -333,7 +362,15 @@ class Handler(BaseHTTPRequestHandler):
             self._send(403, b'Only pages of this server may do that.')
         return not ok
 
-    def _grill(self, session, ref: str, rel: str, prefix: str) -> None:
+    @staticmethod
+    def _task(parts) -> Optional[core.Task]:
+        """The core task <owner>/<repo>/<n>, read from its issue; None when there is none."""
+        try:
+            return find(f'{parts[0]}/{parts[1]}', int(parts[2]))
+        except (ValueError, IndexError, RuntimeError):
+            return None
+
+    def _grill(self, session, ref: str, rel: str, prefix: str, task: Optional[core.Task] = None) -> None:
         """grill-with-ui's routes for one session, served here (dispatcher/grillpages.py)."""
         g = grillpages
         if self.command == 'GET':
@@ -368,7 +405,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, b'{"error": "actions must be a non-empty array"}', 'application/json')
             seq = g.save_send(session, actions, data.get('id') or '')
             try:
-                got = g.deliver(session, ref)
+                got = core_send(task, session, seq) if task is not None else g.deliver(session, ref)
             except Exception as err:    # noqa: BLE001 -- the Send is saved; the minute loop delivers it
                 got = {'error': str(err)[:200]}
             return self._send(200, json.dumps({'ok': True, 'seq': seq, 'delivered': got}).encode(), 'application/json')
@@ -396,6 +433,10 @@ class Handler(BaseHTTPRequestHandler):
         elif parts[0] == 'page' and len(parts) >= 2:
             ref, depth = parts[1], 2
             find = lambda: owner_page(parts[1])  # noqa: E731
+        elif parts[0] == 't' and len(parts) >= 4:
+            ref, depth = f'{parts[1]}/{parts[2]}#{parts[3]}', 4
+            task = self._task(parts[1:4])
+            find = lambda: core_session(task) if task else None  # noqa: E731
         else:
             return False
         if len(parts) == depth and not path.endswith('/'):
@@ -408,7 +449,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, f'Nothing waits on you for {ref}.'.encode())
             return True
         prefix = '/' + '/'.join(urllib.parse.quote(p, safe='') for p in parts[:depth])
-        self._grill(session, ref if '#' in ref else '', '/'.join(parts[depth:]), prefix)
+        self._grill(session, ref if '#' in ref else '', '/'.join(parts[depth:]), prefix, task if parts[0] == 't' else None)
         return True
 
     def do_GET(self):   # noqa: N802
@@ -422,10 +463,6 @@ class Handler(BaseHTTPRequestHandler):
                 from . import backlog
                 said = urllib.parse.parse_qs(self.path.partition('?')[2]).get('said', [''])[0]
                 return self._send(200, backlog.page(GOD, all_repos(), said).encode())
-            if parts[0] == 't' and len(parts) == 4:
-                task = self._task(parts[1:])
-                said = urllib.parse.parse_qs(self.path.partition('?')[2]).get('said', [''])[0]
-                return self._send(200, render(task, said).encode()) if task else self._send(404, b'No such task')
             if parts[0] == 'f' and len(parts) >= 5:
                 task = self._task(parts[1:4])
                 d = page_dir(task) if task else None
@@ -440,26 +477,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         if self._refused() or self._old():
             return
-        parts = [urllib.parse.unquote(p) for p in self.path.strip('/').split('/') if p]
-        if parts == ['backlog', 'merge']:
-            from . import backlog, ledger, mergestep
-            form = urllib.parse.parse_qs(self.rfile.read(int(self.headers.get('Content-Length') or 0)).decode())
-            try:
-                said = '; '.join(backlog.merge([json.loads(r) for r in form.get('row', [])], ledger.gh, mergestep.merge, backlog_tasks(),
-                                               review_merge))
-            except Exception as err:    # noqa: BLE001 -- said on the page
-                said = f'Not merged: {err}'[:400]
-            self.send_response(303)
-            self.send_header('Location', f'/backlog/?said={urllib.parse.quote(said)}')
-            self.end_headers()
-            return
-        if parts[:1] != ['a'] or len(parts) != 4:
-            return self._send(404, b'Not found')
-        form = urllib.parse.parse_qs(self.rfile.read(int(self.headers.get('Content-Length') or 0)).decode())
-        said = answer(f'{parts[1]}/{parts[2]}', int(parts[3]), form.get('gate', [''])[0], form.get('head', [''])[0], form.get('note', [''])[0])
-        self.send_response(303)
-        self.send_header('Location', f'/t/{parts[1]}/{parts[2]}/{parts[3]}?said={urllib.parse.quote(said)}')
-        self.end_headers()
+        return self._send(404, b'Not found')      # every answer is a Send on a grill or review page (_grill)
 
     def log_message(self, *args):
         pass

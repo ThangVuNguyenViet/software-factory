@@ -39,25 +39,20 @@ class Served(unittest.TestCase):
 
 
 class OnlyItsOwnPages(Served):
-    def test_a_form_from_another_site_merges_nothing(self):
-        row = json.dumps({'repo': 'a/b', 'pr': 3, 'head': 'c' * 40})
-        body = f'row={row}'.encode()
-        with mock.patch('dispatcher.backlog.merge') as merge:
-            code, _ = self.ask('POST', '/backlog/merge', {'Origin': 'https://evil.example', 'Sec-Fetch-Site': 'cross-site',
-                                                          'Content-Type': 'application/x-www-form-urlencoded'}, body)
+    def test_a_form_from_another_site_clicks_nothing(self):
+        with mock.patch.object(pageserver, 'answer') as answer, mock.patch.object(grillpages, 'save_send') as save:
+            code, _ = self.ask('POST', '/w/a/b/7/merge/send', {'Origin': 'https://evil.example', 'Sec-Fetch-Site': 'cross-site',
+                                                               'Content-Type': 'text/plain'}, b'{"actions": [1]}')
             self.assertEqual(code, 403)
             code, _ = self.ask('POST', '/w/a/b/7/merge/send', {'Origin': 'null', 'Content-Type': 'text/plain'}, b'{"actions": [1]}')
             self.assertEqual(code, 403)
-            merge.assert_not_called()
+            answer.assert_not_called()
+            save.assert_not_called()
 
     def test_a_page_of_its_own_still_posts(self):
-        with mock.patch('dispatcher.backlog.merge', return_value=['a/b#3: merged']) as merge, \
-                mock.patch.object(pageserver, 'backlog_tasks', return_value={}):
-            code, _ = self.ask('POST', '/backlog/merge', {'Origin': f'http://127.0.0.1:{self.port}', 'Sec-Fetch-Site': 'same-origin',
-                                                          'Content-Type': 'application/x-www-form-urlencoded'},
-                               b'row=' + json.dumps({'repo': 'a/b', 'pr': 3, 'head': 'c' * 40}).encode())
-        self.assertEqual(code, 303)
-        merge.assert_called_once()
+        code, _ = self.ask('POST', '/w/a/b/7/merge/send', {'Origin': f'http://127.0.0.1:{self.port}', 'Sec-Fetch-Site': 'same-origin',
+                                                           'Content-Type': 'application/json'}, b'{"actions": [1]}')
+        self.assertNotEqual(code, 403)      # past the guard: nothing waits on a/b#7 here, so 404
 
     def test_another_host_name_is_refused(self):
         # DNS rebinding: a name the attacker owns, pointed at 127.0.0.1
