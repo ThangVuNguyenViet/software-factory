@@ -10,7 +10,6 @@ the dispatcher's own handler (`answer_ask` in bin/dispatch)."""
 from __future__ import annotations
 
 import fcntl
-import html
 import json
 import os
 import re
@@ -291,15 +290,6 @@ def _page_sends() -> dict:
 
 
 # ---- pages -----------------------------------------------------------------------------------------------------------------------
-
-# One style for every owner page (owner, 5 Dec 2026): grill-with-ui's grill.css (the repo's copy, review/grill.css), plus layout only.
-GRILL_CSS = (Path(__file__).resolve().parent.parent / 'review' / 'grill.css').read_text()
-STYLE = ('<meta name="viewport" content="width=device-width,initial-scale=1"><style>' + GRILL_CSS +
-         '.grill-base body{max-width:1200px;margin:32px auto;padding:0 20px}.card h2{margin:0 0 12px}.opts{display:grid;gap:8px;margin:18px 0}'
-         '.opt{width:100%;text-align:left;font:inherit;color:inherit}.ctx{white-space:pre-wrap}.said{margin-top:12px;font-weight:600}'
-         '.old{color:var(--careful)}li{margin:8px 0}textarea{width:100%;font:inherit;color:var(--ink);background:var(--panel);'
-         'border:1px solid var(--rule);border-radius:8px;padding:8px}.about{margin:16px 0}.about summary{font-weight:600;cursor:pointer}'
-         '.visual{width:100%;height:78vh;border:1px solid var(--rule);border-radius:8px;margin:12px 0;background:var(--panel)}</style>')
 
 def about(task) -> dict:
     """What the task is, from the issue's own words, shown on every ask (owner, 5 Dec 2026: never a question with no context)."""

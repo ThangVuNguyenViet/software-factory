@@ -41,8 +41,8 @@ SweepRemoves == ws = "present" /\ worker = "gone" /\ (Mode = "today" \/ task = "
 WorkerEnds == worker = "live" /\ worker' = "gone"
               /\ UNCHANGED <<task, docpr, ws, page, answer>>
 
-\* the Mac's ssh tunnel to a VM page drops (sleep, network, ServerAlive), or the Mac terminal that served the page closes
-\* handler: dispatcher/focus.py#tunnel
+\* the page server stops (a crash, launchd restarting it); a page tunnel no longer exists (owner, 9 Dec 2026)
+\* handler: dispatcher/pageserver.py#serve
 PageDies == page = "up" /\ page' = "dead" /\ UNCHANGED <<task, docpr, worker, ws, answer>>
 
 \* proposed: the tick's page keeper serves the session folder again and reopens the tunnel (sf#700)
