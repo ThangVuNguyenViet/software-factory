@@ -108,6 +108,7 @@ from dispatcher import designbuild  # noqa: E402
 from dispatcher import requests as ownerreq  # noqa: E402
 from dispatcher import selfrun  # noqa: E402
 from dispatcher import itemthread  # noqa: E402
+from dispatcher import releasecheck  # noqa: E402
 from dispatcher import signals  # noqa: E402
 
 
@@ -314,11 +315,22 @@ def tick(config, state: Path) -> int:
         close_answered_asks(state, every)
         if not dryrun.active():
             clean_outbox(state)
-        askpage.write_waiting(state, list(WAITING) + outage_lines(state, waited))
+        askpage.write_waiting(state, list(WAITING) + outage_lines(state, waited) + release_lines(config, now))
         needsyou.write_links(state, every)      # sf#786: GOD's router links each task's item to its live session and PR
         keep_pages(state, every)
         tidy_pages(state, every)
     return code
+
+
+def release_lines(config, now: float) -> list:
+    """sf#948 (carehub#1135, Q7 B): a CareHub merge not past staging 30 minutes after it landed is one stuck line on the waiting list,
+    read from the commit status the Mac's release writes (dispatcher/releasecheck.py). GitHub not answering is said, never the tick's failure."""
+    repos = [r for r in config.repos if r not in config.hold]
+    try:
+        return releasecheck.lines(repos, now, ledger.gh)
+    except Exception as err:      # noqa: BLE001 - a read that fails now is looked at again next tick
+        print(json.dumps({'action': 'release-check', 'why': f'{type(err).__name__}: {err}'[:300]}), file=sys.stderr, flush=True)
+        return []
 
 
 def outage_lines(state: Path, waited: dict) -> list:
