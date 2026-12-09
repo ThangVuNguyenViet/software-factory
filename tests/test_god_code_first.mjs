@@ -145,7 +145,7 @@ test('a worker_done that stays for Haiku: failed, no linked item, item waiting o
     ['failed', done('ctx_c9', 'failed'), { items: { 'dispatch:ctx_c9': [{ number: 493, status: 'in_progress' }] } }, {}],
     ['not linked', done('ctx_c9'), {}, {}],
     ['item needs you', done('ctx_c9'), { items: { 'dispatch:ctx_c9': [{ number: 493, status: 'needs_you' }] } }, {}],
-    ['asks', done('ctx_c9', 'succeeded', { question: 'Merge it?', options: ['yes', 'no'] }), { items: { 'dispatch:ctx_c9': [{ number: 493, status: 'in_progress' }] } }, {}],
+    ['asks (a separate question mail from the same dispatch, as Orca sends it)', `${done('ctx_c9')}\n\n${mail('STRUCTWORKER_0965A8CD (structworker_0965a8cd) (question)', 'Merge it?', 'Merge it?', { taskId: 'task_ee370c1b1592', dispatchId: 'ctx_c9' })}`, { items: { 'dispatch:ctx_c9': [{ number: 493, status: 'in_progress' }] } }, {}],
     ['dispatcher task', done('ctx_c9'), { items: { 'dispatch:ctx_c9': [{ number: 493, status: 'in_progress' }] } }, { dispatcherOwns: (id) => id === 'ctx_c9' }],
   ]) {
     const { cf, orcaCalls } = setup(opts, extra)
@@ -313,7 +313,7 @@ test('a provider error gets one retry after 2 minutes, and a second error gives 
 test('a delayed retry that its process did not live to fire is taken over by resumePending, once', async () => {
   const a = setup()
   a.worker('ctx_a')
-  await a.cf.process(errored('ctx_a', 'task_1', 'hostFault', 'Pi: Orca ran into a problem'))
+  await a.cf.process(errored('ctx_a', 'task_1', 'server', 'Pi: 503 service unavailable'))
   const b = createCodeFirst({ exec: a.exec, store: a.store, schedule: (fn, ms) => { a.timers.push({ fn, ms }) }, now: () => Date.now() + 200_000 })
   b.resumePending()
   assert.equal(a.timers.at(-1).ms, 0)
@@ -361,4 +361,44 @@ test('a pointer whose fetch fails stays as it is for the model', async () => {
   const r = await w.cf.process(text)
   assert.equal(r.handled, false)
   assert.equal(r.text, text)
+})
+
+test('Orca\'s own handling is left alone: auto-continued, usage limit, cancelled and host faults are never retried by code', async () => {
+  for (const [name, text] of [
+    ['autoContinued', mail('STRUCTWORKER_E0EF78EE (structworker_e0ef78ee) [HIGH] (escalation)', 'Worker hit an error and Orca continued it once', 'Wait for it to report.', { taskId: 'task_1', dispatchId: 'ctx_a', failureKind: 'providerResponseFailed', error: '503 service unavailable', autoContinued: true })],
+    ['usageLimitReached', errored('ctx_a', 'task_1', 'usageLimitReached', 'You have hit your usage limit')],
+    ['cancelled', errored('ctx_a', 'task_1', 'cancelled', 'cancelled')],
+    ['hostFault', errored('ctx_a', 'task_1', 'hostFault', 'Pi: Orca ran into a problem')],
+  ]) {
+    const w = setup()
+    w.worker('ctx_a')
+    const r = await w.cf.process(text)
+    assert.equal(w.orcaCalls('orchestration worker-start').length + w.orcaCalls('orchestration worker-stop').length, 0, name)
+    assert.equal(w.timers.length, 0, name)
+    assert.equal(r.handled, name === 'autoContinued', name)
+  }
+})
+
+test('the same stop mail twice at once starts one retry', async () => {
+  const w = setup()
+  w.worker('ctx_a')
+  const text = stopped('ctx_a', 'task_1', 'exited')
+  await Promise.all([w.cf.process(text), w.cf.process(text)])
+  assert.equal(w.orcaCalls('orchestration worker-start').length, 1)
+})
+
+test('two processes sharing one state file never lose a write', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cf-lock-'))
+  const path = join(dir, 'code-state.json')
+  const a = fileStore(path), b = fileStore(path)
+  for (let i = 0; i < 50; i++) { a.update((s) => { s.workers[`a${i}`] = { startedAt: i } }); b.update((s) => { s.workers[`b${i}`] = { startedAt: i } }) }
+  assert.equal(Object.keys(a.get().workers).length, 100)
+})
+
+test('a give-up with no item to carry the reason leaves the mail for GOD', async () => {
+  const w = setup()
+  w.worker('ctx_a', { items: [] })
+  await w.store.update((s) => { s.retries.task_1 = { n: 2 } })
+  const r = await w.cf.process(stopped('ctx_a', 'task_1', 'exited'))
+  assert.equal(r.handled, false)
 })

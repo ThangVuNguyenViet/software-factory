@@ -12,7 +12,7 @@
 //      A task that failed 2 retries gets its WIP pushed to a wip/ branch, its item set to Needs you with the reason, and no more retries.
 //   5. A worker started new-top-level is released after its worker_done (Orca keeps those open).
 // Whatever none of these decides stays in the text, for the dispatcher's event path and for GOD.
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { isItemsMail, parseHeader } from './core.mjs'
 
@@ -114,9 +114,7 @@ function mailSegment(raw) {
 // items, workspace), the retries each task has used and the delayed retries waiting for their time.
 export function fileStore(path) {
   const read = () => { try { return JSON.parse(readFileSync(path, 'utf8')) } catch { return {} } }
-  return {
-    get: () => read(),
-    update(fn) {
+  const write = (fn) => {
       const s = read()
       s.workers ??= {}; s.retries ??= {}; s.retried ??= {}; s.pending ??= {}
       const out = fn(s)
@@ -127,12 +125,34 @@ export function fileStore(path) {
       writeFileSync(tmp, JSON.stringify(s, null, 1))
       renameSync(tmp, path)
       return out
-    },
   }
+  return { get: () => read(), update: (fn) => withLock(path, () => write(fn)) }
+}
+
+// Every GOD chat is its own process and all of them write this file, so a read-modify-write takes an exclusive lock (a file made with 'wx';
+// one left by a crashed process is taken over after 10 s).
+function withLock(path, fn) {
+  mkdirSync(dirname(path), { recursive: true })
+  const lock = `${path}.lock`
+  const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+  const t0 = Date.now()
+  for (;;) {
+    try { closeSync(openSync(lock, 'wx')); break } catch (e) {
+      if (e.code !== 'EEXIST') throw e
+      try { if (Date.now() - statSync(lock).mtimeMs > 10_000) { unlinkSync(lock); continue } } catch {}
+      if (Date.now() - t0 > 15_000) throw new Error('code-state.json is locked')
+      sleep(15)
+    }
+  }
+  try { return fn() } finally { try { unlinkSync(lock) } catch {} }
 }
 
 export const STOP_REASONS = ['finished', 'exited', 'lost', 'start-failed']      // Orca's stopReason on "Worker stopped / exited / lost / couldn't start"
 export const EXITED_KIND = 'providerExited'       // failureKind of "Pi stopped while this response was in progress": the process died (a kill, a crash); not a provider fault
+// failureKind values Orca puts on an errored worker that a second try can fix. Others (usageLimitReached waits for its reset, cancelled was a
+// choice, hostFault, parse) stay for GOD; a worker Orca already continued once (autoContinued) is left to Orca.
+export const RETRYABLE_KINDS = ['providerResponseFailed', 'server', 'network']
+const RETRYABLE_ERROR = /auth_unavailable|\b5\d\d\b|service unavailable|overloaded/i
 export const MAX_RETRIES = 2
 export const ERROR_RETRY_MS = 120_000
 const DROPPED_ITEMS_MAIL = [/^Another agent linked to it\b/, /^Orca checked back\b/, /^Orca changed \(\d+ items?\)/]
@@ -198,7 +218,7 @@ export function createCodeFirst({
     const p = m.payload
     if (!p?.dispatchId || dispatcherOwns(p.dispatchId)) return false
     const rec = store.get().workers?.[p.dispatchId]
-    const asks = p.question != null || (Array.isArray(p.options) && p.options.length > 0)
+    const asks = (m.asking ?? new Set()).has(p.dispatchId)      // Orca's worker_done carries no question: it is a separate question mail from the same dispatch
     let closed = false
     if (p.outcome === 'succeeded' && !asks) {
       const open = (await linkedItems(p.dispatchId)).filter((i) => i.status === 'in_progress')
@@ -228,7 +248,10 @@ export function createCodeFirst({
     args.push('--json')
     const r = await orca(args)
     const next = json(r)?.result
-    if (r.code !== 0 || !next?.dispatchId) return { ok: false, error: (json(r)?.error?.message || r.stderr || r.stdout || `exit ${r.code}`).trim().slice(0, 300) }
+    if (r.code !== 0 || !next?.dispatchId) {
+      store.update((s) => { if (s.retried[dispatchId] === 'starting') delete s.retried[dispatchId] })    // a start Orca refused: GOD may try again
+      return { ok: false, error: (json(r)?.error?.message || r.stderr || r.stdout || `exit ${r.code}`).trim().slice(0, 300) }
+    }
     if (rec.on) for (const n of rec.items ?? []) await orca(['bot', 'item', 'link', String(n), `dispatch:${next.dispatchId}`])     // Orca moves the link only for a local retry (T4)
     store.update((s) => {
       s.workers[next.dispatchId] = { ...rec, ...(next.workspace ? { workspace: next.workspace } : {}), replaces: dispatchId, startedAt: now() }
@@ -249,13 +272,14 @@ export function createCodeFirst({
     }
     store.update((s) => { (s.retries[taskId] ??= { n: 0 }).gaveUp = true; s.retried[dispatchId] = 'gave-up' })
     log({ action: 'worker-retry-gave-up', dispatch: dispatchId, task: taskId, wip, items: asked, why: reason })
-    return true
+    return asked.some((a) => a.ok)         // with no item carrying the reason, the mail stays for GOD
   }
 
   async function fireDelayed(taskId) {
     const due = store.update((s) => { const p = s.pending[taskId]; delete s.pending[taskId]; return p })
     if (!due) return          // another process took it
     const rec = store.get().workers?.[due.dispatch]
+    if (!rec) { log({ action: 'worker-retry-failed', why: `no record of ${due.dispatch}` }); return }
     const got = await startRetry(due.dispatch, taskId, rec)
     log({ action: 'worker-retry', from: due.dispatch, task: taskId, via: 'provider-error-delay', ...got })
     if (!got.ok) await giveUp(due.dispatch, taskId, rec, `The retry after a provider error could not start: ${got.error}.`)
@@ -266,21 +290,26 @@ export function createCodeFirst({
     if (!p?.dispatchId || !p.taskId) return false
     const rec = store.get().workers?.[p.dispatchId]
     if (!rec) return false                       // only workers GOD's tool started: a dispatcher task's workers stay with the dispatcher
-    const kind = STOP_REASONS.includes(p.stopReason) || p.failureKind === EXITED_KIND ? 'stop' : p.failureKind || p.error ? 'error' : null
-    if (!kind) return false                      // waiting on a prompt, no progress: for GOD to judge
-    const seen = store.get().retried?.[p.dispatchId]
-    if (seen) return true                        // mail repeats after a crash
-    const t = store.get().retries?.[p.taskId] ?? { n: 0 }
-    if (t.gaveUp) return true
-    if (t.n >= MAX_RETRIES || (kind === 'error' && t.errorRetried)) {
-      return giveUp(p.dispatchId, p.taskId, rec, `The worker stopped again after ${t.n} ${t.n === 1 ? 'retry' : 'retries'}: "${m.subject}"${p.error ? `, ${String(p.error).slice(0, 160)}` : ''}.`)
+    if (p.autoContinued) return true            // Orca restarted this worker itself and says to wait for it: a retry would kill the live one
+    const kind = STOP_REASONS.includes(p.stopReason) || p.failureKind === EXITED_KIND ? 'stop'
+      : RETRYABLE_KINDS.includes(p.failureKind) || (p.failureKind && RETRYABLE_ERROR.test(String(p.error ?? ''))) ? 'error' : null
+    if (!kind) return false                      // waiting on a prompt, no progress, a usage limit, a cancel: for GOD to judge
+    // One update decides who acts: the first caller (any GOD chat, any repeat of the mail) claims this dispatch, the rest see it taken.
+    const claim = store.update((s) => {
+      if (s.retried[p.dispatchId]) return 'seen'
+      const t = (s.retries[p.taskId] ??= { n: 0 })
+      if (t.gaveUp) return 'seen'
+      if (t.n >= MAX_RETRIES || (kind === 'error' && t.errorRetried)) { s.retried[p.dispatchId] = 'giving-up'; return { giveUp: t.n } }
+      s.retried[p.dispatchId] = kind === 'error' ? 'pending' : 'starting'
+      if (kind === 'error') { t.errorRetried = true; s.pending[p.taskId] = { dispatch: p.dispatchId, due: now() + retryDelayMs } }
+      return kind
+    })
+    if (claim === 'seen') return true            // the same mail again (a pointer and the whole delivery, a crash)
+    if (claim.giveUp !== undefined) {
+      const n = claim.giveUp
+      return giveUp(p.dispatchId, p.taskId, rec, `The worker stopped again after ${n} ${n === 1 ? 'retry' : 'retries'}: "${m.subject}"${p.error ? `, ${String(p.error).slice(0, 160)}` : ''}.`)
     }
     if (kind === 'error') {
-      store.update((s) => {
-        (s.retries[p.taskId] ??= { n: 0 }).errorRetried = true
-        s.pending[p.taskId] = { dispatch: p.dispatchId, due: now() + retryDelayMs }
-        s.retried[p.dispatchId] = 'pending'
-      })
       schedule(() => fireDelayed(p.taskId).catch((e) => log({ action: 'worker-retry-failed', why: String(e).slice(0, 200) })), retryDelayMs)
       log({ action: 'worker-retry-scheduled', dispatch: p.dispatchId, task: p.taskId, afterMs: retryDelayMs, why: String(p.error ?? p.failureKind).slice(0, 160) })
       return true
@@ -330,6 +359,9 @@ export function createCodeFirst({
     const { input, fetched } = await expandPointers(input0)
     const { text, stripped } = stripNotices(input)
     const segs = splitMails(text)
+    // A worker that asks sends a question, decision_gate or escalation mail; its done mail in the same delivery must not close its item.
+    const asking = new Set(segs.filter((x) => x.mail && ['question', 'decision_gate', 'escalation'].includes(x.header?.type) && x.payload?.dispatchId).map((x) => x.payload.dispatchId))
+    for (const x of segs) if (x.mail) x.asking = asking
     const kept = []
     let consumed = 0
     for (const s of segs) {

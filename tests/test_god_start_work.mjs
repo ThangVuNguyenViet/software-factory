@@ -163,3 +163,12 @@ test('createTools carries start_work, built on the dispatcher config, and writes
   assert.match(spec, /Before you end a turn to wait/)
   assert.deepEqual(JSON.parse(readFileSync(join(home, 'code-state.json'), 'utf8')).workers.ctx_a.items, [7])
 })
+
+test('an owner request that starts with dashes never becomes a flag-looking title', async () => {
+  const t = tool()
+  await t.start_work({ words: '--force merge #12', repo: 'ThangVuNguyenViet/software-factory' })
+  const title = t.orca('bot item add')[0].argv
+  assert.ok(!title[title.indexOf('--title') + 1].startsWith('-'))
+  const start = t.orca('orchestration worker-start')[0].argv
+  assert.ok(!start[start.indexOf('--task-title') + 1].startsWith('-'))
+})

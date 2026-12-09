@@ -89,7 +89,7 @@ export function createStartWork({
     if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return { status: 'error', error: `repo must be owner/repo, got ${repo}` }
     if (machine && !MACHINES.includes(machine)) return { status: 'error', error: `machine is one of ${MACHINES.join(', ')}` }
     const cfg = await config()
-    const heading = (title || words).replace(/\s+/g, ' ').slice(0, 90)
+    const heading = (title || words).replace(/\s+/g, ' ').replace(/^[-\s]+/, '').slice(0, 90) || 'Job'      // never starts with a dash: the CLI would read it as a flag
     const pick = machine ? { machine, loads: null } : await leastLoaded()
     let target = pick.machine
     let rid = null
@@ -100,7 +100,7 @@ export function createStartWork({
     }
     const item = await addItem(words, heading)
     const spec = writeSpec(briefFor(words, repo) + (workerRules ? `\n${workerRules}` : ''))
-    const taskTitle = words.replace(/\s+/g, ' ').slice(0, 70)
+    const taskTitle = heading.slice(0, 70)
     const common = ['--agent', cfg.agent ?? 'pi', '--model', cfg.model, ...(cfg.effort ? ['--effort', cfg.effort] : []), '--task-title', taskTitle, '--spec-file', spec, '--json']
     const args = target === 'local'
       ? ['orchestration', 'worker-start', ...common, '--worktree', 'new-child', '--repo', `name:${repo.split('/')[1]}`, ...(item ? ['--item', String(item)] : [])]
