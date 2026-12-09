@@ -4,10 +4,13 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { fileStore } from './code-first.mjs'
+import { createStartWork } from './start-work.mjs'
 
 // GOD runs only its own commands (owner, 9 Dec 2026: Haiku improvised with orca/gh, e.g. started a Sonnet worker itself);
 // anything else goes to a worker (god work) or an Opus Factory chat (god sweep), which have the full tools.
-export const FRONT_DESK_TOOLS = ['wiki']
+// start_work is GOD's only way to start work (owner, 10 Dec 2026, ADR 0046 group 1): code places and starts it, with no model between.
+export const FRONT_DESK_TOOLS = ['wiki', 'start_work']
 
 // No deny-lists (owner, 7 Dec 2026, evening): "whenever I ask GOD to do anything, there shouldn't be any limitation at all". GOD is the
 // manager: it answers, looks and delegates to workers (SOUL.md), by judgement, not by fences. A merge without the owner's decision on
@@ -121,7 +124,7 @@ export function markRecommended(args) {
 }
 export const NO_OPTIONS = 'The worker\'s question names no options, so nothing was posted (owner, 3 Dec: every question to him comes with options and a recommended one). '
   + 'Send it back to the worker with the orca tool (orchestration send --to dispatch:<id>): "Re-ask the owner on a one-question page: bin/dispatch ask <task> --question \'<one line ending in ?>\' --option \'<recommended> (recommended) | <what it leads to>\' --option \'<choice> | <what it leads to>\' --context \'<why now>\'." '
-  + 'If the worker has exited, run god work with "build a one-question page for the owner: <the worker\'s question>" (owner, 4 Dec 2026: questions are Chrome pages, never Needs-you options).'
+  + 'If the worker has exited, use start_work with "build a one-question page for the owner: <the worker\'s question>" (owner, 4 Dec 2026: questions are Chrome pages, never Needs-you options).'
 
 // sf#877 (owner Q2): every worker GOD starts carries the Waiting note and worker_done rules, added here in code: a rule GOD's model
 // must remember to write into each brief is what failed (8 Dec 2026, ctx_f12c60bf0848). The Waiting rule is the dispatcher's own
@@ -280,5 +283,18 @@ export function createTools({ home, sf, python, run, now = () => Date.now(), env
     return { status: 'posted', target, message: m.id, bytes: post.bytes, attached: post.attach, warnings }
   }
 
-  return { orca, gh, dispatch, shell, relay_report, wiki, router_log }
+  // Starting work: one item, the least-loaded machine, worker-start (--item here, --on plus item link elsewhere), my-pc's one retry. The worker
+  // is recorded in code-state.json, which the router reads to retry it in place when it stops (code-first.mjs).
+  const STATE = join(home, 'code-state.json')
+  const workerConfig = async () => {
+    const code = 'import sys, json; sys.path.insert(0, sys.argv[1]); from dispatcher import steps\nw = steps.load_config().worker_for("request"); print(json.dumps({"agent": w.agent, "model": w.model, "effort": w.effort}))'
+    const r = await run(python, ['-c', code, sf], { cwd: home })
+    try { return JSON.parse(r.stdout) } catch { throw new Error(`could not read worker.roles.request from ${sf}'s dispatcher config: ${(r.stderr || r.stdout).slice(-200)}`) }
+  }
+  const { start_work } = createStartWork({
+    exec: (cmd, argv, o = {}) => run(cmd === 'orca' ? ORCA : cmd, argv, { cwd: home, ...o }),
+    store: fileStore(STATE), writeSpec: (text) => writeFile(text, 'brief'), workerRules: WORKER_RULES, config: workerConfig, now,
+  })
+
+  return { orca, gh, dispatch, shell, relay_report, wiki, router_log, start_work }
 }
