@@ -212,13 +212,10 @@ def _done_path(state) -> Path:
 
 
 def finish(state, task_id: str, line: str) -> None:
-    """The task is over (merged, or closed on the owner's answer): its items leave In progress in the next sync (item 361, paino#204:
-    merged, yet its items stayed In progress with the closed worker's 'failed' as the only state they showed)."""
+    """The task is over (merged, or closed on the owner's answer): its items close in the next sync (item 361, paino#204)."""
     finished = _read(_finished_path(state))
     if finished.get(task_id) != line:
-        finished[task_id] = line
-        Path(state).mkdir(parents=True, exist_ok=True)
-        _finished_path(state).write_text(json.dumps(finished, indent=1, sort_keys=True) + '\n')
+        Path(state).mkdir(parents=True, exist_ok=True); _finished_path(state).write_text(json.dumps({**finished, task_id: line}, indent=1, sort_keys=True) + '\n')
 
 
 def _dones(state, items: dict) -> list:
@@ -228,9 +225,8 @@ def _dones(state, items: dict) -> list:
     ops, seen = [], set()
     for key, item in sorted(items.items()):
         task_id = key.split(':', 1)[-1]
-        if task_id in finished and str(item) not in closed and str(item) not in seen and tries.get(str(item), 0) < GIVE_UP:
-            seen.add(str(item))
-            ops.append({'op': 'done', 'key': key, 'item': str(item), 'task': task_id, 'line': finished[task_id]})
+        if task_id in finished and str(item) not in closed | seen and tries.get(str(item), 0) < GIVE_UP:
+            seen.add(str(item)); ops.append({'op': 'done', 'key': key, 'item': str(item), 'task': task_id, 'line': finished[task_id]})
     return ops
 
 
