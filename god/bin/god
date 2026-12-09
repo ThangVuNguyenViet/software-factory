@@ -4,7 +4,7 @@
 #
 #   god work "<owner's words>" [--repo owner/repo] [--on local|brother-vm|my-pc]
 #       Anything that is not a new product feature: fix, check, verify, merge, deploy, diagnose,
-#       research, explain, ops, factory changes. Starts one Opus worker NOW (ad hoc: no grill,
+#       research, explain, ops, factory changes. Starts one Sonnet (high effort) worker NOW (ad hoc: no grill,
 #       no design session, no owner page). The worker finds the root cause, does the job and
 #       reports back to GOD. Prints the worker's dispatch id. The request is filed first as an
 #       owner-request issue the worker closes; the dispatcher restarts a lost worker. A request about a grill or review
@@ -38,19 +38,14 @@ done
 
 case "$cmd" in
 work)
-  # Requests over many projects, sessions, PRs or machines are sweeps, decided in code, not by the model (9 Dec 2026: Haiku sent
-  # "check for all red sessions & resume them, on every machine" to one worker, which Orca refuses --on, resumes and items).
-  if printf '%s' "$words" | grep -qiE '\b(all|every|each|everything|sweep|audit|stale)\b.*\b(sessions?|prs?|pull requests?|repos?|projects?|machines?|workers?|issues?|items?|tasks?|threads?|branches|worktrees?)\b|\b(merge|resume|restart|close|clean ?up|check) (them )?all\b'; then
-    exec "$0" sweep "$words"
-  fi
   [ -n "$words" ] || { echo 'usage: god work "<owner words>" [--repo owner/repo] [--on <machine>]' >&2; exit 2; }
   r="${repo:-ThangVuNguyenViet/software-factory}"
   name=$(basename "$r")
   # owner, 9 Dec 2026: "if any requests were to made into an issue list, it wouldn't be forgotten". The request is an owner-request
   # issue first; its worker closes it with its report, and the dispatcher's tick restarts a lost worker (dispatcher/requests.py).
   req=$(D request "$words" --repo "$r" --file-only 2>/dev/null | tail -1)
-  req_ref=$(printf '%s' "$req" | grep -oE '"request": "[^"]+"' | cut -d'"' -f4)
-  req_n=$(printf '%s' "$req" | grep -oE '"number": [0-9]+' | grep -oE '[0-9]+$')
+  req_ref=$(printf '%s' "$req" | grep -oE '"request": "[^"]+"' | cut -d'"' -f4 || true)     # no issue (gh down): set -e must not end god work here
+  req_n=$(printf '%s' "$req" | grep -oE '"number": [0-9]+' | grep -oE '[0-9]+$' || true)
   spec=$(mktemp "${TMPDIR:-/tmp}/god-work.XXXXXX")
   cat > "$spec" <<EOF
 The owner asked, in his words: "$words"
@@ -111,14 +106,13 @@ except Exception: print("")' || true)
       [ -n "$l" ] || continue
       if awk -v a="$l" -v b="$best_load" 'BEGIN{exit !(a<b)}'; then best=$m; best_load=$l; fi
     done
-    # Work tied to this Mac stays here (owner, 9 Dec 2026 "agree": a grill-session restart went to khampha and my-pc, where the
-    # session does not exist): owner pages (grill, review, ask, Needs you links), UI and screenshots, Chrome, and any /Users/ path.
-    # A session found on another machine above (Placement 1) is not overridden here.
-    if printf '%s' "$words" | grep -qiE 'grill|review page|page|session|needs.you|chrome|screenshot|prototype|\bui\b|/Users/|localhost|127\.0\.0\.1'; then
-      best=local; best_load="pinned to the Mac: owner pages, UI or a Mac path"
-    fi
   fi
   slug=$(printf '%s' "$r" | tr 'A-Z' 'a-z')
+  # The single-job model is one setting, dispatcher.yaml worker.roles.request, which the dispatcher's restart of a lost worker reads
+  # too (owner, 10 Dec 2026: Sonnet at high effort for god work; Opus stays for design, diagnosis, review and god sweep's Factory chat).
+  model_args=$("$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); from dispatcher import steps
+w = steps.load_config().worker_for("request"); print("--model", w.model, *(["--effort", w.effort] if w.effort else []))' "$SF") \
+    || { rm -f "$spec"; echo "god work: could not read worker.roles.request from $SF's dispatcher config" >&2; exit 1; }
   if [ "$best" != local ]; then
     rid=$(orca project setups --environment "$best" 2>/dev/null | awk -v p="project:github:$slug" '$2==p && /ready/ {print $1; exit}')
     if [ -z "$rid" ] && [ -n "$pinned" ]; then
@@ -127,11 +121,11 @@ except Exception: print("")' || true)
     [ -n "$rid" ] || best=local
   fi
   if [ "$best" = local ]; then
-    out=$(orca orchestration worker-start --agent pi --model anthropic/claude-opus-5-5 --effort medium \
+    out=$(orca orchestration worker-start --agent pi $model_args \
           --worktree new-child --repo "name:$name" --task-title "$(printf '%s' "$words" | cut -c1-70)" \
           ${item:+--item "$item"} --spec-file "$spec" 2>&1) || { echo "god work: worker-start failed: $out" >&2; exit 1; }
   else
-    out=$(orca orchestration worker-start --on "$best" --agent pi --model anthropic/claude-opus-5-5 --effort medium \
+    out=$(orca orchestration worker-start --on "$best" --agent pi $model_args \
           --worktree new-top-level --repo "id:$rid" --task-title "$(printf '%s' "$words" | cut -c1-70)" \
           --spec-file "$spec" 2>&1) || { echo "god work: worker-start on $best failed: $out" >&2; exit 1; }
     d=$(echo "$out" | grep -oE 'dispatchId=[a-z0-9_]+' | head -1 | cut -d= -f2)

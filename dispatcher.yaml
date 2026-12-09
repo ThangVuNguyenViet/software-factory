@@ -38,6 +38,9 @@ worker:
     research: { agent: antigravity, model: gemini-4-hydrogen-high, effort: null, machine: local }
     # code-heavy animation (owner, 6 Dec 2026, sf#648): the Fable worker a design session or implementor starts; dispatcher/workers.py animation_line
     animation: { agent: pi, model: anthropic/claude-fable-5-2, effort: null }
+    # the one worker of `god work` and its restart by the dispatcher (owner, 10 Dec 2026, cost: "small single-worker jobs from
+    # 'god work' should run on anthropic/claude-sonnet-5-5 at high effort, not Opus medium"); god/bin/god and bin/dispatch request_start read it
+    request: { agent: pi, model: anthropic/claude-sonnet-5-5, effort: high }
 format: { max_paragraph_words: 60, max_card_words: 120, max_bullets: 5 }   # ADR 0016; dispatcher/fmt.py
 steps:
   # label step:<name>. The grill step is its own owner gate: the card is the grill round, the owner's answer is approved:grill.

@@ -109,7 +109,7 @@ The owner: "Let's work backward. Starts from the ootb Orca bot, and remove Just 
 Why: the locked GOD (only its own commands) could not look anything up or steer a worker. The earlier full-tool GOD investigated at length and improvised, for example a grill restart sent to the wrong machine and a Sonnet worker it started itself.
 1. GOD runs on Pi's own system prompt plus Orca's bot instructions, with Pi's `read` and `bash`. It looks things up briefly, starts and steers workers on any machine, answers worker questions, and keeps its items.
 2. One guard in GOD's extension blocks doing the work: editing or writing files, git commit, push, merge or rebase, `gh pr merge` or `gh pr create`, builds and tests, writes into ~/Workspace, more than 12 look-up calls in one turn (acting on workers and items is always allowed), and any tool output over 6000 characters, which is cut. Each block names the handoff: `god work` for one job, `god sweep` for many.
-3. GOD stays on Haiku. A job over many projects, PRs or machines goes to a new Factory chat on Opus (`god sweep`). A one-thing job goes to an Opus worker (`god work`).
+3. GOD stays on Haiku. A job over many projects, PRs or machines goes to a new Factory chat on Opus (`god sweep`). A one-thing job goes to one worker (`god work`): Opus at first, Sonnet at high effort since 10 Dec 2026 (owner, cost decision; `dispatcher.yaml` `worker.roles.request`).
 
 ## Round 4: the minute check, the backlog and the switch to GOD (owner, 9 Dec 2026: "agree all")
 1. Factory takes sweeps only. The core and the minute check run as code in GOD's process; no Factory chat runs the core (this replaces round 3's "exactly one Factory chat runs code").
@@ -168,3 +168,9 @@ The owner then decided against splitting by session kind (9 Dec 2026: "no split.
 After the session audit of 9 Dec 2026 (181 sessions: 122 finished, 28 waiting on the owner with only 3 in Needs you, 4 stuck with nobody nudging them), the owner said "agree" to two things. GOD is the coordinator of every worker, and its extension relays in code, so no worker sits in a Run that nobody reads. The minute check is built next, and it must sort that audit (`~/tmp/session-audit/all.json`) the same way.
 
 The minute check runs as its own launchd job, not inside GOD's chat processes, and acts as GOD, the coordinator of every worker (owner, 9 Dec 2026: "okay agree"). It is plain code with no model, so the check costs no tokens. A model is paid only when the check wakes one: a nudge is one worker turn, a replacement is one fresh session. It nudges a worker once, and only when the facts say it is stuck.
+
+## Tokens before Orca features (owner, 10 Dec 2026: "If we use a feature of Orca that waste token unnecessarily while we can use deterministic code, we USE CODE. TOKEN SAVING PLEASE")
+"Embrace Orca" means using its state and commands: items, Needs you, worker-start, --retry-of, cleanup rules, mail. It does not mean using an Orca feature that runs a model when plain code can do the same job. So:
+- No Orca automations for routine work. Each run starts an agent.
+- Anything that reaches GOD's model and needs no judgement is handled in code in GOD's extension before the model sees it: a worker_done closes its item, a stopped or failed worker is restarted in place with --retry-of, and Orca notices that ask for no action are dropped.
+- A model runs only for the owner's words and for a worker's question that needs a decision.
