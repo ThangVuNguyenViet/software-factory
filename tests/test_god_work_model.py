@@ -13,6 +13,19 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
+
+def god_python():
+    """A python god can run (it imports dispatcher, which needs yaml): this one if it has yaml, else GOD's real venv python. A symlink
+    to a venv python loses the venv's site-packages (pyvenv.cfg is found next to the path it was started by), so the fake venv gets a
+    wrapper that execs the real path. None when neither has yaml."""
+    for py in (sys.executable, str(Path.home() / '.orca' / 'bots' / 'god' / 'venv' / 'bin' / 'python')):
+        if Path(py).exists() and subprocess.run([py, '-c', 'import yaml'], capture_output=True).returncode == 0:
+            return py
+    return None
+
+
+PYTHON = god_python()
+
 FAKE_ORCA = """#!/bin/sh
 printf '%s\\n' "$*" >> "$HOME/orca.log"
 case "$1 $2 $3" in
@@ -24,6 +37,7 @@ esac
 """
 
 
+@unittest.skipIf(PYTHON is None, 'no python with yaml here (neither this one nor ~/.orca/bots/god/venv)')
 class GodWorkModel(unittest.TestCase):
 
     def run_god(self, *args):
@@ -32,7 +46,8 @@ class GodWorkModel(unittest.TestCase):
         (tmp / 'Workspace' / 'software-factory').symlink_to(ROOT)
         venv = tmp / '.orca' / 'bots' / 'god' / 'venv' / 'bin'
         venv.mkdir(parents=True)
-        (venv / 'python').symlink_to(sys.executable)
+        (venv / 'python').write_text(f'#!/bin/sh\nexec "{PYTHON}" "$@"\n')
+        (venv / 'python').chmod(0o755)
         bin_ = tmp / 'bin'
         bin_.mkdir()
         (bin_ / 'orca').write_text(FAKE_ORCA)
