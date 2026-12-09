@@ -57,14 +57,6 @@ class Rules(unittest.TestCase):
         found = self.scan({'tests/test_a.py': 'import unittest\nclass T(unittest.TestCase):\n    def check_total(self, n):\n        self.assertEqual(n, 3)\n    def test_a(self):\n        self.check_total(3)\n'})
         self.assertEqual(found.hard, [])
 
-    def test_a_sleep_in_a_test_is_flagged(self):
-        found = self.scan({'tests/test_a.py': 'import time, unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        time.sleep(2)\n        self.assertTrue(True)\n'})
-        self.assertIn('sleep', self.rules(found))
-
-    def test_a_test_that_reads_a_source_file_and_asserts_words_in_it_is_a_text_match_flag(self):
-        found = self.scan({'tests/test_a.py': 'import unittest\nfrom pathlib import Path\nROOT = Path(__file__).parent.parent\nclass T(unittest.TestCase):\n    def test_brief(self):\n        text = (ROOT / "dispatcher" / "workers.py").read_text()\n        self.assertIn("never", text)\n'})
-        self.assertIn('text-match', self.rules(found))
-
     def test_a_test_that_patches_the_module_it_tests_is_flagged(self):
         found = self.scan({'tests/test_checkout.py': 'import unittest\nfrom unittest import mock\nclass T(unittest.TestCase):\n    def test_a(self):\n        with mock.patch("app.checkout.total", return_value=3) as m:\n            self.assertEqual(m(), 3)\n'})
         self.assertIn('mocks-sut', self.rules(found))

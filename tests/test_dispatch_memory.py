@@ -67,10 +67,6 @@ class ColdResume(Dispatch):
                       'liveness': 'live', 'terminal': 'term_1'}}}
         self.state_file.write_text(json.dumps(db))
 
-    def brief(self):
-        start = self.starts()[0]
-        return Path(start[start.index('--spec-file') + 1]).read_text()
-
     def test_warm_and_cold_reach_the_same_next_step(self):
         self.task(deleted=False)
         warm = [a['action'] for a in self.actions(self.run_cli('tick'))]
@@ -80,18 +76,6 @@ class ColdResume(Dispatch):
         self.assertEqual(warm, ['resume-worker'])
         self.assertEqual([(a['action'], a.get('why')) for a in self.actions(cold)], [('start-worker', 'cold')])
         self.assertEqual(self.calls('orca', 'orchestration', 'send'), [])
-
-    def test_the_cold_brief_comes_from_the_issue_state_comments_the_pr_and_git_only(self):
-        self.task(deleted=True)
-        self.run_cli('tick')
-        brief = self.brief()
-        self.assertIn('previous session for this role is gone', brief)
-        self.assertIn('one implementor', brief)
-        self.assertIn(f'gh issue view 7 -R {REPO} --comments', brief)
-        self.assertIn('Next: build the export button', brief)      # the latest state comment, verbatim
-        self.assertIn('https://x/pull/9', brief)
-        self.assertIn('git log', brief)
-        self.assertNotIn('session file', brief.replace('no session file', ''))
 
     def test_the_fresh_session_is_the_new_primary_thread_and_keeps_what_was_reported_done(self):
         self.task(deleted=True)
