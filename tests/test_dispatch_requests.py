@@ -143,6 +143,9 @@ class GodWork(Dispatch):
         self.assertIn('request-restart', tick.stdout)
         again = self.run_cli('tick')       # the new worker is live: nothing more
         self.assertEqual(len(self.starts()), 2, again.stdout)
+        for start in self.starts():        # owner, 10 Dec 2026: a request's worker, and its restart, is Sonnet at high effort
+            self.assertEqual(start[start.index('--model') + 1], 'anthropic/claude-sonnet-5-5')
+            self.assertEqual(start[start.index('--effort') + 1], 'high')
 
     def test_a_restart_the_tick_makes_is_not_lost_to_the_dispatcher_runs_fence(self):
         # 9 Dec 2026, loop.log: every restart of sf#963 and sf#969 failed with consumer_fenced, so the lost workers stayed lost

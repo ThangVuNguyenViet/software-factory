@@ -109,7 +109,7 @@ The owner: "Let's work backward. Starts from the ootb Orca bot, and remove Just 
 Why: the locked GOD (only its own commands) could not look anything up or steer a worker. The earlier full-tool GOD investigated at length and improvised, for example a grill restart sent to the wrong machine and a Sonnet worker it started itself.
 1. GOD runs on Pi's own system prompt plus Orca's bot instructions, with Pi's `read` and `bash`. It looks things up briefly, starts and steers workers on any machine, answers worker questions, and keeps its items.
 2. One guard in GOD's extension blocks doing the work: editing or writing files, git commit, push, merge or rebase, `gh pr merge` or `gh pr create`, builds and tests, writes into ~/Workspace, more than 12 look-up calls in one turn (acting on workers and items is always allowed), and any tool output over 6000 characters, which is cut. Each block names the handoff: `god work` for one job, `god sweep` for many.
-3. GOD stays on Haiku. A job over many projects, PRs or machines goes to a new Factory chat on Opus (`god sweep`). A one-thing job goes to an Opus worker (`god work`).
+3. GOD stays on Haiku. A job over many projects, PRs or machines goes to a new Factory chat on Opus (`god sweep`). A one-thing job goes to one worker (`god work`): Opus at first, Sonnet at high effort since 10 Dec 2026 (owner, cost decision; `dispatcher.yaml` `worker.roles.request`).
 
 ## Round 4: the minute check, the backlog and the switch to GOD (owner, 9 Dec 2026: "agree all")
 1. Factory takes sweeps only. The core and the minute check run as code in GOD's process; no Factory chat runs the core (this replaces round 3's "exactly one Factory chat runs code").

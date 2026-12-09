@@ -438,7 +438,7 @@ def intake(tasks, state: Path, config, skip=frozenset()) -> set:
 
 def request_start(config, repo: str, words: str, req=None, why: str = '', file_only: bool = False, machine: str = 'local',
                   pr: dict = None) -> dict:
-    """dispatcher/requests.py: the owner's request as an owner-request issue (unless it is one already), then its Opus worker, reporting
+    """dispatcher/requests.py: the owner's request as an owner-request issue (unless it is one already), then its worker (roles.request), reporting
     to GOD's chat, then the worker's marker on the issue (a crash between the two leaves an issue no tick starts twice). A restart
     (machine, pr) runs on that machine from the request's draft PR branch."""
     if req is None:
@@ -450,7 +450,7 @@ def request_start(config, repo: str, words: str, req=None, why: str = '', file_o
         return {'ok': True, 'request': req.id, 'number': req.number, 'close': f'gh issue close {req.number} -R {repo} --comment "<report>"'}
     brief = Path(tempfile.mkstemp(prefix='request-', suffix='.md')[1])
     brief.write_text(ownerreq.brief(req, why, pr))
-    worker = config.worker_for('session')
+    worker = config.worker_for('request')
     cmd = ['orchestration', 'worker-start', '--spec-file', str(brief), '--agent', worker.agent,
            '--worktree', 'new-child' if machine == 'local' else 'new-top-level',
            '--repo', f'name:{repo.split("/")[-1]}', '--task-title', f'#{req.number} {req.words}'[:80], '--json',
