@@ -109,6 +109,7 @@ from dispatcher import requests as ownerreq  # noqa: E402
 from dispatcher import selfrun  # noqa: E402
 from dispatcher import itemthread  # noqa: E402
 from dispatcher import signals  # noqa: E402
+from dispatcher import releasecheck  # noqa: E402
 
 
 TASK_ACTIONS = {}    # task id -> [(action, why)] said this tick, for the change gate
@@ -314,11 +315,21 @@ def tick(config, state: Path) -> int:
         close_answered_asks(state, every)
         if not dryrun.active():
             clean_outbox(state)
-        askpage.write_waiting(state, list(WAITING) + outage_lines(state, waited))
+        askpage.write_waiting(state, list(WAITING) + outage_lines(state, waited) + release_lines(state))
         needsyou.write_links(state, every)      # sf#786: GOD's router links each task's item to its live session and PR
         keep_pages(state, every)
         tidy_pages(state, every)
     return code
+
+
+def release_lines(state: Path) -> list:
+    """sf#948: a CareHub merge that has not reached staging 30 minutes (no release started, or it failed) or 3 hours after it landed is
+    one line on the owner's waiting list (dispatcher/releasecheck.py). A failure to read is said, never the tick's."""
+    try:
+        return releasecheck.lines(state, ledger.gh)
+    except Exception as err:      # noqa: BLE001
+        print(f'dispatch: release check: {type(err).__name__}: {err}', file=sys.stderr, flush=True)
+        return []
 
 
 def outage_lines(state: Path, waited: dict) -> list:
