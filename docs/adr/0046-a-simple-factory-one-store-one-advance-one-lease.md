@@ -143,3 +143,10 @@ The owner: "having a worker from already ticket splitted & spec written for Opus
 - Every PR gets a review by a fresh Opus worker, never the implementor's own child. It reads the PR diff against the spec and checks the flows the change touches: for UI, the screens and the user flow, driven in a browser or the app with screenshots; for anything else, the workflow and data flow. Its findings are a normal GitHub PR review: "request changes" lists the Must-Fix items, "approve" means none are left.
 - Request changes sends the PR back to the Sonnet implementor, and the same reviewer reviews the new head. After 3 rounds the merge gate opens anyway, and the review page shows what is still open.
 - This is the usual writer and reviewer loop, kept in GitHub's own PR reviews. It replaces critic-decide (the implementor judging big or small), the optional critic, and the "second critic only for tenant, money or screens" rule.
+
+## Replacing a dead worker (owner, 9 Dec 2026)
+After two workspaces appeared for carehub-1179-prototype, the owner said "MUST BE FIXED", then: "if fail continuously, then remove the dead one and spawn new one".
+1. A dead worker is retried in its own workspace with Orca's `worker-start --task <t> --retry-of <old dispatch>`.
+2. If the retry fails again (stop after the second failed retry): save the dead workspace's uncommitted and unpushed work to the task branch, pushed. Then remove the dead workspace and stop the dead dispatch. Then start one new worker on the same branch, on the least-loaded machine.
+3. A task and step never has two workspaces at once. If the save fails, nothing is removed, and the task goes to Needs you with the error.
+4. Every start for one issue and step goes through one Orca task, so Orca's own one-dispatch rules act as the lock.
