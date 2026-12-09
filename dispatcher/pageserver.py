@@ -17,6 +17,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -165,15 +166,12 @@ def _pick(ref: str, gate: str = '') -> list:
 
 INDEX = GOD / 'page-index.json'     # every session a page address has named: an answered page stays at its address
 INDEX_DAYS = 14
-_INDEX_LOCK = None
+_INDEX_LOCK = threading.Lock()
 
 
 def _index(update: Optional[dict] = None) -> dict:
     """{'<gate>:<task>': {session, machine, at}}. A page leaves the waiting list the moment it is answered (in the click's own request),
     and his comment after the answer, or the page's next poll, must still find it there (rule 2; carehub#1358)."""
-    import threading
-    global _INDEX_LOCK
-    _INDEX_LOCK = _INDEX_LOCK or threading.Lock()
     with _INDEX_LOCK:
         try:
             data = json.loads(INDEX.read_text())
@@ -217,17 +215,23 @@ def local_session(ref: str, gate: str = '') -> Optional['grillpages.Session']:
 
 
 def deliver_all(log=print) -> None:
-    """The minute loop: every Send saved on a page here and not delivered yet goes out (Orca down, a chat gone)."""
-    for i in old_pages():
-        session = local_session(i['task'], i['key'].split(':', 1)[0] if i['key'].split(':', 1)[0] in GATES else '')
+    """The minute loop: every Send saved on a page here and not delivered yet goes out (Orca down, a chat gone), on a waiting page or on
+    an answered one (his comment after the answer). A page being delivered now is left to that delivery."""
+    pages = {i['key']: (i['task'], local_session(i['task'], i['key'].split(':', 1)[0] if i['key'].split(':', 1)[0] in GATES else ''))
+             for i in old_pages()}
+    for key, v in _index().items():
+        if key not in pages and ':' in key:
+            s = grillpages.Session(v['session'], v.get('machine') or 'local', key)
+            pages[key] = (key.split(':', 1)[1], s if s.exists('state.json') else None)
+    for key, (task, session) in pages.items():
         if session is None:
             continue
         try:
-            got = grillpages.deliver(session, i['task'])
+            got = grillpages.deliver(session, task, wait=False)
             if got:
-                log(json.dumps({'task': i['task'], 'action': 'delivered', **got}))
+                log(json.dumps({'task': task, 'action': 'delivered', **got}))
         except Exception as err:    # noqa: BLE001 -- one page never stops the others
-            log(json.dumps({'task': i['task'], 'action': 'error', 'why': f'{type(err).__name__}: {err}'[:300]}))
+            log(json.dumps({'task': task, 'action': 'error', 'why': f'{type(err).__name__}: {err}'[:300]}))
 
 
 def hook_argv() -> list:
@@ -462,8 +466,6 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def serve(repos, port: int = PORT, every: int = 60) -> None:
-    import threading
-
     def minute():
         while True:
             time.sleep(every)

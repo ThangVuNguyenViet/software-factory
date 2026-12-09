@@ -74,11 +74,23 @@ class Send(unittest.TestCase):
         [t.join() for t in runs]
         self.assertEqual(len(self.sent()), 1)
 
+    def test_a_hung_orca_puts_his_words_on_the_issue(self):
+        from unittest import mock
+        self.orca.write_text(f'#!{sys.executable}\nimport time\ntime.sleep(20)\n')
+        grillpages.save_send(self.session, [{'q': 'q2', 'type': 'thread', 'text': 'only for new shops'}])
+        with mock.patch.object(grillpages, 'SEND_TIMEOUT', 1):
+            got = grillpages.deliver(self.session, 'a/b#7', orca=str(self.orca))
+        self.assertEqual(got['to'], 'the issue')
+        (call,) = self.on_issue()
+        self.assertIn('only for new shops', ' '.join(call))
+
     def test_the_page_says_where_his_send_went(self):
         grillpages.save_send(self.session, [{'q': 'q1', 'type': 'answer', 'kind': 'accept', 'option': 'A'}])
-        self.assertNotIn('delivered', json.loads(grillpages.state(self.session)))
+        st = json.loads(grillpages.state(self.session))
+        self.assertEqual((st.get('delivered'), st['saved']), (None, 1))       # saved, not gone out yet: the page says so
         grillpages.deliver(self.session, 'a/b#7', orca=str(self.orca))
-        self.assertEqual(json.loads(grillpages.state(self.session))['delivered'], {'seq': 1, 'to': 'worker'})
+        st = json.loads(grillpages.state(self.session))
+        self.assertEqual((st['delivered'], st['saved']), ({'seq': 1, 'to': 'worker'}, 1))
         self.assertIn("'the issue': 'is on the issue", grillpages.KEEPER)       # the page's words for each place his Send can go
 
     def test_his_words_reach_the_agent_once_and_the_waiting_list_says_so(self):

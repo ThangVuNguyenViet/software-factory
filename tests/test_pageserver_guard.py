@@ -11,7 +11,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
-from dispatcher import pageserver
+from dispatcher import grillpages, pageserver
 
 
 class Served(unittest.TestCase):
@@ -20,8 +20,9 @@ class Served(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.god = Path(tmp.name) / 'god'
         self.god.mkdir()
-        for name, value in (('GOD', self.god), ('INDEX', self.god / 'page-index.json')):
-            patcher = mock.patch.object(pageserver, name, value)
+        for mod, name, value in ((pageserver, 'GOD', self.god), (pageserver, 'INDEX', self.god / 'page-index.json'),
+                                 (grillpages, 'SENDS', self.god / 'page-sends.json')):
+            patcher = mock.patch.object(mod, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), pageserver.Handler)
@@ -77,6 +78,11 @@ class AnsweredPageStays(Served):
         self.assertEqual(code, 200, body)
         self.assertEqual(json.loads(body)['topic'], 'Onboarding')
         self.assertEqual(self.ask('GET', '/w/a/b/8/grill/state')[0], 404)     # a page never shown here is still nothing
+        # his comment after the answer, saved while Orca was down, goes out with the minute loop
+        (session / 'events.jsonl').write_text(json.dumps({'type': 'send', 'seq': 1, 'actions': [{'type': 'thread', 'text': 'one more'}]}) + '\n')
+        with mock.patch.object(grillpages, '_deliver', return_value={'seq': 1, 'to': 'worker'}) as deliver:
+            pageserver.deliver_all(log=lambda _: None)
+        self.assertEqual([(c.args[0].path, c.args[1]) for c in deliver.call_args_list], [(str(session), 'a/b#7')])
 
 
 if __name__ == '__main__':

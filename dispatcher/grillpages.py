@@ -9,6 +9,7 @@ the agent's chat gone). The Needs-you item follows from the facts: a Send past a
 with his words, and GOD's router moves the item to In progress (only a bot's own chat may write its items)."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
@@ -21,6 +22,7 @@ SKILL = Path(os.environ.get('GRILL_WITH_UI') or Path.home() / '.agents' / 'skill
 GRILL_HOME = Path(os.environ.get('GRILL_HOME') or Path.home() / '.grill-with-ui')
 FALLBACK = os.environ.get('FACTORY_BOT') or 'bot:Factory'
 THEMES = ('system', 'light', 'dark')
+SEND_TIMEOUT = 30     # seconds an Orca send may take; past it, it was refused
 TYPES = {'.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript',
          '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
          '.webp': 'image/webp', '.gif': 'image/gif', '.webm': 'video/webm', '.mp4': 'video/mp4', '.txt': 'text/plain'}
@@ -49,7 +51,7 @@ KEEPER = r'''<script>
       return new Response(JSON.stringify({ ok: true, seq: 0, queued: true }), { headers: { 'content-type': 'application/json' } });
     }
   };
-  const WHERE = { worker: 'reached the worker', handler: 'was carried out', 'the issue': 'is on the issue: no worker runs now, and the next worker on this task answers it first', Factory: 'went to Factory, since no worker runs now' };
+  const WHERE = { worker: 'reached the worker', handler: 'was carried out', 'handler-failed': 'is saved; it is handled on the next tick', 'the issue': 'is on the issue: no worker runs now, and the next worker on this task answers it first', Factory: 'went to Factory, since no worker runs now' };
   const say = (text) => { if (!document.body) return; let el = document.getElementById('keeper-said');
     if (!el) { el = document.createElement('div'); el.id = 'keeper-said';
       el.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:9999;max-width:420px;padding:10px 14px;border-radius:8px;font:14px system-ui;background:#1d3b5a;color:#fff;box-shadow:0 2px 8px #0004';
@@ -63,7 +65,9 @@ KEEPER = r'''<script>
   const check = async () => { const q = queue();
     if (q.length) { say('Saved in this tab: ' + q.length + ' Send(s) go out when the page server answers.'); return; }
     try { const r = await real(location.pathname.replace(/\/?$/, '/') + 'state', { cache: 'no-store' }); if (!r.ok) return;
-      const d = (await r.json()).delivered; if (d && d.seq) say('Your Send ' + d.seq + ' ' + (WHERE[d.to] || ('went to ' + d.to)) + '.'); } catch (e) {} };
+      const st = await r.json(); const d = st.delivered || { seq: 0 };
+      if (st.saved > d.seq) say('Your Send ' + st.saved + ' is saved; it goes out within a minute.');
+      else if (d.seq) say('Your Send ' + d.seq + ' ' + (WHERE[d.to] || ('went to ' + d.to)) + '.'); } catch (e) {} };
   setInterval(check, 5000); setTimeout(check, 1500);
 })();
 </script>'''
@@ -245,6 +249,7 @@ def state(session: Session) -> Optional[bytes]:
     sent = _load(session, 'forwarded.json')
     if sent and sent.get('seq'):    # where his last Send went, said on the page (KEEPER)
         st['delivered'] = {'seq': sent['seq'], 'to': sent.get('to')}
+    st['saved'] = last_seq(session)     # above delivered: a Send saved here that has not gone out yet
     return json.dumps(st).encode()
 
 
@@ -278,6 +283,11 @@ def file(session: Session, rel: str) -> Optional[tuple]:
 
 
 def save_send(session: Session, actions: list, send_id: str = '') -> int:
+    with locked(session, what='save'):
+        return _save_send(session, actions, send_id)
+
+
+def _save_send(session: Session, actions: list, send_id: str) -> int:
     old = next((e for e in events(session) if send_id and e.get('type') == 'send' and e.get('id') == send_id), None)     # a retry
     seq = int(old.get('seq') or 0) if old else last_seq(session) + 1   # keeps its seq (9 Dec 2026: one #1179 Send was saved 7 times)
     line = json.dumps({'type': 'send', 'seq': seq, 'at': time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime()), 'session': str(session),
@@ -314,16 +324,28 @@ def delivered(session: Session) -> int:
     return int((_load(session, 'forwarded.json') or {}).get('seq') or 0)
 
 
-def deliver(session: Session, task: str = '', orca: str = 'orca') -> Optional[dict]:
+def deliver(session: Session, task: str = '', orca: str = 'orca', wait: bool = True) -> Optional[dict]:
     """Every saved Send past the last delivered one, in one message: to the session's handler, else its agent, else Factory. One delivery
     of a session at a time (a Send's own request and the minute loop on another thread both deliver): a Send goes out once."""
+    with locked(session, wait) as got:
+        return _deliver(session, task, orca) if got else None
+
+
+@contextlib.contextmanager
+def locked(session: Session, wait: bool = True, what: str = 'deliver'):
+    """One of the session's locks: 'save' (two Sends never get one seq) or 'deliver' (a Send goes out once; held for a whole handler, so
+    a Send is saved while another is carried out). Yields False when `wait` is off and another thread or process holds it."""
     import fcntl
     import hashlib
     locks = SENDS.parent / 'page-locks'
     locks.mkdir(parents=True, exist_ok=True)
-    with open(locks / (hashlib.sha1(str(session.copy).encode()).hexdigest()[:16] + '.lock'), 'w') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        return _deliver(session, task, orca)
+    with open(locks / (hashlib.sha1(str(session.copy).encode()).hexdigest()[:16] + f'.{what}.lock'), 'w') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except BlockingIOError:
+            yield False
+            return
+        yield True
 
 
 def _deliver(session: Session, task: str, orca: str) -> Optional[dict]:
@@ -336,8 +358,8 @@ def _deliver(session: Session, task: str, orca: str) -> Optional[dict]:
         # page hears back (owner, 9 Dec 2026); this server's own dispatcher runs it, whichever checkout recorded the hook
         argv = [sys.executable, str(Path(__file__).resolve().parent.parent / 'bin' / 'dispatch'), *argv[argv.index('--state'):]] \
             if '--state' in argv else argv
-        subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=600, env={**os.environ, 'GRILL_SESSION': str(session)})
-        to, address = 'handler', argv[0]
+        ran = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=600, env={**os.environ, 'GRILL_SESSION': str(session)})
+        to, address = 'handler' if ran.returncode == 0 else 'handler-failed', argv[0]     # the tick handles it again (handle_pending)
     else:
         st = _load(session, 'state.json') or {}
         agent = _load(session, 'orca.json') or {}
@@ -353,8 +375,11 @@ def _deliver(session: Session, task: str, orca: str) -> Optional[dict]:
         env = ['--environment', where] if where else []
 
         def send(to_addr, extra):
-            return subprocess.run([orca, 'orchestration', 'send', '--to', to_addr, '--type', 'handoff', '--subject', subject, '--body', body,
-                                   *extra], capture_output=True, text=True, timeout=30).returncode == 0
+            try:
+                return subprocess.run([orca, 'orchestration', 'send', '--to', to_addr, '--type', 'handoff', '--subject', subject, '--body',
+                                       body, *extra], capture_output=True, text=True, timeout=SEND_TIMEOUT).returncode == 0
+            except (subprocess.TimeoutExpired, OSError):
+                return False        # a hung Orca refused it: his words go on the issue (rule 2)
         to = None
         if address and send(address, [*env, '--from', FALLBACK]):
             to = 'worker'

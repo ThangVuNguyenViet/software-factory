@@ -551,6 +551,9 @@ OUTAGE = re.compile(r'remote_runtime_unavailable|runtime_timeout|Could not conne
                     r'Remote Orca runtime closed the connection', re.I)
 
 
+ORCA_TIMEOUT = 120
+
+
 def _orca(cmd, machine: str = 'local') -> str:
     """One Orca call. A call with --environment <m> to a machine already down this tick is not made; one that fails with an outage
     error marks the machine down (reach.mark_down) and raises MachineDown. The Mac's own Orca failing stays an OrcaError."""
@@ -559,7 +562,10 @@ def _orca(cmd, machine: str = 'local') -> str:
     if target and target != 'local' and target in reach._down:
         raise MachineDown(target, f'{target}: its Orca did not answer earlier this tick: {reach._down[target]}')
     full = ['orca', *cmd, *_caller(cmd)]
-    done = subprocess.run(full, capture_output=True, text=True, check=False)
+    try:        # a hung Orca is a failed call, never a hung tick or page request (PR #953 review, round 2)
+        done = subprocess.run(full, capture_output=True, text=True, check=False, timeout=ORCA_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise OrcaError(f'{" ".join(full)}: no answer in {ORCA_TIMEOUT} s')
     if done.returncode:
         message = f'{" ".join(full)}: {(done.stderr or done.stdout).strip()}'
         if target and target != 'local' and OUTAGE.search(message):
@@ -937,9 +943,12 @@ def owner_words(dispatch: str, subject: str, body_file: Path) -> bool:
     caller = ((run.get('result') or {}).get('run') or {}).get('coordinator_handle') or os.environ.get('DISPATCH_ORCA_FROM') or 'bot:GOD'
     on = [] if (st.get('server') or 'local') == 'local' else ['--on', st['server']]
     from .host import server_env        # this process's own Orca identity would refuse another --from (consumer_fenced)
-    done = subprocess.run(['orca', 'orchestration', 'send', *on, '--to', f'dispatch:{st.get("dispatchId") or dispatch}', '--type', 'handoff',
-                           '--subject', subject[:140], '--body-file', str(body_file), '--from', caller],
-                          capture_output=True, text=True, env=server_env(), check=False)
+    try:
+        done = subprocess.run(['orca', 'orchestration', 'send', *on, '--to', f'dispatch:{st.get("dispatchId") or dispatch}', '--type',
+                               'handoff', '--subject', subject[:140], '--body-file', str(body_file), '--from', caller],
+                              capture_output=True, text=True, env=server_env(), check=False, timeout=30)
+    except (subprocess.TimeoutExpired, OSError):
+        return False        # a hung Orca refused it: his words go on the issue
     return done.returncode == 0
 
 
