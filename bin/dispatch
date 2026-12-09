@@ -1003,13 +1003,12 @@ def _raw_config(config_path=None) -> dict:
 
 
 def ci_green(task) -> bool:
-    """No failing and no pending check on the PR head (gh pr view statusCheckRollup)."""
-    try:
-        got = json.loads(ledger.gh('pr', 'view', str(task.artifacts['pr']), '-R', task.repo, '--json', 'statusCheckRollup') or '{}')
-    except (ledger.GhError, ValueError):
-        return False
-    states = [(c.get('conclusion') or c.get('state') or c.get('status') or '').upper() for c in got.get('statusCheckRollup') or []]
-    return all(s in ('SUCCESS', 'NEUTRAL', 'SKIPPED', 'COMPLETED') for s in states)
+    """The one answer to "are the PR head's checks green?" for every merge decision (libexec/ci_checks.py; owner, 9 Dec 2026: CI is not a
+    blocker): GitHub's CI when it answered, else the repo's own checks run here on that exact head. A stuck CI never holds a PR."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'libexec'))
+    import ci_checks
+    spawn = None if dryrun.active() or os.environ.get('DISPATCH_NO_LOCAL_CI') else ci_checks.spawn_local
+    return ci_checks.verdict(task.repo, task.artifacts['pr'], gh=ledger.gh, spawn=spawn).green
 
 
 def self_gates(task, config):
