@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -102,10 +103,20 @@ def read_state(session: Path) -> dict:
 
 
 def patch_state(session: Path, fn: Callable[[dict], None]) -> dict:
-    st = read_state(session)
-    fn(st)
-    _write(_state_file(session), st)
-    return st
+    """The one writer of a page session's state.json (ADR 0034): read, change and write it under the session lock, so a stale copy is
+    never written over another process's write (the page's hook, the tick, a hold). A caller that holds the lock already may call it."""
+    with session_lock(session):
+        st = read_state(session)
+        fn(st)
+        _write(_state_file(session), st)
+        return st
+
+
+def write_new_state(session: Path, st: dict) -> None:
+    """The first write of a page session's state.json, under the session lock; a session another process created meanwhile is kept."""
+    with session_lock(session):
+        if not _state_file(session).exists():
+            _write(_state_file(session), st)
 
 
 def create(state: Path, task, page: Path, head: str) -> Path:
@@ -130,7 +141,7 @@ def create(state: Path, task, page: Path, head: str) -> Path:
              'pickIf': 'something on the page is wrong or missing: write it in the discussion first, the worker gets every comment.'},
             {'k': 'C', 'text': '**Hold** the PR.', 'pickIf': 'you want to look again later: nothing merges and the worker is not told to change anything.'}],
         'deps': [], 'thread': [], 'durable': False, 'updated': False}
-    _write(_state_file(session), {
+    write_new_state(session, {
         'topic': f'Review: {task.title}', 'intent': '', 'doc': '', 'project': task.repo, 'created': now,
         'agent': {'status': 'waiting', 'since': now, 'handled': 0}, 'terms': [],
         'review': {'title': f'PR #{n}' if n else task.title, 'version': head[:8], 'at': now}, 'questions': [question]})
@@ -254,21 +265,49 @@ def _handle_pending(session: Path, thread_file, on_answer, on_comment) -> bool:
     return bool(read_state(session).get('finished'))
 
 
+_HELD = {}       # (lock file, thread) -> [open file, depth]: the session locks this process holds
+
+
+def _held_key(session: Path) -> tuple:
+    return (str((Path(session) / 'handle.lock').resolve()), threading.get_ident())
+
+
 class session_lock:
-    """One handler per session at a time across processes (the page server's hook and the tick): flock on <session>/handle.lock."""
+    """One writer per session at a time across processes (the page server's hook and the tick): flock on <session>/handle.lock.
+    Re-entrant within one thread for a waiting writer (patch_state inside a caller that holds it already); another thread waits like a
+    process. wait=False (the tick's backstop, busy) on a lock this thread holds returns False, as for another process's: a handler that
+    runs the tick in-process never handles its own session a second time inside itself."""
     def __init__(self, session: Path, wait: bool = True):
-        self.path, self.wait, self.f = Path(session) / 'handle.lock', wait, None
+        self.path, self.wait, self.key = Path(session) / 'handle.lock', wait, None
 
     def __enter__(self) -> bool:
-        self.f = open(self.path, 'w')
-        try:
-            fcntl.flock(self.f, fcntl.LOCK_EX | (0 if self.wait else fcntl.LOCK_NB))
-            return True
-        except BlockingIOError:
+        key = _held_key(self.path.parent)
+        held = _HELD.get(key)
+        if held and not self.wait:
             return False
+        if held:
+            held[1] += 1
+            self.key = key
+            return True
+        f = open(self.path, 'w')
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | (0 if self.wait else fcntl.LOCK_NB))
+        except BlockingIOError:
+            f.close()
+            return False
+        _HELD[key] = [f, 1]
+        self.key = key
+        return True
 
     def __exit__(self, *exc) -> None:
-        self.f.close()
+        if self.key is None:
+            return
+        held = _HELD[self.key]
+        held[1] -= 1
+        if not held[1]:
+            del _HELD[self.key]
+            held[0].close()
+        self.key = None
 
 
 def sync_replies(session: Path, thread_file, pull: Optional[Callable[[], None]] = None, wait: bool = True) -> Optional[bool]:
@@ -307,11 +346,14 @@ def who(session: Path) -> dict:
 
 
 # ---- the grill-with-ui server and the info file that says it is up ----
-def start_server(session: Path) -> dict:
-    """`server.mjs serve --detach`: prints the ready line with the page's url; reuses a server already up for this session."""
+def start_server(session: Path, own_home: bool = True) -> dict:
+    """`server.mjs serve --detach`: prints the ready line with the page's url; reuses a server already up for this session. A design
+    session under grill-with-ui's own home (own_home False) keeps that home."""
+    env = {k: v for k, v in os.environ.items() if k not in ('ORCA_TERMINAL_HANDLE', 'ORCA_ENVIRONMENT')}  # the server would record this process's terminal over the worker's
+    if own_home:
+        env['GRILL_HOME'] = str(Path(session).parent)
     done = subprocess.run([node(), str(grill_home() / 'server.mjs'), 'serve', '--session', str(session), '--detach'],
-                          capture_output=True, text=True, check=False, env={**{k: v for k, v in os.environ.items() if k not in ('ORCA_TERMINAL_HANDLE', 'ORCA_ENVIRONMENT')},
-                                'GRILL_HOME': str(Path(session).parent)})   # the server would record this process's terminal over the worker's
+                          capture_output=True, text=True, check=False, env=env)
     for line in done.stdout.splitlines():
         try:
             got = json.loads(line)
@@ -443,7 +485,7 @@ def serves(session: Path) -> Optional[int]:
         parts = urllib.parse.urlsplit(got['url'])
         probe = urllib.parse.urlunsplit((parts.scheme, parts.netloc, '/listener', parts.query, ''))
         with urllib.request.urlopen(probe, timeout=3) as r:
-            if os.path.normpath(str(json.loads(r.read().decode() or '{}').get('session') or '')) == os.path.normpath(str(session)):
+            if os.path.realpath(str(json.loads(r.read().decode() or '{}').get('session') or '')) == os.path.realpath(str(session)):   # /var is /private/var
                 return int(got['pid'])
     except (OSError, ValueError, KeyError, urllib.error.URLError):
         return None
@@ -459,16 +501,81 @@ def kill_server(session: Path) -> None:
             pass
 
 
+# ---- the page link that never dies (owner, 9 Dec 2026: "all five item page links are dead") ----
+# A page's own url names its grill-with-ui server's port, and that server stops when the page is answered and its task leaves the gate
+# (`reap`, `stop`), or dies with the Mac's sleep. Needs you kept the port link, so every item whose page had finished linked a dead port.
+# The item now links the dispatcher's ask server (`page/<root>/<session>`, its port and token kept across restarts), which serves the
+# session again on its old port when nothing answers, and the tick leaves a page opened that way up for REVIVE_KEEP.
+REVIVE_KEEP = 3600
+REVIVED_FILE = 'revived'
+
+
+def grill_sessions() -> Path:
+    return Path(os.environ.get('GRILL_SESSIONS') or Path.home() / '.grill-with-ui' / 'sessions')
+
+
+def _roots(state: Path) -> dict:
+    return {'r': Path(state) / 'review-sessions', 'a': Path(state) / 'ask-sessions', 'g': grill_sessions()}
+
+
+def stable_path(state: Path, session) -> Optional[str]:
+    """'page/<root>/<session under it>' for a session this Mac can serve again, else None (a session on another machine)."""
+    if not session:
+        return None
+    here = Path(os.path.realpath(str(session)))
+    for key, root in _roots(state).items():
+        try:
+            rel = here.relative_to(os.path.realpath(str(root)))
+        except ValueError:
+            continue
+        if rel.parts and _state_file(here).exists():
+            return f'page/{key}/' + '/'.join(urllib.parse.quote(p) for p in rel.parts)
+    return None
+
+
+def resolve(state: Path, path: str) -> Optional[Path]:
+    """The session folder a 'page/...' path names, only inside the page roots and only a real session (its state.json)."""
+    key, _, rest = urllib.parse.unquote(path).partition('/')
+    root = _roots(state).get(key)
+    if root is None or not rest:
+        return None
+    base = os.path.realpath(str(root))
+    session = Path(os.path.realpath(os.path.join(base, rest)))
+    if not str(session).startswith(base + os.sep) or not _state_file(session).exists():
+        return None
+    return session
+
+
+def revive(session: Path, now: Optional[float] = None) -> str:
+    """The url of the session's page, served again (on its last port, grill-with-ui's own choice) when nothing answers for it; the page
+    is marked revived so the tick's `reap` leaves it up for REVIVE_KEEP. Raises RuntimeError when the server does not start."""
+    session = Path(session)
+    (session / REVIVED_FILE).write_text(str(now or time.time()))
+    if serves(session):
+        return json.loads((session / 'server.json').read_text())['url']
+    under_grill = str(os.path.realpath(str(session))).startswith(os.path.realpath(str(grill_sessions())) + os.sep)
+    return start_server(session, own_home=not under_grill)['url']
+
+
+def _revived_lately(session: Path, now: float) -> bool:
+    try:
+        return now - float((Path(session) / REVIVED_FILE).read_text() or 0) < REVIVE_KEEP
+    except (OSError, ValueError):
+        return False
+
+
 def reap(state: Path, keep: set, now: Optional[float] = None) -> list:
-    """Stop the page servers no one needs (the tick): a session answered over GRACE_SECONDS ago, or one under review-sessions/ or
-    ask-sessions/ that is not in `keep` (the sessions still waiting on the owner). Returns the sessions stopped."""
+    """Stop the page servers no one needs (the tick): a session under review-sessions/ or ask-sessions/ that is not in `keep`, once its
+    answer is over GRACE_SECONDS old. A session in `keep` stays up even when answered: a review page whose task is still at the merge gate
+    (an approved merge waiting its turn) stays the owner's page until the task leaves the gate (carehub#1267, 8 Dec 2026: the page died
+    5 minutes after Merge while the merge waited behind another PR, and Needs you still linked it). Returns the sessions stopped."""
     now = now or time.time()
     out = []
     for parent in ('review-sessions', 'ask-sessions'):
         for session in sorted((Path(state) / parent).glob('*')):
-            if not (session / 'server.json').exists() or _answered_lately(session, now) or busy(session):
+            if not (session / 'server.json').exists() or _answered_lately(session, now) or busy(session) or _revived_lately(session, now):
                 continue
-            if str(session) in keep and not _finished(session):
+            if str(session) in keep:
                 continue
             pid = serves(session)
             if pid:
@@ -478,6 +585,33 @@ def reap(state: Path, keep: set, now: Optional[float] = None) -> list:
                 except OSError:
                     pass
     return out
+
+
+def merge_waits(state: Path, task, why: str) -> Optional[str]:
+    """An approved merge waits (its turn, a stack base, failed merges): the task's review page answers again (served on its old port when
+    its server died) and says why it waits, in place of a bare "Merging.". Returns the url, or None without a page. Never raises."""
+    try:
+        got = json.loads(_info(state, task).read_text())
+        session = Path(got['session'])
+        if not _state_file(session).exists():
+            return None
+        if not proc.alive(got.get('server_pid')):
+            served = start_server(session)
+            announce(state, task, served['url'], got.get('head') or '', Path(got.get('page') or ''), session)
+            got['url'] = served['url']
+        text = f'Merge approved; not merged yet: {why}'
+
+        def fn(st):
+            if (st.get('finished') or {}).get('note') == text:
+                return
+            st['finished'] = {**(st.get('finished') or {}), 'note': text}
+            q = next((q for q in st['questions'] if q['id'] == QUESTION), None)
+            if q is not None:
+                q.setdefault('thread', []).append({'who': 'agent', 'text': text, 'at': time.strftime('%Y-%m-%dT%H:%M:%S')})
+        patch_state(session, fn)
+        return got['url']
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+        return None
 
 
 def _finished(session: Path) -> bool:

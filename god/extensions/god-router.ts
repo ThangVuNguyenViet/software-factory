@@ -1,5 +1,5 @@
 // GOD's front desk (ADR 0006, #594), installed into ~/.orca/bots/god/.pi/extensions by libexec/god-install.
-// 1. The input hook: worker mail, nudges and the owner's quick replies go to bin/dispatch with no model turn: the Pi `input`
+// 1. The input hook: worker mail, nudges and the owner's words on a task's item (sf#818) go to bin/dispatch with no model turn: the Pi `input`
 //    event returns "handled" (docs/research/orca-dispatcher-facts-261204.md, question a). Only what needs GOD's judgement
 //    (an ask, an escalation, the owner's own words) continues to the model.
 // 3. The Needs-you sync (owner, 6 Dec 2026: no messages in GOD's chat to trigger code): a watch of the waiting list (waiting.json,
@@ -13,7 +13,7 @@ import { appendFileSync, existsSync, mkdirSync, watch } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { route, syncNeedsYou } from "../router/core.mjs"
+import { postReplies, route, syncNeedsYou } from "../router/core.mjs"
 import { FRONT_DESK_TOOLS, createTools } from "../router/tools.mjs"
 
 // <home>/.pi/extensions/god-router.ts -> <home>
@@ -56,7 +56,7 @@ export function watchNeedsYou(log: (line: string) => void, sync = () => syncNeed
     }
   }
   const soon = () => { if (!timer) { timer = setTimeout(go, SETTLE_MS); timer.unref?.() } }   // never keeps a process alive on its own
-  const WATCHED = new Set(["waiting.json", "owner-pages.json"])
+  const WATCHED = new Set(["waiting.json", "owner-pages.json", "task-links.json", "task-events.json"])   // task-links: sf#786; task-events: sf#818
   const watchers = []
   try { watchers.push(watch(HOME, (_e, name) => { if (name && WATCHED.has(String(name))) soon() })) } catch {}
   const asks = join(HOME, "asks")
@@ -130,6 +130,13 @@ export default function (pi: any) {
 
   pi.on("input", async (event: { text: string }) => {
     const result = route(event.text ?? "", dispatchSync)
+    if (result.replies?.length) await postReplies(result.replies, orcaAsync)    // sf#818: a task with no live worker hears which step holds it
+    if (!result.handled && result.text) {
+      // sf#655: the model gets only the mails the dispatcher left; the whole delivery's lines stay in router.log for "what happened"
+      mkdirSync(HOME, { recursive: true })
+      appendFileSync(join(HOME, "router.log"), `${new Date().toISOString()} ${result.log}`)
+      return { action: "transform", text: result.text }
+    }
     if (!result.handled) return { action: "continue" }
     // a handled mail leaves no model note: GOD answers "what happened" from this file (router_log)
     mkdirSync(HOME, { recursive: true })

@@ -21,15 +21,22 @@ TRAILER = re.compile(r'^\[Agent mail\.', re.M)                                  
 def split_mail(text: str) -> list:
     """One Orca delivery -> its mails, in order (sf#656): each runs from its header line to the line before the next. Orca's trailing
     note is dropped; text before the first header stays with the first mail. Text with no header (a nudge, the owner's words) is one piece."""
+    return split_delivery(text)[0]
+
+
+def split_delivery(text: str) -> tuple:
+    """split_mail's mails and Orca's trailing `[Agent mail. ...]` note apart ('' when there is none), so the mails left for GOD's model
+    can be handed on with the note that tells it how to answer them (sf#655)."""
     starts = [m.start() for m in MAIL_START.finditer(text)]
     if not starts:
-        return [text]
+        return [text], ''
     cuts = [0, *starts[1:], len(text)]
     pieces = [text[a:b] for a, b in zip(cuts, cuts[1:])]
     last = TRAILER.search(pieces[-1], starts[-1] - cuts[-2])
+    footer = ''
     if last:
-        pieces[-1] = pieces[-1][:last.start()]
-    return pieces
+        pieces[-1], footer = pieces[-1][:last.start()], pieces[-1][last.start():]
+    return pieces, footer
 
 
 def parse_mail(text: str) -> dict:

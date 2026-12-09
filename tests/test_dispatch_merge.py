@@ -148,17 +148,39 @@ class MergeGate(Dispatch):
         self.assertEqual(self.calls('gh', 'pr', 'merge'), [])
         self.assertIn('/tmp/page', self.actions(done)[0]['url'])
 
-    def test_approved_merge_runs_ship_merge_on_the_head_then_closes_the_task(self):
+    def test_approved_merge_runs_gh_unpinned_then_closes_the_task(self):
+        # sf#782, owner 7 Dec 2026: ship merge is retired; every repo merges with gh pr merge --merge, never pinned to a head
         self.seed(self.gate_issue(), prs={'12': pr()})
         self.run_cli('tick')
         self.run_cli('approve', f'{REPO}#7', 'merge', '--answer', 'Merge')
         done = self.run_cli('tick')
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual([a['action'] for a in self.actions(done)], ['merge'])
-        ship = self.calls('ship')
-        self.assertEqual(ship, [['ship', 'merge', '12', '--commit', HEAD1, '--repo', REPO]])
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [['gh', 'pr', 'merge', '12', '-R', REPO, '--merge']])
+        self.assertEqual(self.calls('ship'), [])
+        self.assertEqual(self.calls('ui-baseline'), [])          # no screens, no baseline promotion
         self.assertEqual(self.labels(), {'step:done', 'approved:grill', 'approved:merge'})
         self.assertTrue(self.db()['issues'][0].get('closed'))
+
+    def test_a_pr_with_screen_pairs_gets_its_baseline_commit_before_the_merge(self):
+        # sf#782: the UI baseline promotion moved from ship merge into the dispatcher, a step before the merge, for a PR with screens
+        self.seed(self.gate_issue(labels=('approved:grill', 'approved:prototype', 'approved:merge')),
+                  prs={'12': pr(files=('src/Export.tsx',))})
+        db = self.db()
+        db['baseline_head'] = HEAD2
+        self.state_file.write_text(json.dumps(db))
+        done = self.run_cli('tick')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        calls = self.db()['calls']
+        baseline = [i for i, c in enumerate(calls) if c[0] == 'ui-baseline']
+        merged = [i for i, c in enumerate(calls) if c[:3] == ['gh', 'pr', 'merge']]
+        self.assertEqual(len(baseline), 1, done.stderr)
+        self.assertEqual(calls[baseline[0]][1:], ['promote', '--repo', REPO, '--pr', '12'])
+        self.assertEqual(len(merged), 1, done.stderr)
+        self.assertLess(baseline[0], merged[0])                 # the baseline commit first, then the merge that carries it
+        self.assertNotIn('--match-head-commit', calls[merged[0]])
+        self.assertEqual(self.db()['merged_heads'], [HEAD2])     # the unpinned merge carried the baseline commit
+        self.assertEqual(next(a for a in self.actions(done) if a['action'] == 'merge')['head'], HEAD2)
 
     def test_a_merge_ends_the_implementor_and_the_design_session(self):
         # 6 Dec 2026: merged and closed tasks kept ten sessions live; a child's design session is the tracker's and stays
@@ -179,7 +201,7 @@ class MergeGate(Dispatch):
         # carehub PR #1185, 6 Dec 2026: an approved PR that conflicted with main was filed as a factory fix issue
         self.seed(issue(step='merge-gate', labels=['approved:grill', 'approved:merge'],
                         comments=[block([worker('build', 'build')], {'pr': '12', 'review-page': '/tmp/page'})]), prs={'12': pr()})
-        (self.bin / 'ship').write_text('#!/bin/sh\necho "Not merged: main conflicts with b in src/schema.ts." >&2\nexit 1\n')
+        self.merge_fails('Not merged: main conflicts with b in src/schema.ts.')
         done = self.run_cli('tick')
         self.assertEqual(done.returncode, 0, done.stderr)
         acts = [a['action'] for a in self.actions(done)]
@@ -203,7 +225,7 @@ class MergeGate(Dispatch):
     def test_a_conflict_with_no_implementor_starts_a_fresh_build_worker(self):
         self.seed(issue(step='merge-gate', labels=['approved:grill', 'approved:merge'],
                         comments=[block([], {'pr': '12', 'review-page': '/tmp/page'})]), prs={'12': pr()})
-        (self.bin / 'ship').write_text('#!/bin/sh\necho "Not merged: main conflicts with b in src/schema.ts." >&2\nexit 1\n')
+        self.merge_fails('Not merged: main conflicts with b in src/schema.ts.')
         done = self.run_cli('tick')
         self.assertEqual(done.returncode, 0, done.stderr)
         acts = self.actions(done)
@@ -215,9 +237,9 @@ class MergeGate(Dispatch):
     def test_the_conflict_fix_head_merges_on_the_owners_standing_merge(self):
         self.seed(issue(step='merge-gate', labels=['approved:grill', 'approved:merge'],
                         comments=[block([worker('build', 'build')], {'pr': '12', 'review-page': self.built_page()})]), prs={'12': pr()})
-        (self.bin / 'ship').write_text('#!/bin/sh\necho "Not merged: main conflicts with b in src/schema.ts." >&2\nexit 1\n')
+        self.merge_fails('Not merged: main conflicts with b in src/schema.ts.')
         self.run_cli('tick')
-        (self.bin / 'ship').write_text(FAKE_TOOL)
+        self.merge_fails(None)
         db = self.db()
         db['prs']['12'] = pr(head=HEAD2)
         self.state_file.write_text(json.dumps(db))
@@ -228,7 +250,7 @@ class MergeGate(Dispatch):
         done = self.run_cli('tick')
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn('step:done', self.labels(), done.stdout)               # build -> verify -> merge-gate -> merged, no new owner page
-        self.assertEqual(self.calls('ship')[-1][4], HEAD2)
+        self.assertEqual(self.db()['merged_heads'][-1], HEAD2)
 
     def test_a_conflict_fix_of_a_verified_big_pr_runs_no_new_critic_however_often_main_moves(self):
         # sf#736, PR #669: each conflict-fix head got a fresh 20-40 minute critic, so main moved again under it (owner, 7 Dec 2026:
@@ -239,8 +261,7 @@ class MergeGate(Dispatch):
                         comments=[block([worker('build', 'build')], {'pr': '12', 'review-page': self.built_page(), 'verified-patch': patch})]),
                   prs={'12': pr()})
         self.critic_decided(decision='big')
-        conflict = '#!/bin/sh\necho "Not merged: main conflicts with b in src/schema.ts." >&2\nexit 1\n'
-        (self.bin / 'ship').write_text(conflict)
+        self.merge_fails('Not merged: main conflicts with b in src/schema.ts.')
         self.run_cli('tick')
         for n, (head, diff) in enumerate([(HEAD2, OTHER), ('c' * 40, OTHER.replace('x = 3', 'x = 4'))], 1):
             self.assertIn('step:build', self.labels())
@@ -253,11 +274,11 @@ class MergeGate(Dispatch):
             if n == 1:
                 done = self.run_cli('tick')         # build -> verify -> merge-gate with no critic; the merge conflicts again, a second hand-back
                 self.assertEqual([a['action'] for a in self.actions(done)], ['move', 'move', 'merge-conflict', 'resume-worker'], done.stdout)
-                (self.bin / 'ship').write_text(FAKE_TOOL)
+                self.merge_fails(None)
         done = self.run_cli('tick')
         self.assertNotIn('resume-worker', [a['action'] for a in self.actions(done)], done.stdout)
         self.assertIn('step:done', self.labels(), done.stdout)
-        self.assertEqual(self.calls('ship')[-1][4], 'c' * 40)
+        self.assertEqual(self.db()['merged_heads'][-1], 'c' * 40)
         sends = [c for c in self.calls('orca', 'orchestration', 'send') if 'dispatch:ctx_aaaaaaaaaaaa' in c]
         self.assertEqual(len(sends), 2)                         # the two conflict hand-backs, no critic request
 
@@ -268,14 +289,14 @@ class MergeGate(Dispatch):
                         comments=[block([worker('build', 'build')], {'pr': '12', 'review-page': self.built_page(), 'verified-patch': patch})]),
                   prs={'12': pr()})
         self.critic_decided(decision='big')
-        (self.bin / 'ship').write_text('#!/bin/sh\necho "Not merged: main conflicts with b in src/schema.ts." >&2\nexit 1\n')
+        self.merge_fails('Not merged: main conflicts with b in src/schema.ts.')
         self.run_cli('tick')
         db = self.db()
         db['prs']['12'] = pr(head=HEAD2, diff=OTHER)
         self.state_file.write_text(json.dumps(db))
         self.evidenced()
         self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', self.built_page())
-        (self.bin / 'ship').write_text(FAKE_TOOL)
+        self.merge_fails(None)
         db = self.db()
         issue_ = db['issues'][0]
         issue_['labels'] = [l for l in issue_['labels'] if l['name'] != 'approved:merge']   # the owner looks again before merging
@@ -300,9 +321,9 @@ class MergeGate(Dispatch):
         self.seed(issue(step='merge-gate', labels=['approved:grill', 'approved:merge'],
                         comments=[block([worker('build', 'build')], {'pr': '12', 'review-page': self.built_page(), 'critic': 'big'})]),
                   prs={'12': pr()})
-        (self.bin / 'ship').write_text('#!/bin/sh\necho "Not merged: main conflicts with b in src/schema.ts." >&2\nexit 1\n')
+        self.merge_fails('Not merged: main conflicts with b in src/schema.ts.')
         self.run_cli('tick')
-        (self.bin / 'ship').write_text(FAKE_TOOL)
+        self.merge_fails(None)
         db = self.db()
         db['prs']['12'] = pr(head=HEAD2, diff=OTHER)            # the merge of main changed the patch
         self.state_file.write_text(json.dumps(db))
@@ -313,14 +334,14 @@ class MergeGate(Dispatch):
         done = self.run_cli('tick')
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn('step:done', self.labels(), done.stdout + done.stderr)
-        self.assertEqual(self.calls('ship')[-1][4], HEAD2)
+        self.assertEqual(self.db()['merged_heads'][-1], HEAD2)
         self.assertEqual(len(self.calls('orca', 'orchestration', 'send')), sends)   # nobody was told to critic or verify
 
     def test_the_same_head_conflicting_again_is_not_handed_back_twice(self):
         # critic, PR #641: a worker that reports done without a new head looped build -> merge-gate for ever
         self.seed(issue(step='merge-gate', labels=['approved:grill', 'approved:merge'],
                         comments=[block([worker('build', 'build')], {'pr': '12', 'review-page': self.built_page()})]), prs={'12': pr()})
-        (self.bin / 'ship').write_text(FAKE_TOOL + 'sys.stderr.write("Not merged: main conflicts with b in src/schema.ts.\\n")\nsys.exit(1)\n')
+        self.merge_fails('Not merged: main conflicts with b in src/schema.ts.')
         self.run_cli('tick')
         self.critic_decided()
         self.evidenced()
@@ -344,7 +365,7 @@ class MergeGate(Dispatch):
 
     def test_another_merge_failure_retries_and_the_third_asks_the_owner(self):
         self.seed(self.gate_issue(labels=('approved:grill', 'approved:merge')), prs={'12': pr()})
-        (self.bin / 'ship').write_text(FAKE_TOOL + 'sys.stderr.write("gh: HTTP 502 Bad Gateway\\n")\nsys.exit(1)\n')
+        self.merge_fails('gh: HTTP 502 Bad Gateway')
         for n in (1, 2):
             done = self.run_cli('tick')
             self.assertEqual(done.returncode, 0, done.stderr)
@@ -356,7 +377,7 @@ class MergeGate(Dispatch):
         self.assertIn('502', asks[0]['context'])
         done = self.run_cli('tick')
         self.assertEqual([a['action'] for a in self.actions(done)], ['wait'])
-        self.assertEqual(len(self.calls('ship')), 3)            # no retry while the owner's page is open
+        self.assertEqual(len(self.calls('gh', 'pr', 'merge')), 3)            # no retry while the owner's page is open
         self.assertEqual([i for i in self.db()['issues'] if 'fix' in [l['name'] for l in i.get('labels', [])]], [])
 
     def test_the_merge_refuses_without_approval_whatever_the_caller(self):

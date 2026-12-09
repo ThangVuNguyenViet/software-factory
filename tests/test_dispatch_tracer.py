@@ -50,21 +50,26 @@ elif args[:2] == ['issue', 'comment']:
     if db.get('fail_api_patch_and_new_block') and 'ctx_' in (flag('--body') or ''):
         sys.stderr.write('HTTP 502'); sys.exit(1)
     cid = len(i['comments']) + 100
-    i['comments'].append({'body': flag('--body'), 'url': f'https://x/issues/{i["number"]}#issuecomment-{cid}'})
+    import datetime   # GitHub stamps each comment with its time (the signal cap reads it)
+    i['comments'].append({'body': flag('--body'), 'url': f'https://x/issues/{i["number"]}#issuecomment-{cid}',
+                          'createdAt': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')})
     out = i['comments'][-1]['url'] + '\n'
 elif args[:2] == ['issue', 'view']:
-    out = json.dumps({**issue(args[2]), 'body': issue(args[2]).get('body', '')})
+    out = json.dumps({**issue(args[2]), 'body': issue(args[2]).get('body', ''), 'state': 'CLOSED' if issue(args[2]).get('closed') else 'OPEN'})
+    if flag('-q') == '.state':       # gh applies the jq filter itself
+        out = json.loads(out)['state'] + '\n'
 elif args[:1] == ['label']:
     pass
 elif args[:2] == ['issue', 'close']:
     issue(args[2])['closed'] = True
 elif args[:2] == ['pr', 'view']:
-    pr = db['prs'][args[2]]
+    pr = db['prs'][args[2].rsplit('/', 1)[-1]]      # gh takes a PR's number or its URL
     out = json.dumps({'headRefOid': pr['head'], 'files': [{'path': p} for p in pr['files']], 'headRefName': pr.get('branch', 'feature'),
                       'state': pr.get('state', 'OPEN'), 'body': pr.get('body', ''), 'baseRefName': pr.get('base', 'main'),
-                      'mergeCommit': pr.get('mergeCommit'), 'mergeable': pr.get('mergeable', 'MERGEABLE')})
+                      'mergeCommit': pr.get('mergeCommit'), 'mergeable': pr.get('mergeable', 'MERGEABLE'),
+                      'statusCheckRollup': pr.get('checks', [])})
 elif args[:2] == ['pr', 'diff']:
-    out = db['prs'][args[2]]['diff']
+    out = db['prs'][args[2].rsplit('/', 1)[-1]]['diff']
 elif args[:2] == ['pr', 'list']:
     out = json.dumps(db.get('open_prs', {}).get(flag('--head'), []) if flag('--head') else db.get('all_prs', []))
 elif args[:2] == ['pr', 'create']:
@@ -72,7 +77,24 @@ elif args[:2] == ['pr', 'create']:
     db.setdefault('created', []).append(flag('--head'))
     out = 'https://github.com/x/pull/99\n'
 elif args[:2] == ['pr', 'merge']:
-    pass
+    if db.get('merge_error'):             # a test's scripted refusal (a conflict with main, a GitHub error)
+        json.dump(db, open(state, 'w'))
+        sys.stderr.write(db['merge_error']); sys.exit(1)
+    db.setdefault('merged_heads', []).append(db['prs'][args[2].rsplit('/', 1)[-1]]['head'])
+elif args[:3] == ['api', '-X', 'PUT'] and args[3].endswith('/update-branch'):
+    # GitHub's branch update (ADR 0035): a PR's 'update' says what GitHub answers; by default the merge conflicts (a real overlap)
+    pr = db['prs'][args[3].split('/')[-2]]
+    if pr.get('update') == 'slow':      # GitHub accepted it (202) and has not moved the head yet
+        pass
+    elif pr.get('update', 'conflict') != 'ok':
+        json.dump(db, open(state, 'w'))
+        sys.stderr.write('merge conflict between base and head (HTTP 422)' if pr.get('update', 'conflict') == 'conflict' else 'HTTP 502')
+        sys.exit(1)
+    if pr.get('update') == 'slow':
+        json.dump(db, open(state, 'w')); sys.exit(0)
+    pr['updates'] = pr.get('updates', 0) + 1       # each update is a new merge commit: 'e' * 40, then 'f' * 40, ...
+    pr['head'], pr['mergeable'] = chr(ord('d') + pr['updates']) * 40, 'MERGEABLE'
+    db.get('behind', {}).pop(pr.get('branch', 'feature'), None)      # the branch has main now
 elif args[:1] == ['api'] and db.get('deps_api') and (args[-1].startswith('issue_id=') or '/comments/' not in args[1]):
     # GitHub's issue dependencies API, when a test turns it on: an issue's numeric id, the blocked-by list, a new link
     if 'POST' in args:
@@ -81,6 +103,12 @@ elif args[:1] == ['api'] and db.get('deps_api') and (args[-1].startswith('issue_
         out = '[]'
     else:
         out = json.dumps({'id': 9000 + int(args[1].rsplit('/', 1)[1])})
+elif args[:1] == ['api'] and '/compare/' in args[1]:
+    # GitHub's compare API: a commit is on main ('behind' or 'identical') when a test lists it in on_main
+    # sf#896: a test's 'behind' says how far a branch is behind main (0 when it does not say), at main's head 'main_sha'
+    head = args[1].rsplit('...', 1)[1]
+    out = json.dumps({'status': 'behind' if head in db.get('on_main', []) else 'diverged',
+                      'behind_by': db.get('behind', {}).get(head, 0), 'base_commit': {'sha': db.get('main_sha', 'c' * 40)}})
 elif args[:3] == ['api', '-X', 'PATCH']:
     if db.get('fail_api_patch_and_new_block') and 'ctx_' in args[5]:
         sys.stderr.write('HTTP 502'); sys.exit(1)
@@ -118,6 +146,8 @@ if fail:                                  # scripted errors: {'worker-start': ['
     msg = fail.pop(0)
     save()
     sys.stderr.write(msg); sys.exit(1)
+if flag('--environment') in o.get('down', {}):    # a machine whose Orca does not answer: {'brother-vm': 'remote_runtime_unavailable: ...'}
+    sys.stderr.write(o['down'][flag('--environment')]); sys.exit(1)
 if cmd == ['orchestration', 'worker-start']:
     ctx = 'ctx_abc123def%03x' % (0x456 + len(o['workers']))
     run = flag('--run') or 'run_0123456789ab'
@@ -129,11 +159,18 @@ elif cmd == ['orchestration', 'worker-show']:
     save()
     if flag('--dispatch') in o.get('deleted', []):
         sys.stderr.write('worker not found: ' + flag('--dispatch')); sys.exit(1)
+    if not flag('--environment') and flag('--dispatch') in o.get('mac_unknown', []):     # a VM worker the Mac's Orca has no record of
+        sys.stderr.write('dispatch_not_found: Worker Dispatch %s was not found.' % flag('--dispatch')); sys.exit(1)
+    if flag('--environment') and flag('--dispatch') in o.get('vm_workers', {}):     # the VM's own record: its own Run number (sf#897)
+        print(json.dumps({'ok': True, 'result': o['vm_workers'][flag('--dispatch')]})); sys.exit(0)
     print(json.dumps({'ok': True, 'result': o['workers'].get(flag('--dispatch'), {'liveness': 'live', 'stage': 'input_accepted', 'terminal': 'term_x'})}))
 elif cmd == ['orchestration', 'run-use']:
     if flag('--environment'):
         save()
         sys.stderr.write('session_caller_host_boundary: Run the command on that host.'); sys.exit(1)
+    if 'runs' in o and flag('--id') not in o['runs']:     # the Runs the Mac's Orca knows, when a test names them (sf#897)
+        save()
+        sys.stderr.write('run_not_found: Run %s was not found or is inspect-only.' % flag('--id')); sys.exit(1)
     o['bound'][caller] = flag('--id')
     save()
     print('ok')
@@ -180,6 +217,20 @@ state = os.environ['FAKE_STATE']
 db = json.load(open(state))
 db['calls'].append([os.path.basename(sys.argv[0])] + sys.argv[1:])
 json.dump(db, open(state, 'w'))
+'''
+
+
+FAKE_BASELINE = r'''#!/usr/bin/env python3
+import json, os, sys
+state = os.environ['FAKE_STATE']
+db = json.load(open(state))
+args = sys.argv[1:]
+db['calls'].append(['ui-baseline'] + args)
+new = db.get('baseline_head')
+if new:                                     # the promotion pushed its baseline commit to the PR branch
+    db['prs'][args[args.index('--pr') + 1]]['head'] = new
+json.dump(db, open(state, 'w'))
+print(json.dumps({'head': new, 'note': f'promoted the reviewed UI baseline in {new[:9]}' if new else 'no baseline'}))
 '''
 
 
@@ -230,7 +281,7 @@ class Dispatch(unittest.TestCase):
         self.bin.mkdir()
         (self.bin / 'osascript').write_text('#!/bin/sh\necho none\n')
         (self.bin / 'osascript').chmod(0o755)
-        for name, text in (('gh', FAKE_GH), ('orca', FAKE_ORCA), ('rsync', FAKE_TOOL), ('ship', FAKE_TOOL), ('open', FAKE_TOOL), ('ssh', FAKE_TOOL), ('wt-cap', FAKE_TOOL), ('proc-reap', FAKE_TOOL), ('sf-install', FAKE_TOOL), ('classifier', FAKE_CLASSIFIER)):
+        for name, text in (('gh', FAKE_GH), ('orca', FAKE_ORCA), ('rsync', FAKE_TOOL), ('ship', FAKE_TOOL), ('open', FAKE_TOOL), ('ssh', FAKE_TOOL), ('wt-cap', FAKE_TOOL), ('contain', FAKE_TOOL), ('proc-reap', FAKE_TOOL), ('sf-install', FAKE_TOOL), ('classifier', FAKE_CLASSIFIER), ('ui-baseline', FAKE_BASELINE)):
             (self.bin / name).write_text(text)
             (self.bin / name).chmod(0o755)
         self.state_file = self.root / 'gh.json'
@@ -264,7 +315,9 @@ class Dispatch(unittest.TestCase):
         prototype visual of version `prototype` make it a session with screens (dispatcher/ui.py)."""
         folder = self.root / 'grill-session'
         folder.mkdir(exist_ok=True)
-        state = {'questions': [{'id': 'q1', 'round': 1, 'title': 'Approve spec / Change / Hold'}]}
+        doc = folder / 'design.md'      # ADR 0040: approve reads the design doc's Constraints section
+        doc.write_text('# Design\n\n## Constraints\n\nNone.\n')
+        state = {'questions': [{'id': 'q1', 'round': 1, 'title': 'Approve spec / Change / Hold'}], 'doc': str(doc)}
         if today:
             state['today'] = {'kind': today}
         if prototype:
@@ -281,6 +334,12 @@ class Dispatch(unittest.TestCase):
 
     def seed(self, *issues, prs=None):
         self.state_file.write_text(json.dumps({'issues': list(issues), 'calls': [], 'prs': prs or {}}))
+
+    def merge_fails(self, error):
+        """The next `gh pr merge` calls fail with `error` (None: they merge again)."""
+        db = self.db()
+        db['merge_error'] = error
+        self.state_file.write_text(json.dumps(db))
 
     def db(self):
         return json.loads(self.state_file.read_text())
@@ -316,7 +375,7 @@ class Dispatch(unittest.TestCase):
 
     def run_cli(self, *args, home=None, caller='chat-1'):
         env = {**os.environ, 'PATH': f'{self.bin}:{os.environ["PATH"]}', 'FAKE_STATE': str(self.state_file), 'FAKE_CALLER': caller,
-               'DISPATCH_SHIP': str(self.bin / 'ship'), 'DISPATCH_WT_CAP': str(self.bin / 'wt-cap'), 'DISPATCH_PROC_REAP': str(self.bin / 'proc-reap'), 'DISPATCH_SF_INSTALL': str(self.bin / 'sf-install'), 'GOD_STATE_DIR': str(self.root / 'godstate'),
+               'DISPATCH_WT_CAP': str(self.bin / 'wt-cap'), 'DISPATCH_CONTAIN': str(self.bin / 'contain'), 'DISPATCH_PROC_REAP': str(self.bin / 'proc-reap'), 'DISPATCH_SF_INSTALL': str(self.bin / 'sf-install'), 'DISPATCH_UI_BASELINE': str(self.bin / 'ui-baseline'), 'GOD_STATE_DIR': str(self.root / 'godstate'),
                'REVIEW_STAGING': str(self.root / 'review-staging'), 'DISPATCH_CLASSIFIER': str(self.bin / 'classifier'),
                'GOD_SPAWN_GATE': str(self.root / 'gate.sh'), 'HOLD_TARGETS': self.hold,
                # libexec/chrome-open: a fake osascript (no tab found), so a test never reads the owner's Chrome and every machine takes
@@ -338,7 +397,8 @@ class Dispatch(unittest.TestCase):
         self.state_file.write_text(json.dumps(db))
 
     def actions(self, done):
-        return [json.loads(l) for l in done.stdout.splitlines()]
+        # the per-mail and tick lines; `dispatch event`'s one event-block summary for the router (sf#655) is read on its own
+        return [a for a in (json.loads(l) for l in done.stdout.splitlines()) if a.get('action') != 'event-block']
 
 
 class GateRefusal(Dispatch):
@@ -509,7 +569,7 @@ class Placement(Dispatch):
         self.hold = 'local'
         done = self.run_cli('tick')
         self.assertEqual(self.started(done)[0]['machine'], 'brother-vm')
-        self.assertEqual([c[2] for c in self.calls('orca')], ['run-use', 'worker-start'])
+        self.assertEqual([c[2] for c in self.calls('orca')], ['run-use', 'worker-start', 'worker-show'])   # its workspace, for the cap (sf#796)
 
     def test_vm_worker_is_started_on_the_vm_and_never_addresses_a_mac_item(self):
         self.seed(issue(labels=['approved:grill']))

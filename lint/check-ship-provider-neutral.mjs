@@ -38,16 +38,14 @@ export const FORBIDDEN = [
 // The core every harness runs (owner, 2026-11-13; the loop since 2026-11-15: "it could support AO, or Claude Code Project, or any kind of
 // harness"). It names no harness either, Orchestrator (AO) and Pi included: while AO was the board, AO-only steps crept into ship/ and
 // loop/ unchecked because only model providers were forbidden. A folder here covers every file in it but the adapters and tests.
-// Since software-factory#212 the core is all of ship/ and loop/, the ship command and its steps in libexec/, and the merge scripts
-// (the merge command and the merge poller); each reaches a harness only through loop/scripts/harness.py. The old
+// Since software-factory#212 the core is all of ship/ and loop/, the ship command and its steps in libexec/ (the merge command was
+// retired in sf#782: the dispatcher merges with gh); each reaches a harness only through loop/scripts/harness.py. The old
 // bin/ names of those steps are listed too, so an alias never brings a harness back.
 // The shared design check (software-factory#176) runs the same under every harness too.
 export const CORE = [
   'ship',
   'loop',
   'bin/ship',
-  'bin/ship-merge',
-  'libexec/ship-merge',
   'libexec/shipgate.py',
   'ui/axe.mjs',
 ];

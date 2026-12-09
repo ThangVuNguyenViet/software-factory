@@ -8,6 +8,7 @@ import signal
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -154,6 +155,32 @@ class Session(unittest.TestCase):
         reviewsession.record_terminal(self.session, 'term_1', 'brother-vm')
         self.assertEqual(json.loads((self.session / 'orca.json').read_text()), {'terminal': 'term_1', 'environment': 'brother-vm'})
 
+    def _answered_long_ago(self):
+        reviewsession.patch_state(self.session, lambda st: st.update(finished={'at': 'then', 'ts': 1.0, 'note': 'Merging.'}))
+        (self.session / 'server.json').write_text(json.dumps({'url': 'http://127.0.0.1:54825/', 'port': 54825, 'pid': 4242}))
+
+    def test_an_answered_page_whose_task_is_still_at_the_merge_gate_stays_up(self):
+        # carehub#1267, 8 Dec 2026: Merge was clicked, the merge waited its turn, and the tick stopped the page 5 minutes later
+        self._answered_long_ago()
+        with mock.patch.object(reviewsession, 'serves', return_value=4242), mock.patch.object(reviewsession.os, 'kill') as kill:
+            self.assertEqual(reviewsession.reap(self.dir, {str(self.session)}), [])
+            kill.assert_not_called()
+            self.assertEqual(reviewsession.reap(self.dir, set()), [str(self.session)])     # the task left the gate: stopped
+            kill.assert_called_once_with(4242, 15)
+
+    def test_a_waiting_merge_serves_its_dead_page_again_and_says_why(self):
+        self._answered_long_ago()
+        reviewsession.announce(self.dir, self.task, 'http://127.0.0.1:54825/', HEAD1, self.page, self.session)
+        why = 'merges after PR #11 (o/r#6), approved earlier: one approved merge at a time per repo, oldest first.'
+        with mock.patch.object(reviewsession.proc, 'alive', return_value=False), \
+                mock.patch.object(reviewsession, 'start_server', return_value={'url': 'http://127.0.0.1:54825/'}) as start:
+            self.assertEqual(reviewsession.merge_waits(self.dir, self.task, why), 'http://127.0.0.1:54825/')
+            reviewsession.merge_waits(self.dir, self.task, why)      # said once, not once per tick
+        start.assert_called_with(self.session)
+        st = reviewsession.read_state(self.session)
+        self.assertIn('PR #11', st['finished']['note'])
+        self.assertEqual([m['text'] for m in st['questions'][0].get('thread', [])].count(st['finished']['note']), 1)
+
     def test_split_anchor(self):
         self.assertEqual(reviewsession.split_anchor('[hunk a.py] why?'), ('hunk a.py', 'why?'))
         self.assertEqual(reviewsession.split_anchor('plain'), ('', 'plain'))
@@ -167,13 +194,20 @@ class Answer(Dispatch):
         return issue(step='merge-gate', labels=['approved:grill'], comments=[block([worker('build', 'build')], arts)])
 
     def answer(self, choice, head=HEAD1, note=''):
-        return self.run_cli('review-answer', f'{REPO}#7', '--head', head, '--choice', choice, '--note', note)
+        # GOD's chat answers inside Orca on the machine whose loop is up, so the tick runs at once (sf#807: outside Orca it wakes the loop)
+        from tests.test_dispatch_checks import beat
+        beat(self.home)
+        try:
+            with mock.patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'term_chat'}):
+                return self.run_cli('review-answer', f'{REPO}#7', '--head', head, '--choice', choice, '--note', note)
+        finally:
+            (self.home / 'loop.beat').unlink()      # the later one-off ticks of a test run as before, with no loop
 
     def test_merge_records_the_approval_and_merges_at_that_head(self):
         self.seed(self.gate(), prs={'12': pr()})
         done = self.answer('merge')
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(self.calls('ship'), [['ship', 'merge', '12', '--commit', HEAD1, '--repo', REPO]])
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [['gh', 'pr', 'merge', '12', '-R', REPO, '--merge']])
         self.assertIn('approved:merge', self.labels())
         self.assertTrue(any('Approved merge by owner' in c['body'] for c in self.db()['issues'][0]['comments']))
         self.assertTrue(self.db()['issues'][0].get('closed'))
@@ -193,7 +227,7 @@ class Answer(Dispatch):
         send = self.calls('orca', 'orchestration', 'send')
         self.assertEqual(len(send), 1)
         self.assertIn('dispatch:ctx_aaaaaaaaaaaa', send[0])
-        self.assertEqual(self.calls('ship'), [])
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [])
         self.assertNotIn('approved:merge', self.labels())
 
     def test_send_back_returns_the_task_to_build_and_the_new_head_goes_round_again(self):
@@ -223,7 +257,7 @@ class Answer(Dispatch):
         self.seed(self.gate(), prs={'12': pr()})
         self.assertEqual(self.answer('hold').returncode, 0)
         self.assertIn('Hold', self.db()['issues'][0]['comments'][-1]['body'])
-        self.assertEqual(self.calls('ship'), [])
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [])
         self.assertNotIn('approved:merge', self.labels())
 
     def test_a_task_past_the_gate_takes_no_answer(self):
@@ -306,7 +340,7 @@ class Open(Dispatch):
         seq = self.send(url, {'q': 'q1', 'type': 'answer', 'kind': 'accept', 'option': 'A'})
         st = self.wait_handled(url, seq)
         self.assertEqual(st['questions'][0]['status'], 'answered', st)
-        self.assertEqual(self.calls('ship'), [['ship', 'merge', '12', '--commit', HEAD1, '--repo', REPO]])
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [['gh', 'pr', 'merge', '12', '-R', REPO, '--merge']])
 
     def test_a_comment_is_sent_to_the_primary_thread_and_its_reply_shows_on_the_page(self):
         url = self.serve()

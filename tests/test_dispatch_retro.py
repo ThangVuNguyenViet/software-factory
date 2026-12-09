@@ -80,9 +80,27 @@ class Friction(unittest.TestCase):
         c = lambda t: [{'body': t}]
         self.assertEqual(retro.friction(c('dispatch: merge-gate -> build: x')), ['sent back at the merge gate'])
         self.assertEqual(retro.friction(c('dispatch: verify -> build: x')), ['failed verify'])
-        self.assertEqual(retro.friction(c('Critic: Must-Fix 1')), ['critic Must-Fix'])
+        self.assertEqual(retro.friction(c('<!-- dispatch:should-fix {"sha": "x", "pr": "12", "head": null, "items": [], "must_fix": 1} -->')),
+                         ['critic Must-Fix'])
         self.assertEqual(retro.friction([], labelled=True), ['friction label'])
         self.assertEqual(retro.friction(c('dispatch: build -> verify: ok')), [])
+
+    def test_words_about_must_fix_in_a_comment_are_not_a_critic_must_fix(self):
+        # sf#918: a state comment saying the critic approved with "no Must-Fix" was read as a Must-Fix
+        c = lambda t: [{'body': t}]
+        self.assertEqual(retro.friction(c('Done: critic approved eaa140b0, no Must-Fix; 3 Should-Fix recorded')), [])
+        self.assertEqual(retro.friction(c('<!-- dispatch:should-fix {"sha": "x", "pr": "12", "head": null, "items": [], "must_fix": 0} -->')), [])
+
+    def test_a_critic_must_fix_alone_starts_no_retro_but_rides_along_with_real_friction(self):
+        """Owner, 7 Dec 2026: 15 of 22 retros came only from a critic Must-Fix, which is the critic doing its job; a retro is for work
+        that slipped past it. The Must-Fix still names itself when another reason starts the retro, and the sample still applies."""
+        from types import SimpleNamespace as T
+        base = dict(retro=False, artifacts={'pr': '7'})
+        never = next(f'acme/app#{n}' for n in range(1, 100) if not retro.sampled(f'acme/app#{n}', 5))
+        self.assertEqual(retro.decide(T(id=never, friction=['critic Must-Fix'], **base), 5), (False, ''))
+        self.assertEqual(retro.decide(T(id=never, friction=['sent back at the merge gate', 'critic Must-Fix'], **base), 5),
+                         (True, 'friction: sent back at the merge gate, critic Must-Fix'))
+        self.assertEqual(retro.decide(T(id=never, friction=['friction label'], **base), 5), (True, 'friction: friction label'))
 
     def test_the_pick_is_stable(self):
         self.assertEqual(retro.sampled('acme/app#3', 5), retro.sampled('acme/app#3', 5))

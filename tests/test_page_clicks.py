@@ -5,6 +5,7 @@ import json
 import os
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -51,7 +52,7 @@ class TickBackstop(Gate):
                                            'head': HEAD1, 'page': str(page), 'session': str(session)}))
         save_click(session, 1, MERGE)
         done = self.run_cli('tick')
-        self.assertEqual(self.calls('ship'), [['ship', 'merge', '12', '--commit', HEAD1, '--repo', REPO]], done.stderr)
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [['gh', 'pr', 'merge', '12', '-R', REPO, '--merge']], done.stderr)
         st = reviewsession.read_state(session)
         self.assertEqual(st['agent']['handled'], 1)
         self.assertEqual(st['questions'][0]['status'], 'answered')
@@ -70,7 +71,7 @@ class FromBefore717(Gate):
                                            'head': HEAD1, 'page': str(page)}))
         save_click(session, 1, MERGE)
         done = self.run_cli('tick')
-        self.assertEqual(self.calls('ship'), [['ship', 'merge', '12', '--commit', HEAD1, '--repo', REPO]], done.stderr)
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [['gh', 'pr', 'merge', '12', '-R', REPO, '--merge']], done.stderr)
         self.assertEqual(reviewsession.read_state(session)['agent']['handled'], 1)
         self.assertIsNotNone(listener.wait(timeout=5))      # stopped: two handlers never race on one session
 
@@ -116,11 +117,11 @@ class Hook(Gate):
         end, st = time.time() + 20, {}
         while time.time() < end:
             st = json.loads(urllib.request.urlopen(url + 'state').read())
-            if st['agent']['handled'] >= out['seq'] and self.calls('ship'):
+            if st['agent']['handled'] >= out['seq'] and self.calls('gh', 'pr', 'merge'):
                 break
             time.sleep(0.2)
         self.assertEqual(st['agent']['handled'], out['seq'])
-        self.assertEqual(self.calls('ship'), [['ship', 'merge', '12', '--commit', HEAD1, '--repo', REPO]])
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [['gh', 'pr', 'merge', '12', '-R', REPO, '--merge']])
         self.assertTrue(st.get('handler'))      # the page shows Saved / Handled, never "listening"
 
 
@@ -169,7 +170,8 @@ class DeadServer(Gate):
         self.assertNotEqual(got['server_pid'], first['server_pid'])
         self.assertIn('questions', json.loads(urllib.request.urlopen(got['url'] + 'state', timeout=5).read()))
 
-class Pending(unittest.TestCase):
+
+class PendingSession(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
         page = self.dir / 'page'
@@ -182,6 +184,8 @@ class Pending(unittest.TestCase):
         self.answers.append(choice)
         return {'ok': True, 'message': 'Merging.'}
 
+
+class Pending(PendingSession):
     def test_a_second_click_after_the_answer_changes_nothing(self):
         save_click(self.session, 1, MERGE)
         save_click(self.session, 2, {'q': 'q1', 'type': 'answer', 'kind': 'option', 'option': 'C'})
@@ -194,7 +198,7 @@ class Pending(unittest.TestCase):
         self.assertEqual(st['finished']['note'], 'Merging.')
 
 
-class OneWriter(Pending):
+class ReplySyncLock(PendingSession):
     """Critic of #732: the tick's reply sync wrote state.json outside the session lock, so a hook's answer written in between was lost
     and the click handled again."""
     def test_replies_wait_for_the_session_lock_and_never_overwrite_the_answer(self):
@@ -233,6 +237,92 @@ class AskBackstop(unittest.TestCase):
         askgrill.pump(state, ask, on)
         self.assertEqual(got, [(ask['id'], 'Go')])
         self.assertEqual(reviewsession.read_state(session)['agent']['handled'], 2)
+
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def child(code: str) -> subprocess.Popen:
+    """Another process on the same session: the tick, a hold, a reply (pipes for stdin and stdout)."""
+    return subprocess.Popen([sys.executable, '-c', f'import sys; sys.path.insert(0, {str(ROOT)!r})\n{code}'], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, text=True)
+
+
+class OneWriter(unittest.TestCase):
+    """sf#755 (ADR 0034): a page session's state.json has one writer, reviewsession.patch_state, and it takes the session lock itself.
+    On #717 two actors wrote the file and only one took the lock; a stale copy written back loses the answer, and the next pass carries
+    the Merge out again."""
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        page = self.root / 'page'
+        page.mkdir()
+        (page / 'index.html').write_text('<html>review</html>')
+        self.session = reviewsession.create(self.root, SimpleNamespace(repo=REPO, number=7, title='Add the thing', artifacts={'pr': '12'}),
+                                            page, HEAD1)
+        self.thread = self.root / 'thread.json'
+
+    def test_a_write_from_another_process_never_loses_the_owners_answer(self):
+        # the other process (the tick holding the page for an update with main) reads state.json, then waits inside its write
+        other = child(f'''from pathlib import Path
+from dispatcher import reviewsession
+def fn(st):
+    st['intent'] = 'Updating with main'
+    print('inside', flush=True)
+    sys.stdin.readline()
+reviewsession.patch_state(Path({str(self.session)!r}), fn)''')
+        self.addCleanup(other.kill)
+        self.assertEqual(other.stdout.readline().strip(), 'inside')
+        save_click(self.session, 1, MERGE)
+        carried = []
+
+        def merge(choice, note):
+            carried.append(choice)
+            return {'ok': True, 'message': 'Merging.'}
+        reviewsession.handle_pending(self.session, self.thread, merge, lambda a, t: {'ok': True}, wait=False)   # the page's hook
+        other.stdin.write('go\n')
+        other.stdin.flush()
+        self.assertEqual(other.wait(timeout=20), 0)
+        reviewsession.handle_pending(self.session, self.thread, merge, lambda a, t: {'ok': True})              # the tick's backstop
+        st = reviewsession.read_state(self.session)
+        self.assertEqual(carried, ['merge'])                 # carried out once
+        self.assertEqual((st['questions'][0]['status'], st['agent']['handled'], st['intent']), ('answered', 1, 'Updating with main'))
+
+    def test_a_write_inside_the_session_lock_does_not_wait_on_itself(self):
+        # bin/dispatch review-reply: a worker's reply is written and synced while the reply holds the lock
+        nested = child(f'''from pathlib import Path
+from dispatcher import reviewsession
+s = Path({str(self.session)!r})
+with reviewsession.session_lock(s):
+    reviewsession.thread_add(s / 'thread.json', 'worker', 'Done, pushed.')
+    reviewsession.sync_thread(s, s / 'thread.json')
+    reviewsession.patch_state(s, lambda st: st.__setitem__('intent', 'replied'))
+print('ok', flush=True)''')
+        self.addCleanup(nested.kill)
+        try:
+            out, _ = nested.communicate(timeout=20)
+        except subprocess.TimeoutExpired:
+            self.fail('patch_state inside session_lock waited on its own lock')
+        self.assertEqual(out.strip(), 'ok')
+        st = reviewsession.read_state(self.session)
+        self.assertEqual((st['intent'], [m['text'] for m in st['questions'][0]['thread']]), ('replied', ['Done, pushed.']))
+
+
+class AskOpenedMark(unittest.TestCase):
+    """sf#755: the tick opens an ask's page from the copy it read, and its "opened" mark must not write back that copy over an answer
+    the page's hook saved meanwhile (the hook and the tick are separate processes since ADR 0033)."""
+    def test_the_ticks_opened_mark_keeps_an_answer_saved_meanwhile(self):
+        state = Path(tempfile.mkdtemp())
+        ask = askpage.create(state, 'k', 'ask', 'Ship it?', askpage.options_of(['Go | ship', 'Hold']), 'context', 'a/b#1', 'T')
+        code = f'''from dispatcher import askpage
+askpage.mark_answered({str(state)!r}, {ask["id"]!r}, 'Go')'''
+
+        def chrome(url):        # while Chrome opens the page, the owner answers it and the hook records the answer
+            done = child(code)
+            done.communicate(timeout=20)
+        with mock.patch.object(askpage, 'ensure_server', lambda state, argv, wait=10.0: 'http://localhost:9/t/'):
+            askpage.attend(state, ['true'], now=1_000_000.0, opener=chrome)
+        got = askpage.load(state, ask['id'])
+        self.assertEqual(((got['answered'] or {}).get('label'), got['opened']), ('Go', 1_000_000.0))
 
 
 if __name__ == '__main__':

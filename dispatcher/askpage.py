@@ -9,6 +9,7 @@ serves the list at / and redirects /ask/<id> to the ask's grill-with-ui page, wh
 saved click; that and the tick's backstop call the dispatcher's own handler (`answer_ask` in bin/dispatch)."""
 from __future__ import annotations
 
+import fcntl
 import html
 import json
 import os
@@ -21,12 +22,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import askgrill, focus, proc
+from . import askgrill, focus, proc, reviewsession
 
 LONG_WAIT = 3600            # an ask opened and not answered after this long is listed as over an hour
 REOPEN_EVERY = 24 * 3600    # the waiting list opens itself again this often while anything waits
 HELD = ('Hold',)      # the one answer after which the same key is not asked again until the task changes
-_LOCK = threading.Lock()
+_LOCK = threading.RLock()     # this process's threads; _update adds a file lock the hook and the tick share
 
 
 def _dir(state) -> Path:
@@ -58,12 +59,28 @@ def all_asks(state) -> list:
     return out
 
 
-def _save(state, ask: dict) -> None:
+def _write(state, ask: dict) -> None:
     p = path(state, ask['id'])
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix('.tmp')
+    tmp = p.with_name(f'{p.stem}.{os.getpid()}.tmp')
     tmp.write_text(json.dumps(ask, indent=1, sort_keys=True) + '\n')
     tmp.replace(p)
+
+
+def _update(state, ask_id: str, fn: Callable[[dict], Optional[bool]]) -> Optional[dict]:
+    """The one writer of an existing ask file (ADR 0034): under a lock the page's hook and the tick share (<asks>/<id>.lock), re-read
+    the file, apply fn and write it back, so a stale copy never overwrites an answer saved meanwhile. fn returning False leaves the file
+    as it is. Returns the ask as written, or None when there is no such ask or fn changed nothing."""
+    with _LOCK:
+        lock = _dir(state) / f'{ask_id}.lock'
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        with open(lock, 'w') as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            ask = load(state, ask_id)
+            if ask is None or fn(ask) is False:
+                return None
+            _write(state, ask)
+            return ask
 
 
 ELSEWHERE = 'Answered elsewhere'      # the dispatcher's own close, never the owner's answer
@@ -83,14 +100,16 @@ def create(state, key: str, kind: str, question: str, options: list, context: st
             if last['answered'].get('label') == ELSEWHERE:
                 # the dispatcher closed it, not the owner (a stale read, carehub#1158 on 5 Dec 2026): one gate, one ask; the same page
                 # comes back instead of a second one
-                last = {**last, 'answered': None, 'reopened': (last.get('reopened') or 0) + 1}
-                _save(state, last)
-                return last
+                def reopen(a):
+                    if (a.get('answered') or {}).get('label') != ELSEWHERE:
+                        return False            # answered by the owner meanwhile
+                    a['answered'], a['reopened'] = None, (a.get('reopened') or 0) + 1
+                return _update(state, last['id'], reopen)
         now = now or time.time()
         ask = {'id': f'{_slug(key)}-{int(now)}-{secrets.token_hex(3)}', 'key': key, 'kind': kind, 'task': task, 'title': title, 'question': question, 'context': context,
                'options': options, 'recommended': recommended, 'free_text': free_text, 'links': links or [], 'created': now,
                'opened': None, 'answered': None, **(extra or {})}
-        _save(state, ask)
+        _write(state, ask)          # a new id: no other writer has it yet
         return ask
 
 
@@ -124,12 +143,13 @@ def release(ask_id: str) -> None:
 
 
 def mark_answered(state, ask_id: str, label: str, text: str = '', now: Optional[float] = None) -> Optional[dict]:
-    with _LOCK:
-        ask = load(state, ask_id)
-        if ask is None or ask.get('answered'):
-            return None
-        ask['answered'] = {'label': label, 'text': text, 'at': now or time.time()}
-        _save(state, ask)
+    def answer(a):
+        if a.get('answered'):
+            return False
+        a['answered'] = {'label': label, 'text': text, 'at': now or time.time()}
+    ask = _update(state, ask_id, answer)
+    if ask is None:
+        return None
     if text:            # the owner's own words are feedback (dispatcher/feedback.py); a bare option pick is not
         from . import feedback
         feedback.record(state, f'ask:{ask.get("kind") or "ask"}', f'{label}: {text}', task=ask.get('task'), now=now)
@@ -137,8 +157,10 @@ def mark_answered(state, ask_id: str, label: str, text: str = '', now: Optional[
 
 
 def mark_opened(state, ask: dict, now: Optional[float] = None) -> None:
-    ask['opened'] = now or time.time()
-    _save(state, ask)
+    """The tick opened the ask's page: only `opened` is written, on the file as it is now, never the copy the tick read before."""
+    when = now or time.time()
+    ask['opened'] = when
+    _update(state, ask['id'], lambda a: a.__setitem__('opened', when))
 
 
 def resolve_for(state, key_prefix: str, label: str = 'Answered elsewhere') -> None:
@@ -220,9 +242,11 @@ def waiting(state, now: Optional[float] = None) -> dict:
     except (OSError, ValueError):
         gate = []
     items = [{'key': i['key'], 'title': i.get('title', ''), 'what': i.get('what', ''), 'url': i.get('url', ''), 'since': i.get('since', now),
-              'reachable': i.get('reachable', True)} for i in gate]
+              'reachable': i.get('reachable', True), **({'session': i['session']} if i.get('session') else {}),
+              **({'kind': i['kind'], 'task': i.get('task')} if i.get('kind') else {})} for i in gate]   # a stuck line goes on its task's item (sf#898)
     for r in open_pages(state):
-        items.append({'key': r['key'], 'title': r.get('title', ''), 'what': r.get('what', ''), 'url': r.get('url', ''), 'since': r.get('since', now)})
+        items.append({'key': r['key'], 'title': r.get('title', ''), 'what': r.get('what', ''), 'url': r.get('url', ''), 'since': r.get('since', now),
+                      **({'session': r['session']} if r.get('session') else {})})
     for a in open_asks(state):
         items.append({'key': a['id'], 'title': a.get('title') or a['question'], 'what': a['question'], 'url': f'ask/{a["id"]}',
                       'since': a.get('opened') or a['created'], 'ask': True})
@@ -254,8 +278,9 @@ def render_list(data: dict, now: Optional[float] = None) -> str:
         age = int((now - i['since']) // 60)
         wait = f'{age // 60} h {age % 60} min' if age >= 60 else f'{age} min'
         link = i['url']
+        title = f'<a href="{e(link)}">{e(i["title"])}</a>' if link else e(i['title'])     # a machine outage has no page (sf#731)
         down = '' if i.get('reachable', True) else '; its machine is not answering, the page comes back when it does'
-        return f'<li><a href="{e(link)}">{e(i["title"])}</a>: {e(i["what"])} <small>(waiting {wait}{down})</small></li>'
+        return f'<li>{title}: {e(i["what"])} <small>(waiting {wait}{down})</small></li>'
     long_keys = {i['key'] for i in data['long']}
     fresh = [i for i in data['items'] if i['key'] not in long_keys]
     out = f'<!doctype html><html class="grill-base"><meta charset="utf-8"><title>Waiting on you</title>{STYLE}<h1>Waiting on you</h1>'
@@ -309,6 +334,19 @@ class AskServer:
                 if rel == 'weekly':         # sf#652: the weekly metrics page (dispatcher/weekly.py)
                     page = Path(outer.state) / 'weekly' / 'index.html'
                     return self._send(200, page.read_bytes()) if page.is_file() else self._send(404, b'no weekly page yet', 'text/plain')
+                if rel.startswith('page/'):     # a Needs-you link: the page served again when its server stopped (9 Dec 2026)
+                    session = reviewsession.resolve(outer.state, rel[len('page/'):])
+                    if session is None:
+                        return self._send(404, b'not found', 'text/plain')
+                    try:
+                        to = reviewsession.revive(session)
+                    except (RuntimeError, OSError, ValueError, KeyError) as err:
+                        return self._send(503, f'The page did not start: {err}'.encode(), 'text/plain; charset=utf-8')
+                    self.send_response(302)
+                    self.send_header('location', to)
+                    self.send_header('content-length', '0')
+                    self.end_headers()
+                    return
                 m = re.fullmatch(r'ask/([\w-]+)', rel)
                 ask = load(outer.state, m.group(1)) if m else None
                 if ask is None:

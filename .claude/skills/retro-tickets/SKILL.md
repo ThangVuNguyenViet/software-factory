@@ -23,7 +23,6 @@ For any retro about cost, time, waiting or tokens, read these before any transcr
 - **Cost, across every session.** Read Pi's session files with `$SF/bin/loop pi-cost <resumeId>` (tokens by model) and `orca orchestration task-list` / `run-list` (each run's task and state). `$SF/bin/ship runs` lists the detached ship runs.
 - **The procedure that started each run.** These are the places that call `bin/ship gate`. For each gate run you counted, find the line that fired it and ask why it fires, not only how to make it cheaper.
   - `$SF/bin/ship`: `gate()`, the tree cache and the change-id carry
-  - `$SF/libexec/ship-merge`
   - the project's own `scripts/ship/`, if it has one
 - **Then the transcripts, across sessions.** Look in `~/.claude/projects/*/*.jsonl` or the session search tool. Count each restart with its cause. Never count restarts in only one session.
 

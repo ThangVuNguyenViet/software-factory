@@ -19,3 +19,12 @@ Code checks only facts, from git (`bin/dispatch test-evidence`, `dispatcher/redc
 The critic judges what code cannot, with the rubric in `sdlc/roles/review.md` (the useless classes, each a Must-Fix) and the code-review skill on both axes. The review page shows a Red panel per slice (test, failing line at its commit, passing at head) and the verification or formal run when there is one. Whether a ticket needs a verification run or a formal model is a judgement the design session writes in the design doc; no code rule.
 
 **Not decided here.** Deleting our own useless tests: `~/tmp/god-finish/useless-tests-audit.md` lists them with evidence, and nothing is deleted before the owner sees it.
+
+## Amended 7 Dec 2026: a time-out is no answer (sf#809)
+
+Owner, 7 Dec 2026, on the sf#809 design session (accepted every recommendation). A Red test that hits its time limit, at its commit
+or at the head, is neither red evidence nor "fails at the head": the check runs it once more on the first quieter machine (the gate's
+re-run, ADR 0035 item 9, sf#798), and a second time-out, or no machine that allows, is a problem named as a time-out that never sends
+the PR back to its implementor. Every run the check starts is in its own process group, stopped whole at the limit (ADR 0035 item 1).
+Rejected: a "not checked" note (a PR could merge with a Red test nobody saw fail); a re-run on the same machine (still busy); no
+automatic re-run (an agent must remember it).

@@ -80,7 +80,7 @@ class Route(Dispatch):
         self.assertEqual(again.returncode, 0, again.stderr)
         rows = route.load(self.home)
         self.assertEqual(rows[-1]['redirect_of'], first['route'])
-        self.assertEqual(route.stats(self.home), {'routed_to_open_session': 1, 'new_session': 1, 'redirected_by_owner': 1})
+        self.assertEqual(route.stats(self.home), {'routed_to_open_session': 1, 'new_session': 1, 'redirected_by_owner': 1, 'adhoc': 0})
 
     def test_the_replay_asks_each_decision_again_and_the_owners_redirect_is_the_right_answer(self):
         self.seeded()
@@ -93,6 +93,19 @@ class Route(Dispatch):
         (self.root / 'gh.json').write_text(json.dumps(db))
         got = json.loads(self.run_cli('replay-routes').stdout)
         self.assertEqual(got['new'], {'cases': 1, 'right': 1, 'misses': []})
+
+    def test_ad_hoc_work_is_only_recorded_no_issue_no_session_no_send(self):
+        """Owner, 7 Dec 2026: work no ticket fits (a check, ops, a readiness look) is ad hoc; GOD records where it went and why."""
+        self.seeded()
+        before = json.dumps(self.db()['issues'])
+        done = self.run_cli('route', 'Is carehub ready to send to users?', '--repo', REPO, '--to', 'adhoc', '--why', 'a readiness check',
+                            '--from', 'GOD chat')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue(json.loads(done.stdout)['ok'])
+        self.assertEqual(json.dumps(self.db()['issues']), before)
+        self.assertEqual(self.calls('orca', 'orchestration', 'send'), [])
+        self.assertEqual([(r['to'], r['why']) for r in route.load(self.home)], [('adhoc', 'a readiness check')])
+        self.assertEqual(route.stats(self.home), {'routed_to_open_session': 0, 'new_session': 0, 'redirected_by_owner': 0, 'adhoc': 1})
 
     def test_routing_to_a_task_with_no_open_design_session_is_refused(self):
         self.seeded()
