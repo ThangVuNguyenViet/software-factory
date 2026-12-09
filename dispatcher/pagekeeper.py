@@ -71,7 +71,8 @@ def _port(url: str) -> Optional[int]:
 
 def serve_here(session: str, port: int) -> None:
     """`server.mjs serve --detach` on the Mac in its own session: it outlives this tick and any terminal."""
-    env = {k: v for k, v in os.environ.items() if k not in ('ORCA_TERMINAL_HANDLE', 'ORCA_ENVIRONMENT')}   # the page's Open-in-Orca stays the worker's
+    from . import host
+    env = host.server_env()   # the page's Open-in-Orca stays the worker's, and the server never speaks as this session
     subprocess.run([reviewsession.node(), str(reviewsession.grill_home() / 'server.mjs'), 'serve', '--session', session, '--port', str(port), '--detach'],
                    stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False, timeout=30, env=env, start_new_session=True)
 

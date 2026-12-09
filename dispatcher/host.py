@@ -30,6 +30,20 @@ def wake(state: Path) -> None:
     (Path(state) / WAKE).write_text(f'{time.time()} {os.getpid()}\n')
 
 
+# The variables by which Orca names the calling session. A server the dispatcher leaves running (the ask page server, the grill and
+# review page servers) must not carry them: it would speak as whichever session happened to start it, often a worker, and Orca refuses a
+# worker's run-use on its own Run (worker_cannot_coordinate_own_run). That is how the owner's answers on ask pages never reached their
+# workers from 7 to 9 Dec 2026 (carehub#1158, #1212, #1301, paino#174: the answer comment posted, the send refused, the ask then closed
+# as "Answered elsewhere"). Without them the server speaks as GOD's bot (workers._caller), which Orca accepts.
+SESSION_IDENTITY = ('ORCA_TERMINAL_HANDLE', 'ORCA_AGENT_SESSION_ID', 'ORCA_AGENT_SESSION_SPAWN_TOKEN', 'ORCA_STRUCTURED_SESSION',
+                    'ORCA_PI_STATUS_OWNED', 'ORCA_ENVIRONMENT')
+
+
+def server_env(base=None) -> dict:
+    """This process's environment without the calling Orca session's identity: for every long-lived server it starts."""
+    return {k: v for k, v in (os.environ if base is None else base).items() if k not in SESSION_IDENTITY}
+
+
 def in_orca() -> bool:
     """Inside an Orca terminal or agent session: Orca lets this process coordinate a Run. Outside (the page server's hook, a shell,
     launchd) Orca refuses run-use (stable_pane_required), so only the loop ticks (sf#807)."""

@@ -523,5 +523,72 @@ class DispatcherHolds(unittest.TestCase):
             self.assertNotIn(str(session), remote)
 
 
+class Critics(Fixture):
+    """9 Dec 2026: a critic leaves its review-manifest.json and evidence uncommitted, often on a detached head, so every critic workspace
+    was refused and its Orca chat stayed listed as done. A critic of a merged or closed PR goes, its report saved; of an open PR it stays."""
+
+    def setUp(self):
+        super().setUp()
+        # pr view N --json state: MERGED for N in $MERGED_PRS, CLOSED in $CLOSED_PRS, an error in $FAIL_PRS, else OPEN
+        self.gh.write_text('#!/bin/sh\n'
+                           'if [ "$1" = pr ] && [ "$2" = view ]; then\n'
+                           '  for n in $FAIL_PRS; do [ "$n" = "$3" ] && exit 1; done\n'
+                           '  for n in $MERGED_PRS; do [ "$n" = "$3" ] && { echo \'{"state":"MERGED"}\'; exit 0; }; done\n'
+                           '  for n in $CLOSED_PRS; do [ "$n" = "$3" ] && { echo \'{"state":"CLOSED"}\'; exit 0; }; done\n'
+                           '  echo \'{"state":"OPEN"}\'; exit 0\n'
+                           'fi\n'
+                           'echo "[]"\n')
+
+    def critic(self, pr, detached=True):
+        path = Path(self.tmp.name) / f'critic-{pr}-abc1234'
+        git(self.repo, 'worktree', 'add', *(['--detach'] if detached else ['-b', f'critic-{pr}-abc1234']), str(path))
+        (path / 'review-manifest.json').write_text('{"verdict": "approve"}')
+        (path / 'evidence').mkdir()
+        (path / 'evidence' / 'run.log').write_text('22 passed')
+        return path
+
+    def cap(self, **prs):
+        keep = Path(self.tmp.name) / 'leftovers'
+        env = self.env(**{k.upper(): v for k, v in prs.items()})
+        out = subprocess.run([sys.executable, str(WT_CAP), '--repo', str(self.repo), '--save-leftovers', str(keep)], capture_output=True,
+                             text=True, env=env).stdout
+        return out, keep
+
+    def test_a_critic_of_a_merged_pr_goes_and_its_report_is_kept(self):
+        p = self.critic(856)
+        out, keep = self.cap(merged_prs='856')
+        self.assertFalse(p.exists(), out)
+        patch = next(keep.glob('detached-critic-856-abc1234-*.patch')).read_text()
+        self.assertIn('"verdict": "approve"', patch)
+        self.assertIn('22 passed', patch)
+
+    def test_a_critic_of_a_closed_pr_goes_even_with_commits_on_no_remote(self):
+        p = self.critic(857, detached=False)
+        git(p, 'add', '.')
+        git(p, 'commit', '-m', 'critic notes')
+        out, keep = self.cap(closed_prs='857')
+        self.assertFalse(p.exists(), out)
+        self.assertTrue(list(keep.glob('critic-857-abc1234-*.bundle')))
+
+    def test_a_critic_of_an_open_pr_stays(self):
+        p = self.critic(858)
+        out, _ = self.cap()
+        self.assertTrue(p.exists())
+        self.assertIn('critic of open PR #858', out)
+
+    def test_a_critic_whose_pr_cannot_be_read_stays(self):
+        p = self.critic(859)
+        out, _ = self.cap(fail_prs='859')
+        self.assertTrue(p.exists())
+        self.assertIn('PR state unknown', out)
+
+    def test_without_save_leftovers_a_finished_critic_stays(self):
+        p = self.critic(860)
+        out = subprocess.run([sys.executable, str(WT_CAP), '--repo', str(self.repo)], capture_output=True, text=True,
+                             env=self.env(MERGED_PRS='860')).stdout
+        self.assertTrue(p.exists())
+        self.assertIn('no --save-leftovers', out)
+
+
 if __name__ == '__main__':
     unittest.main()

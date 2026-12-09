@@ -453,7 +453,8 @@ def ensure_server(state, argv: list, wait: float = 10.0) -> str:
                 pass
         info.unlink(missing_ok=True)
     Path(state).mkdir(parents=True, exist_ok=True)
-    subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    from . import host     # never the starting session's Orca identity (host.SESSION_IDENTITY): the server speaks as GOD's bot
+    subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=host.server_env())
     end = time.time() + wait
     while time.time() < end:
         if info.exists():
