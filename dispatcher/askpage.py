@@ -164,13 +164,6 @@ def mark_opened(state, ask: dict, now: Optional[float] = None) -> None:
     _update(state, ask['id'], lambda a: a.__setitem__('opened', when))
 
 
-def resolve_for(state, key_prefix: str, label: str = 'Answered elsewhere') -> None:
-    """A decision that was answered somewhere else (the task moved on, the stop was lifted): its open ask is closed."""
-    for a in open_asks(state):
-        if a.get('key', '').startswith(key_prefix):
-            mark_answered(state, a['id'], label)
-
-
 # ---- the waiting list ------------------------------------------------------------------------------------------------------------
 
 def waiting_file(state) -> Path:
