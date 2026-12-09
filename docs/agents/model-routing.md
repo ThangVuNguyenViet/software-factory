@@ -10,6 +10,16 @@ Which model a Pi agent runs on. Every model id is `anthropic/<model>`, served th
 | Fable (`anthropic/claude-fable-5-2`) | code-heavy animation only (`dispatcher.yaml` `roles.animation`) |
 | Antigravity (`--agent antigravity --model gemini-4-hydrogen-high`) | research and scouting, on the Mac (owner, 6 Dec 2026) |
 
+Claude models have one name in Pi: `anthropic/<model>` (owner, 9 Dec 2026). `claude-code/` and `cliproxy/` were the same local proxy
+under other names; `bin/sf-install` folds them into `anthropic` on every machine (`dispatcher/install.py`, `pi_provider_items`), and
+`hooks/pi/one-anthropic.ts` resumes a chat saved on an old name on the same model under `anthropic/`.
+
+**Claude goes only through the local proxy; never add Claude accounts to Pi itself** (owner, 9 Dec 2026). CLIProxyAPI on
+127.0.0.1:8317 holds every Claude login and picks between them; it is the only Claude multilogin. Add an account with
+`cliproxyapi -claude-login` on the Mac; the sync copies it to the VMs. A Claude login in Pi (`/login`, or a `/multilogin` account in
+pi-multiprovider) wins over the proxy key and the proxy answers 401 Invalid API key (the Mac, 9 Dec 14:00 to 14:14). `pi/one-provider`
+removes any such login on every machine (sf-install).
+
 The pi-subagents roles are pinned in `~/.pi/agent/settings.json` `subagents.agentOverrides` (`reviewer` is Opus). Name the model when starting a worker (`orca orchestration worker-start --agent pi --model anthropic/<model>`) and say why in its brief.
 
 ## Measuring
