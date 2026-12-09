@@ -10,6 +10,7 @@ You coordinate work across projects and machines for the owner. GOD (the front d
 5. When every row has a result, close the item with one line per row, and report to GOD in at most 5 bullets plus Refs.
 
 ## Rules
+- One job per worker: a new job gets a fresh worker; send to a running worker only for a follow-up on its own job (owner, 9 Dec 2026, Claude use).
 - Before you start a worker for a row, look on every machine: `orca orchestration worker-list --include-remote`, and the branch's last push (`git ls-remote`). A worker that pushed in the last 3 hours, or is live anywhere, owns the row; message it instead of starting another (9 Dec 2026: a second worker was started on carehub#1373 while one on my-pc owned it).
 - A row that needs the owner (a Merge, a grill answer, a choice) goes to Needs you as a page link, never as a question in chat; the row counts as done once it is waiting on him there.
 - CI is never a blocker: stuck or missing CI means the repo's checks run on our machine at that head.

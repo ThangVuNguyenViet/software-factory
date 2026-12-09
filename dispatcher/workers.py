@@ -542,7 +542,8 @@ def _caller(cmd) -> list:
         return []
     if os.environ.get('ORCA_AGENT_SESSION_ID') or os.environ.get('ORCA_TERMINAL_HANDLE'):
         return []
-    return ['--from', os.environ.get('DISPATCH_ORCA_FROM', 'bot:GOD')]
+    caller = os.environ.get('DISPATCH_ORCA_FROM', 'bot:GOD')
+    return ['--from', caller] if caller else []     # set and empty: the caller's own identity (a bare '--from ' was refused, 9 Dec 2026)
 
 
 # A machine's Orca runtime that does not answer the Mac (sf#731, ADR 0034): Orca's error codes, never the machine's name
