@@ -14,6 +14,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Optional
@@ -51,7 +52,7 @@ KEEPER = r'''<script>
       return new Response(JSON.stringify({ ok: true, seq: 0, queued: true }), { headers: { 'content-type': 'application/json' } });
     }
   };
-  const WHERE = { worker: 'reached the worker', handler: 'was carried out', 'handler-failed': 'is saved; it is handled on the next tick', 'the issue': 'is on the issue: no worker runs now, and the next worker on this task answers it first', Factory: 'went to Factory, since no worker runs now' };
+  const WHERE = { worker: 'reached the worker', handler: 'was carried out', 'the issue': 'is on the issue, and the worker on this task answers it first', Factory: 'went to Factory, since no worker runs now' };
   const say = (text) => { if (!document.body) return; let el = document.getElementById('keeper-said');
     if (!el) { el = document.createElement('div'); el.id = 'keeper-said';
       el.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:9999;max-width:420px;padding:10px 14px;border-radius:8px;font:14px system-ui;background:#1d3b5a;color:#fff;box-shadow:0 2px 8px #0004';
@@ -174,7 +175,15 @@ def _load(session: Session, name: str):
         return None
 
 
+_RECORD_LOCK = threading.Lock()
+
+
 def record(key: str, rec: Optional[dict] = None) -> dict:
+    with _RECORD_LOCK:
+        return _record(key, rec)
+
+
+def _record(key: str, rec: Optional[dict]) -> dict:
     """GOD's view of each page's last Send ({key: {seq, to, said, at, handled}}): the waiting list reads it, so an item clears on a
     page whose session is on another machine too."""
     try:
@@ -184,7 +193,7 @@ def record(key: str, rec: Optional[dict] = None) -> dict:
     if rec is not None:
         data[key] = {**data.get(key, {}), **rec}
         SENDS.parent.mkdir(parents=True, exist_ok=True)
-        tmp = SENDS.with_suffix('.tmp')
+        tmp = SENDS.with_suffix(f'.{os.getpid()}.{threading.get_ident()}.tmp')     # a delivery and a page's poll write it at once
         tmp.write_text(json.dumps(data, indent=1) + '\n')
         tmp.replace(SENDS)
     return data.get(key, {}) if key else data
@@ -358,8 +367,14 @@ def _deliver(session: Session, task: str, orca: str) -> Optional[dict]:
         # page hears back (owner, 9 Dec 2026); this server's own dispatcher runs it, whichever checkout recorded the hook
         argv = [sys.executable, str(Path(__file__).resolve().parent.parent / 'bin' / 'dispatch'), *argv[argv.index('--state'):]] \
             if '--state' in argv else argv
-        ran = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=600, env={**os.environ, 'GRILL_SESSION': str(session)})
-        to, address = 'handler' if ran.returncode == 0 else 'handler-failed', argv[0]     # the tick handles it again (handle_pending)
+        try:
+            ok = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=600,
+                                env={**os.environ, 'GRILL_SESSION': str(session)}).returncode == 0
+        except subprocess.TimeoutExpired:
+            ok = False
+        if not ok:      # not marked delivered: the minute loop runs the handler again; it acts on each seq once (agent.handled)
+            return {'seq': seq, 'to': 'handler-failed'}
+        to, address = 'handler', argv[0]
     else:
         st = _load(session, 'state.json') or {}
         agent = _load(session, 'orca.json') or {}

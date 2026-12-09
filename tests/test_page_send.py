@@ -84,6 +84,21 @@ class Send(unittest.TestCase):
         (call,) = self.on_issue()
         self.assertIn('only for new shops', ' '.join(call))
 
+    def test_a_handler_that_fails_runs_again_until_it_succeeds(self):
+        """A review or ask page's handler: a failure is not a delivery, so the minute loop hands the Send to it again (round 3, B1)."""
+        runs = self.root / 'runs'
+        hook = self.root / 'hook'
+        hook.write_text(f'#!{sys.executable}\nimport sys\nf = open({str(runs)!r}, "a+"); f.seek(0); n = len(f.read()); f.write("x")\n'
+                        'sys.exit(1 if n == 0 else 0)\n')
+        hook.chmod(0o755)
+        (self.session_dir / 'on-send.json').write_text(json.dumps({'argv': [str(hook)]}))
+        grillpages.save_send(self.session, [{'q': 'q1', 'type': 'thread', 'text': 'one more'}])
+        self.assertEqual(grillpages.deliver(self.session, 'a/b#7'), {'seq': 1, 'to': 'handler-failed'})
+        self.assertEqual(grillpages.delivered(self.session), 0)
+        self.assertEqual(grillpages.deliver(self.session, 'a/b#7')['to'], 'handler')
+        self.assertEqual((grillpages.delivered(self.session), runs.read_text()), (1, 'xx'))
+        self.assertIsNone(grillpages.deliver(self.session, 'a/b#7'))
+
     def test_the_page_says_where_his_send_went(self):
         grillpages.save_send(self.session, [{'q': 'q1', 'type': 'answer', 'kind': 'accept', 'option': 'A'}])
         st = json.loads(grillpages.state(self.session))
