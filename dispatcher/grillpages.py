@@ -60,8 +60,6 @@ KEEPER = r'''<script>
 SSH = ['ssh', '-o', 'ConnectTimeout=8', '-o', 'BatchMode=yes', '-o', 'ControlMaster=auto',
        '-o', 'ControlPath=~/.ssh/cm-factory-%r@%h:%p', '-o', 'ControlPersist=600']
 SENDS = Path(os.environ.get('GOD_HOME') or Path.home() / '.orca' / 'bots' / 'god') / 'page-sends.json'
-
-
 MIRROR = SENDS.parent / 'page-mirror'
 JOBS = None
 PULLED = {}         # copy folder -> when its last pull was queued (one at a time, at most every 10 seconds)
@@ -264,11 +262,12 @@ def file(session: Session, rel: str) -> Optional[tuple]:
     return (name, body) if body is not None else None
 
 
-def save_send(session: Session, actions: list) -> int:
-    seq = last_seq(session) + 1
+def save_send(session: Session, actions: list, send_id: str = '') -> int:
+    old = next((e for e in events(session) if send_id and e.get('type') == 'send' and e.get('id') == send_id), None)     # a retry
+    seq = int(old.get('seq') or 0) if old else last_seq(session) + 1   # keeps its seq (9 Dec 2026: one #1179 Send was saved 7 times)
     line = json.dumps({'type': 'send', 'seq': seq, 'at': time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime()), 'session': str(session),
-                       'actions': actions})
-    session.append('events.jsonl', line + '\n')
+                       **({'id': send_id} if send_id else {}), 'actions': actions})
+    if not old: session.append('events.jsonl', line + '\n')
     return seq
 
 

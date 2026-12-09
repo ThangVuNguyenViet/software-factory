@@ -288,7 +288,7 @@ class Handler(BaseHTTPRequestHandler):
             actions = data.get('actions')
             if not isinstance(actions, list) or not actions:
                 return self._send(400, b'{"error": "actions must be a non-empty array"}', 'application/json')
-            seq = g.save_send(session, actions)
+            seq = g.save_send(session, actions, data.get('id') or '')
             try:
                 got = g.deliver(session, ref)
             except Exception as err:    # noqa: BLE001 -- the Send is saved; the minute loop delivers it
