@@ -150,3 +150,17 @@ After two workspaces appeared for carehub-1179-prototype, the owner said "MUST B
 2. If the retry fails again (stop after the second failed retry): save the dead workspace's uncommitted and unpushed work to the task branch, pushed. Then remove the dead workspace and stop the dead dispatch. Then start one new worker on the same branch, on the least-loaded machine.
 3. A task and step never has two workspaces at once. If the save fails, nothing is removed, and the task goes to Needs you with the error.
 4. Every start for one issue and step goes through one Orca task, so Orca's own one-dispatch rules act as the lock.
+
+## Back to the 5-minute prompt cache (owner, 9 Dec 2026: "switch")
+On 4 Dec (item 179) every Pi session on the Mac and brother-vm was set to the 1-hour cache (`~/.pi/agent/extensions/cache-retention-long.ts`), because workers waited minutes to hours. The owner remembered that 1-hour cache writes cost more. They are priced at 2x the input price, against 1.25x for the 5-minute cache.
+
+Measured on 9 Dec over the Mac's sessions:
+- 54.9M tokens were written to the cache.
+- 26.3M tokens were read after more than 5 minutes idle. Only the 1-hour cache keeps those warm.
+- In base-input units that is 259M with the 1-hour cache and 248M with the 5-minute cache, so the 1-hour cache cost about 4% more.
+
+The case for it also ends here: workers are nudged within a minute of stopping (Orca's alert), one job per worker, and no session stays open.
+
+The extension is moved to `~/.pi/agent/extensions-disabled/` on both machines. Sessions started from now use 5 minutes. Correction to "Cutting Claude use": the earlier "the cache lasts about 5 minutes" was wrong while the 1-hour setting was on. Measured on the Mac on 9 Dec, the cache was warm after 5 to 15 minutes idle in 87% of turns, after 15 to 60 minutes in 61%, and after 60 minutes in none.
+
+The owner then decided against splitting by session kind (9 Dec 2026: "no split. KISS: 5m"). Every session on every machine uses the 5-minute cache, including his own chats. The 8 Dec study found the 1-hour cache cheaper only there (`~/tmp/god-cache-retro/results.md`).

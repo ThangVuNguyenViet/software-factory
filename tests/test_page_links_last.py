@@ -68,6 +68,24 @@ class Links(unittest.TestCase):
             self.assertEqual(reviewsession.reap(self.state, set(), now=1000.0 + reviewsession.REVIVE_KEEP + 1), [str(self.session)])
             kill.assert_called_once_with(4242, 15)
 
+    def test_a_page_an_open_item_links_is_never_reaped(self):
+        """Owner, 9 Dec 2026: "making sure that there is no one sweeping an on going in progress server"."""
+        (self.session / 'server.json').write_text(json.dumps({'url': 'http://127.0.0.1:5/', 'pid': 4242}))
+        with mock.patch.object(reviewsession, 'serves', return_value=4242), mock.patch.object(reviewsession.os, 'kill') as kill:
+            self.assertEqual(reviewsession.reap(self.state, set(), now=10 ** 10, linked={5}), [])
+            self.assertEqual(reviewsession.reap(self.state, set(), now=10 ** 10, linked={'*'}), [])
+            kill.assert_not_called()
+            self.assertEqual(reviewsession.reap(self.state, set(), now=10 ** 10, linked={6}), [str(self.session)])
+
+    def test_the_linked_ports_are_read_from_open_items_and_unknown_means_all(self):
+        items = {'result': {'items': [{'status': 'needs_you', 'question': 'Open in Chrome: http://localhost:40603/'},
+                                      {'status': 'done', 'question': 'Open in Chrome: http://127.0.0.1:7/'}]}}
+        ok = SimpleNamespace(stdout=json.dumps(items))
+        with mock.patch('subprocess.run', return_value=ok):
+            self.assertEqual(reviewsession.linked_ports(), {40603})
+        with mock.patch('subprocess.run', side_effect=OSError('no orca')):
+            self.assertEqual(reviewsession.linked_ports(), {'*'})
+
     def test_the_link_serves_a_stopped_page_again(self):
         """End to end with the real grill-with-ui server: nothing serves the session, the link brings it up and redirects to it."""
         if not (reviewsession.grill_home() / 'server.mjs').exists():
