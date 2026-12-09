@@ -215,6 +215,43 @@ def add_page(state, key: str, title: str, what: str, url: str, session: str, now
     return row
 
 
+def add_review_page(state, repo: str, pr: int, head: str, title: str, page_dir, grill_home=None) -> dict:
+    """A PR's review page (~/review-staging/<repo>-pr-<n>/) on the one page server: a grill-with-ui session with the one Merge / Send back /
+    Hold question, `review/` linked to the page, and the registration at /page/<repo>-pr-<n>/ (owner, 10 Dec 2026). #953, #996 and #1011
+    each had this done by hand because no code did it; this is that code."""
+    name = repo.split('/')[-1]
+    key = f'{name}-pr-{pr}'
+    page_dir = Path(page_dir).expanduser()
+    if not (page_dir / 'index.html').is_file():
+        raise FileNotFoundError(f'{page_dir}/index.html: build the review page first (/review-artifact)')
+    home = Path(grill_home) if grill_home else Path.home() / '.grill-with-ui' / 'sessions'
+    session = home / f'review-{key}-{head[:7]}'
+    session.mkdir(parents=True, exist_ok=True)
+    now = time.strftime('%Y-%m-%dT%H:%M:%S%z')
+    if not (session / 'state.json').exists():
+        question = {
+            'id': 'q1', 'round': 1, 'title': f'Merge PR #{pr}?', 'status': 'open',
+            'body': f'{title}\n\nThe review page is the head `{head[:7]}`. Your answer goes to the factory as your words: Merge merges this PR, '
+                    'Send back goes to the worker with your comments, Hold changes nothing.',
+            'rec': {'option': 'A', 'why': 'The page above is what the worker built for this head.'},
+            'options': [
+                {'k': 'A', 'text': '**Merge** this head.'},
+                {'k': 'B', 'text': '**Send back** to the worker with your comments.',
+                 'pickIf': 'something on the page is wrong or missing: write it in the discussion first, the worker gets every comment.'},
+                {'k': 'C', 'text': '**Hold** the PR.',
+                 'pickIf': 'you want to look again later: nothing merges and the worker is not told to change anything.'}],
+            'deps': [], 'thread': [], 'durable': False, 'updated': False}
+        (session / 'state.json').write_text(json.dumps({
+            'topic': f'Review: {title}', 'intent': '', 'doc': '', 'project': repo, 'created': now,
+            'agent': {'status': 'waiting', 'since': now, 'handled': 0}, 'terms': [],
+            'review': {'title': f'PR #{pr}', 'version': head[:8], 'at': now}, 'questions': [question]}, indent=2) + '\n')
+        (session / 'events.jsonl').touch()
+    link = session / 'review'
+    link.unlink(missing_ok=True)
+    link.symlink_to(page_dir.resolve())
+    return add_page(state, key, f'Merge {name} PR #{pr} at {head[:7]}', 'Merge, Send back or Hold', f'{PAGES}/page/{key}/', str(session))
+
+
 def open_pages(state) -> list:
     """The registered pages still waiting: the grill session exists and has not finished."""
     out = []

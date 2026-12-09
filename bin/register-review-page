@@ -1,0 +1,25 @@
+#!/usr/bin/env python3
+"""register-review-page <owner/repo> <pr> <head-sha> --title "<PR title>" [--dir ~/review-staging/<repo>-pr-<n>]
+
+Puts a PR's review page on the one page server: http://localhost:8765/page/<repo>-pr-<n>/ with Merge, Send back and Hold. It does not merge
+anything and posts nothing; the Orca item comment with the URL is the owner's bot's (GOD's chat)."""
+import argparse
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from dispatcher import askpage  # noqa: E402
+
+GOD = Path.home() / '.orca' / 'bots' / 'god'
+
+p = argparse.ArgumentParser()
+p.add_argument('repo')
+p.add_argument('pr', type=int)
+p.add_argument('head')
+p.add_argument('--title', required=True)
+p.add_argument('--dir', default='')
+a = p.parse_args()
+d = a.dir or Path.home() / 'review-staging' / f'{a.repo.split("/")[-1]}-pr-{a.pr}'
+row = askpage.add_review_page(GOD, a.repo, a.pr, a.head, a.title, d)
+print(row['url'])
