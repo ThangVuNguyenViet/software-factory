@@ -281,6 +281,31 @@ class Install(unittest.TestCase):
         self.assertEqual((god / 'bin' / 'mine.sh').read_text(), 'local only')
         self.assertNotIn('worker tools', self.run_install('--check').stdout)
 
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'a systemd user timer')
+    def test_one_install_puts_the_sweeps_timer_and_gods_worker_tools_on_a_machine_together(self):
+        """Joint (sf#790 with #697): brother-vm gets the sweep's timer (ADR 0035 item 7) and the gate GOD's queue runs (god/worker) from
+        the same sf-install, each fixed without undoing the other."""
+        worker = self.sf / 'god' / 'worker'
+        worker.mkdir(parents=True)
+        (worker / 'spawn-gate.sh').write_text('#!/bin/sh\nexit 0\n')
+        god = self.home / '.orca' / 'bots' / 'god'
+        (god / 'bin').mkdir(parents=True)
+        enabled = self.home / 'timer-enabled'
+        (self.bin / 'systemctl').write_text(f'#!/bin/sh\ncase "$*" in *is-enabled*) [ -e {enabled} ]; exit $? ;; *enable*) touch {enabled} ;; esac\n')
+        (self.bin / 'systemctl').chmod(0o755)
+        check = self.run_install('--check').stdout
+        self.assertIn('drift: sweep timer: missing', check)
+        self.assertIn("drift: GOD's worker tools", check)
+        fixed = self.run_install().stdout
+        self.assertIn('fixed: sweep timer', fixed)
+        self.assertIn("fixed: GOD's worker tools", fixed)
+        unit = self.home / '.config' / 'systemd' / 'user' / 'sf-sweep.service'
+        self.assertIn(f'{self.sf}/bin/dispatch sweep', unit.read_text())
+        self.assertEqual((god / 'bin' / 'spawn-gate.sh').read_text(), '#!/bin/sh\nexit 0\n')
+        again = self.run_install('--check').stdout
+        self.assertNotIn('sweep timer', again)
+        self.assertNotIn('worker tools', again)
+
     def test_the_macs_live_tools_are_pulled_into_god_worker_and_until_then_the_mac_names_them(self):
         """#697: the tools live only in the Mac's ~/.orca/bots/god; one command copies them into the repo for a commit, and the Mac's
         own sf-install says so while the repo has none (it never overwrites GOD's live tools with nothing)."""

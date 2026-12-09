@@ -90,7 +90,7 @@ function remoteGate(reading, env = {}) {
   writeFileSync(join(bin, 'cat'), `#!/bin/sh\nif [ "$1" = /proc/meminfo ]; then exec /bin/cat ${join(bin, 'meminfo')}; fi\nexec /bin/cat "$@"\n`);
   writeFileSync(join(bin, 'vmstat'), `#!/bin/sh\nexec /bin/cat ${join(bin, 'vmstat.out')}\n`);
   for (const f of ['ssh', 'cat', 'vmstat']) chmodSync(join(bin, f), 0o755);
-  return spawnSync('sh', [GATE, 'brother-vm'], {
+  return spawnSync('sh', [env.GOD_SPAWN_GATE_PATH || GATE, 'brother-vm'], {
     env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, ...env }, encoding: 'utf8',
   });
 }
@@ -137,4 +137,16 @@ test('linux: a machine with no swap is read as 0% used', { skip }, () => {
 test('linux: MIN_MEM_FREE_PCT and MAX_SWAP_USED_PCT move the limits', { skip }, () => {
   assert.equal(remoteGate(linuxReading({ availPct: 25, swapUsedMb: 0 }), { MIN_MEM_FREE_PCT: '30' }).status, 1);
   assert.equal(remoteGate(linuxReading({ availPct: 40, swapUsedMb: 4096 }), { MAX_SWAP_USED_PCT: '40' }).status, 1);
+});
+
+// Joint with #697 (sf-install copies god/worker into GOD's home on every machine): the gate GOD's queue runs from its home is
+// god/worker/spawn-gate.sh, so it must give the answer the dispatcher's gate gives, or a queue job spills onto a machine out of swap.
+const WORKER_GATE = join(dirname(fileURLToPath(import.meta.url)), '..', 'god', 'worker', 'spawn-gate.sh');
+
+test("linux: the gate sf-install puts in GOD's home holds brother-vm's drop reading as the dispatcher's gate does", { skip }, () => {
+  const reading = linuxReading({ availPct: 33, swapUsedMb: 8186 });
+  const ours = remoteGate(reading);
+  const home = remoteGate(reading, { GOD_SPAWN_GATE_PATH: WORKER_GATE });
+  assert.equal(ours.status, 1, ours.stdout);
+  assert.equal(home.status, 1, home.stdout);
 });
