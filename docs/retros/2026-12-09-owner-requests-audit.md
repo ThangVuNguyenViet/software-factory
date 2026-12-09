@@ -68,3 +68,16 @@ The owner asked: "a LOT of the stuff I've given out are forgotten, either not ma
 - 7 Dec, "LLM transcripts are gold ... cold cheap vault": no issue found.
 - 30 Nov, "push all wip work in github as wip so we can safely prune": not done until this audit (item 5 above).
 - 28 Nov, "the explanation & the 5 minute pitch request I've asked you for earlier": already a repeat at the time. Nestlé work was later paused by the owner.
+
+## The 137 open Orca items with no worker and no PR (second pass, 9 Dec)
+
+Every item was matched to its GitHub issue by title; the list is `2026-12-09-orca-items-triage.md`. 106 are done or dropped and only the item was left open; 31 point at an open issue the dispatcher runs. Workers cannot write bot items, so GOD closes them.
+
+What the pass found that nothing was carrying:
+- **Labels removed in bulk.** On 5 Dec at 06:55 a relabel took `step:grill` off paino#160 and baron#219 with nothing after it; the dispatcher reads only labelled issues, so both dropped out. Across all repos' label history, only these two (plus recsys#19, deferred by the owner, and sf#615, held) lost a step label while open.
+  - baron#219: the research (`~/tmp/item-164/report.md`, 3 Dec) was never committed. Committed and merged as baron PR #237 (docs only); #219 closed.
+  - paino#160: `feat/find-a-song-109` is 11 commits ahead of main (PRs #108, #125; 101 files) and never reached main. `step:grill` restored, no approval added.
+- **A finding that waited on a fix and was never routed.** Item 326: CareHub onboarding screens show made-up results ("23 pages read · 847 products", "Bot on since 12-11") and the handbook upload is a 1.4 s timer that saves nothing; all still on carehub main. Filed as carehub#1371.
+- **Not a leak:** seven `approved:grill` issues at `step:grill` (carehub#1243, #1238, #1308, #1216, #1054, baron#233, paino#146) are trackers whose children run; `dispatch status` mislabels them "moves it to build".
+
+Recommendations: closing GOD's items for issues the dispatcher has closed: won't do here (items are GOD's; the owner-request issue now carries `god work`); the status line for trackers: won't do here (cosmetic, one line in dispatcher/status.py).
