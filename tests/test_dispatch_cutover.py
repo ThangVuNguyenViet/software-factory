@@ -107,7 +107,9 @@ class WtCap(Dispatch):
         ssh = self.calls('ssh', 'brother-vm')
         self.assertEqual(len(ssh), self.checkouts())
         self.assertIn('libexec/wt-cap --repo', ssh[0][2])
-        self.assertTrue(all(c[2].startswith('~/Workspace/software-factory/libexec/wt-cap ') for c in ssh), ssh)
+        self.assertTrue(all(' ~/Workspace/software-factory/libexec/wt-cap ' in c[2] for c in ssh), ssh)
+        # ssh's non-login shell lacks ~/.local/bin, where my-pc keeps gh: without it every task read 'state unknown' (9 Dec 2026)
+        self.assertTrue(all(c[2].startswith('PATH="$HOME/.local/bin:$PATH" ') for c in ssh), ssh)
         self.assertIn('--orca', local[0])                       # worktree and Orca session go together, with no grace period
         self.assertIn('--orca', ssh[0][2])
 

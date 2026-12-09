@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""pi/one-provider: Pi names Claude models one way, anthropic/<model> (owner, 9 Dec 2026: "we have anthropic/ and claude-code/, which is
+very confusing for PI ... we need to consolidate back to 1 so switching should feel seemless").
+
+claude-code/ and cliproxy/ were the same local proxy (127.0.0.1:8317) as anthropic/ on the Mac and my-pc. This folds them into
+anthropic in ~/.pi/agent; hooks/pi/one-anthropic.ts resumes a chat saved on an old name on the same model. bin/sf-install runs it on
+every machine (dispatcher/install.py, pi_provider_items). Usage: pi/one-provider [--agent-dir DIR] [--check]
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+from pathlib import Path
+from typing import List, Optional, Tuple
+
+
+ONE_PROVIDER = 'anthropic'
+RETIRED_PROVIDERS = ('claude-code', 'cliproxy')     # same proxy as anthropic on every machine (Mac and my-pc, 9 Dec 2026)
+RETIRED_PACKAGE = 'pi-claude-code'
+ALIAS_SCRIPT = 'bin/pi-claude-code-alias.py'      # route_3028c52fc9 put it on each machine by hand; it re-adds claude-code
+MODEL_DROP = ('provider', 'baseUrl', 'api', 'headers')
+
+
+def _retired_ref(ref) -> Optional[str]:
+    """'claude-code/claude-opus-5-5' -> 'anthropic/claude-opus-5-5'; None for any other reference."""
+    if isinstance(ref, str) and '/' in ref and ref.split('/', 1)[0] in RETIRED_PROVIDERS:
+        return f'{ONE_PROVIDER}/{ref.split("/", 1)[1]}'
+    return None
+
+
+def one_provider(models: dict, settings: dict, auth: dict, catalog: List[str], multi: Optional[dict] = None) -> Tuple[dict, dict, dict, dict, List[str]]:
+    """Pi's Claude models under one name, anthropic/ (owner, 9 Dec 2026: "we have anthropic/ and claude-code/, which is very confusing
+    for PI ... consolidate back to 1"). Returns the three files as they should be and what changed. claude-code and cliproxy go from
+    models.json; anthropic keeps its own endpoint, else takes the retired provider's (the machine's proxy); a model only a retired
+    provider listed moves under anthropic. settings.json and auth.json lose every retired name. `catalog`: Pi's own anthropic model ids.
+    `multi` is pi-multiprovider's store (multiprovider-auth.json). CLIProxyAPI is the only Claude multilogin (owner, 9 Dec 2026, 'agree'):
+    a /multilogin pool for anthropic sent its own OAuth token to the proxy (the Mac's 401 'Invalid API key', 14:00 to 14:14), so Pi
+    keeps no Claude pool of its own. Other providers' pools (openai, ...) stay."""
+    models, settings, auth, multi = (json.loads(json.dumps(x)) for x in (models, settings, auth, multi or {}))
+    changed: List[str] = []
+    providers = models.get('providers') or {}
+    gone = {name: providers.pop(name) for name in RETIRED_PROVIDERS if name in providers}
+    if gone:
+        one = providers.setdefault(ONE_PROVIDER, {})
+        if not one.get('baseUrl'):
+            source = next((p for p in gone.values() if p.get('baseUrl') and p.get('apiKey')), None)
+            if source:
+                one.update(baseUrl=source['baseUrl'], apiKey=source['apiKey'])
+        have = set(catalog) | {m.get('id') for m in one.get('models') or []}
+        for p in gone.values():
+            for m in p.get('models') or []:
+                if m.get('id') and m['id'] not in have:
+                    one.setdefault('models', []).append({k: v for k, v in m.items() if k not in MODEL_DROP})
+                    have.add(m['id'])
+        if one.get('models') and not one.get('api'):
+            one['api'] = 'anthropic-messages'
+        changed.append(f'models.json: {", ".join(gone)} folded into {ONE_PROVIDER}')
+    if settings.get('defaultProvider') in RETIRED_PROVIDERS:
+        changed.append(f'settings.json: defaultProvider {settings["defaultProvider"]} -> {ONE_PROVIDER}')
+        settings['defaultProvider'] = ONE_PROVIDER
+    overrides = (settings.get('compaction') or {}).get('modelOverrides') or {}
+    for key in [k for k in overrides if _retired_ref(k)]:
+        value = overrides.pop(key)
+        overrides.setdefault(_retired_ref(key), value)
+        changed.append(f'settings.json: compaction override {key} -> {_retired_ref(key)}')
+    if settings.get('enabledModels'):
+        renamed = list(dict.fromkeys(_retired_ref(p) or p for p in settings['enabledModels']))
+        if renamed != settings['enabledModels']:
+            settings['enabledModels'] = renamed
+            changed.append('settings.json: enabledModels renamed to anthropic/')
+    for name, agent in ((settings.get('subagents') or {}).get('agentOverrides') or {}).items():
+        if _retired_ref(agent.get('model')):
+            changed.append(f'settings.json: subagent {name} {agent["model"]} -> {_retired_ref(agent["model"])}')
+            agent['model'] = _retired_ref(agent['model'])
+    packages = settings.get('packages') or []
+    keep = [p for p in packages if RETIRED_PACKAGE not in str(p)]
+    if keep != packages:
+        settings['packages'] = keep
+        changed.append(f'settings.json: {RETIRED_PACKAGE} package removed')
+    claude_in_pi = RETIRED_PROVIDERS + ((ONE_PROVIDER,) if (providers.get(ONE_PROVIDER) or {}).get('baseUrl') else ())
+    for name in [n for n in claude_in_pi if n in auth]:     # a Pi login beats models.json's proxy key and the proxy refuses it (401)
+        auth.pop(name)
+        changed.append(f'auth.json: {name} login removed (Claude goes only through the proxy)')
+    pools = multi.get('providers') or {}
+    for name in [n for n in (ONE_PROVIDER, *RETIRED_PROVIDERS) if n in pools]:
+        labels = ', '.join(str(a.get('label')) for a in pools.pop(name).get('accounts') or []) or 'no accounts'
+        changed.append(f'multiprovider-auth.json: {name} pool removed ({labels}); the proxy is the only Claude multilogin')
+    return models, settings, auth, multi, changed
+
+
+def main(argv=None) -> int:
+    """Print what differs; unless --check, fix it, backing each file up as <name>.bak-<stamp>-one-anthropic. Exit 1 when it differed
+    (always, with --check)."""
+    ap = argparse.ArgumentParser(description='Pi names Claude models one way, anthropic/')
+    ap.add_argument('--agent-dir', default=os.environ.get('PI_AGENT_DIR') or '~/.pi/agent')
+    ap.add_argument('--check', action='store_true')
+    a = ap.parse_args(argv)
+    agent = Path(a.agent_dir).expanduser()
+    files = {name: agent / f'{name}.json' for name in ('models', 'settings', 'auth', 'multiprovider-auth')}
+    data = {name: json.loads(path.read_text() or '{}') if path.exists() else {} for name, path in files.items()}
+    store = json.loads((agent / 'models-store.json').read_text() or '{}') if (agent / 'models-store.json').exists() else {}
+    catalog = [m.get('id') for m in ((store.get(ONE_PROVIDER) or {}).get('models') or [])]
+    *wanted, changed = one_provider(data['models'], data['settings'], data['auth'], catalog, data['multiprovider-auth'])
+    want = dict(zip(files, wanted))
+    script = agent / ALIAS_SCRIPT
+    if script.exists():
+        changed.append(f'{script} re-adds claude-code')
+    for line in changed:
+        print(line)
+    if not changed or a.check:
+        return 1 if changed else 0
+    stamp = time.strftime('%Y%m%d%H%M%S')
+    for name, new in want.items():
+        path = files[name]
+        if new == data[name]:
+            continue
+        if path.exists():
+            path.with_name(f'{path.name}.bak-{stamp}-one-anthropic').write_bytes(path.read_bytes())
+        tmp = path.with_name(f'.{path.name}.one-anthropic')
+        tmp.write_text(json.dumps(new, indent=2) + '\n')
+        tmp.chmod(0o600)
+        tmp.replace(path)
+    if script.exists():
+        script.unlink()
+    return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

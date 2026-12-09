@@ -1,7 +1,7 @@
 """#596: one install for every machine and repo. `bin/sf-install` makes this machine match what software-factory expects; the tick runs it
 with --check on every machine in dispatcher.yaml and fixes drift (like dispatcher/sync.py); `dispatch doctor` shows what differs. No model call.
 
-Per machine: Pi extensions (symlinks from ~/.pi/agent/extensions into hooks/pi), the Claude Code git-guardrail hook in ~/.claude/settings.json,
+Per machine: Pi extensions (symlinks from ~/.pi/agent/extensions into hooks/pi), Pi's Claude models under the one name anthropic/, the Claude Code git-guardrail hook in ~/.claude/settings.json,
 the sweep's timer (ADR 0035: a systemd user timer or a launchd agent running `dispatch sweep`),
 ~/AGENTS.md and the skills present (copied by dispatcher/sync.py, not here).
 Per repo in dispatcher.yaml (the machine's checkout, ~/Workspace/<name>): the AGENTS.md SDLC block (reported only: it is fixed by the
@@ -148,6 +148,19 @@ def subagent_package_items() -> List[Item]:
     return [('pi reviewer tool', doctor.REVIEWER_MISSING, fix)]
 
 
+def pi_provider_items(sf: Path) -> List[Item]:
+    """Pi names Claude models one way, anthropic/ (owner, 9 Dec 2026); pi/one-provider says what differs and fixes it."""
+    tool = [sys.executable, str(sf / 'pi' / 'one-provider')]
+    done = subprocess.run([*tool, '--check'], capture_output=True, text=True, check=False) if Path(tool[1]).exists() else None
+    if not done or not done.returncode:
+        return []
+
+    def fix():
+        if subprocess.run(tool, capture_output=True, check=False).returncode != 1 or subprocess.run([*tool, '--check'], capture_output=True, check=False).returncode:
+            raise RuntimeError(f'{tool[1]} left drift; run it by hand to see why')
+    return [('pi providers', '; '.join((done.stdout or done.stderr).split('\n')).strip('; ')[:400], fix)]
+
+
 DREAM_NAME = 'GOD dream'
 
 
@@ -165,14 +178,8 @@ def dream_command() -> list:
             '--prompt', f'Run `{dispatch} dream --brief` and do exactly what it prints. Open no PR.', '--enabled', '--json']
 
 
-# Retired (owner, 6 Dec 2026: it posted a "nudge: needs-you sync" line into GOD's chat every minute something changed). The sync runs in
-# GOD's router extension on a file watch (god/extensions/god-router.ts watchNeedsYou); a leftover automation of this name is removed.
-RETIRED = ('GOD needs-you sync',)
-
-
 def automation_items() -> List[Item]:
-    """On the Mac only (GOD's home is there): the nightly dream exists, once; a retired automation (RETIRED) does not, and the router
-    extension GOD runs carries the Needs-you watch that replaced it."""
+    """On the Mac only (GOD's home is there): the nightly dream exists, once, and the router extension GOD runs carries the Needs-you watch."""
     god = Path(os.environ.get('GOD_HOME') or '~/.orca/bots/god').expanduser()
     if not (god / '.pi' / 'extensions' / 'god-router.ts').exists():     # GOD's chat lives here (the Mac); brother-vm keeps only state
         return []
@@ -182,12 +189,6 @@ def automation_items() -> List[Item]:
     except (ValueError, AttributeError):
         return [('orca automation GOD dream', f'cannot list automations ({(done.stderr or done.stdout).strip()[:120]})', None)]
     out: List[Item] = []
-    for found in [a for a in listed if a.get('name') in RETIRED]:
-        def remove(found=found):
-            done = subprocess.run(['orca', 'automations', 'remove', '--id', str(found.get('id'))], capture_output=True, text=True, check=False)
-            if done.returncode:
-                raise RuntimeError((done.stderr or done.stdout).strip()[-300:])
-        out.append((f'orca automation {found.get("name")}', 'retired (it posted messages into GOD\'s chat; the router extension watches instead)', remove))
     if 'watchNeedsYou' not in (god / '.pi' / 'extensions' / 'god-router.ts').read_text():
         out.append(("GOD's router extension", 'has no Needs-you watch (run libexec/god-install, then start a new GOD chat session)', None))
     for name, why, command in ((DREAM_NAME, "nightly feedback into GOD's wiki", dream_command),):
@@ -587,7 +588,7 @@ def has_setup(repo: Path) -> bool:
 
 def drift(slugs: List[str]) -> List[Item]:
     sf = sf_dir()
-    items = [*pi_items(sf), *claude_items(sf), *rules_items(), *subagent_items(), *subagent_package_items(), *automation_items(), *god_items(sf),
+    items = [*pi_items(sf), *claude_items(sf), *rules_items(), *subagent_items(), *subagent_package_items(), *pi_provider_items(sf), *automation_items(), *god_items(sf),
              *opener_items(sf), *sf_current_items(sf), *worker_tool_items(sf), *node_items(sf), *grill_css_items(sf), *sweep_items(sf)]
     setups, error = orca_setups() if slugs else ([], '')
     for slug in slugs:

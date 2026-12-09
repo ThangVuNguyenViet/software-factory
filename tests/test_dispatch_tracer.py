@@ -67,7 +67,7 @@ elif args[:2] == ['pr', 'view']:
     out = json.dumps({'headRefOid': pr['head'], 'files': [{'path': p} for p in pr['files']], 'headRefName': pr.get('branch', 'feature'),
                       'state': pr.get('state', 'OPEN'), 'body': pr.get('body', ''), 'baseRefName': pr.get('base', 'main'),
                       'mergeCommit': pr.get('mergeCommit'), 'mergeable': pr.get('mergeable', 'MERGEABLE'),
-                      'statusCheckRollup': pr.get('checks', [])})
+                      'statusCheckRollup': pr.get('checks', [{'conclusion': 'SUCCESS'}])})
 elif args[:2] == ['pr', 'diff']:
     out = db['prs'][args[2].rsplit('/', 1)[-1]]['diff']
 elif args[:2] == ['pr', 'list']:
@@ -304,11 +304,6 @@ class Dispatch(unittest.TestCase):
     def stop_ask_server(self):
         """A tick that opens an owner page starts the ask server and review servers (detached processes); the test ends every process
         started on this test's folder (audit C7, owner 6 Dec 2026: tests stop what they start)."""
-        for info in self.root.glob('**/ask-server.json'):
-            try:
-                os.kill(int(json.loads(info.read_text())['pid']), 15)
-            except (OSError, ValueError, KeyError):
-                pass
         stop_servers(self.root)
 
     def grill_session(self, today=None, prototype=0) -> str:
@@ -380,7 +375,7 @@ class Dispatch(unittest.TestCase):
         return done
 
     def cli_env(self, caller='chat-1'):
-        return {**os.environ, 'PATH': f'{self.bin}:{os.environ["PATH"]}', 'FAKE_STATE': str(self.state_file), 'FAKE_CALLER': caller,
+        return {**os.environ, 'PATH': f'{self.bin}:{os.environ["PATH"]}', 'DISPATCH_NO_LOCAL_CI': '1', 'FAKE_STATE': str(self.state_file), 'FAKE_CALLER': caller,
                'DISPATCH_WT_CAP': str(self.bin / 'wt-cap'), 'DISPATCH_CONTAIN': str(self.bin / 'contain'), 'DISPATCH_PROC_REAP': str(self.bin / 'proc-reap'), 'DISPATCH_SF_INSTALL': str(self.bin / 'sf-install'), 'DISPATCH_UI_BASELINE': str(self.bin / 'ui-baseline'), 'GOD_STATE_DIR': str(self.root / 'godstate'),
                'REVIEW_STAGING': str(self.root / 'review-staging'), 'DISPATCH_CLASSIFIER': str(self.bin / 'classifier'),
                'GOD_SPAWN_GATE': str(self.root / 'gate.sh'), 'HOLD_TARGETS': self.hold,
@@ -709,7 +704,7 @@ class Resume(Dispatch):
         self.evidenced('2')
         done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '2', '--review-page', page)
         self.assertEqual(done.returncode, 0, done.stderr)
-        env = {'PATH': f'{self.bin}:{os.environ["PATH"]}', 'FAKE_STATE': str(self.state_file), 'FAKE_CALLER': 'chat-1'}
+        env = {'PATH': f'{self.bin}:{os.environ["PATH"]}', 'DISPATCH_NO_LOCAL_CI': '1', 'FAKE_STATE': str(self.state_file), 'FAKE_CALLER': 'chat-1'}
         saved = {k: os.environ.get(k) for k in env}
         os.environ.update(env)
         try:

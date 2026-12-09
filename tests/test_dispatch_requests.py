@@ -1,0 +1,113 @@
+"""The owner's requests are issues (owner, 9 Dec 2026: "I believe if any requests were to made into an issue list, it wouldn't be
+forgotten in the context"). dispatcher/requests.py: an open owner-request issue whose worker was lost gets one fresh worker, a worker
+that reported with the issue still open is told to close it, and after RESTARTS the issue stays open with one comment."""
+
+import json
+import unittest
+from pathlib import Path
+
+from dispatcher import requests
+from dispatcher.workers import Status
+
+NOW = 1_800_000_000.0
+
+
+def st(**kw):
+    base = dict(live=False, stage='input_accepted', run=None, terminal=None, finished_at=None, context_tokens=None, state='ready',
+                liveness='exited', progress_at=NOW - 3600)
+    base.update(kw)
+    return Status(**base)
+
+
+def issue(n=5, comments=(), body=None):
+    return {'number': n, 'title': 'Request: fix x', 'labels': [{'name': requests.LABEL}],
+            'body': body if body is not None else requests.issue_body('also regarding the $1 thing in carehub:\nfind what we left out'),
+            'comments': [{'body': c} for c in comments]}
+
+
+class CheckAll(unittest.TestCase):
+    def run_check(self, issues, status):
+        self.started, self.told, self.said = [], [], []
+
+        def restart(req, why):
+            self.started.append((req.id, why, requests.brief(req, why)))
+            return 'ctx_00000000new1'
+        out = requests.check_all([('o/r', i) for i in issues], lambda req: status, restart, self.told.append,
+                             lambda req, text: self.said.append(text), now=NOW)
+        return out
+
+    def test_a_lost_worker_is_restarted_once_with_the_owners_words_and_the_old_worktree(self):
+        out = self.run_check([issue(comments=[requests.marker('ctx_aaaaaaaaa001')])], st())
+        self.assertEqual([o['action'] for o in out], ['restart'])
+        brief = self.started[0][2]
+        self.assertIn('also regarding the $1 thing in carehub:\nfind what we left out', brief)     # his words, $1 kept literally
+        self.assertIn('worker-show --dispatch ctx_aaaaaaaaa001', brief)
+        self.assertIn('gh issue close 5 -R o/r', brief)
+        self.assertIn(requests.marker('ctx_00000000new1'), self.said[0])      # the next tick reads the new worker
+
+    def test_running_unknown_and_fresh_notes_are_left_alone(self):
+        for s in (st(live=True, liveness='live'), st(liveness='unverifiable'), st(progress_at=NOW - 60), None):
+            with self.subTest(s=s):
+                out = self.run_check([issue(comments=[requests.marker('ctx_aaaaaaaaa001')])], s)
+                self.assertEqual((self.started, self.said), ([], []))
+                self.assertEqual(out[0]['action'], 'none')
+
+    def test_a_reported_worker_with_the_issue_open_is_told_once(self):
+        c = [requests.marker('ctx_aaaaaaaaa001')]
+        self.run_check([issue(comments=c)], st(state='succeeded'))
+        self.assertEqual(len(self.told), 1)
+        out = self.run_check([issue(comments=c + self.said)], st(state='succeeded'))
+        self.assertEqual((self.told, out[0]['action']), ([], 'none'))
+
+    def test_after_the_restarts_it_stays_open_with_one_comment(self):
+        c = [requests.marker(f'ctx_aaaaaaaaa00{i}') for i in range(requests.RESTARTS + 1)]
+        out = self.run_check([issue(comments=c)], st(state='failed'))
+        self.assertEqual((out[0]['action'], self.started), ('give-up', []))
+        out = self.run_check([issue(comments=c + self.said)], st(state='failed'))
+        self.assertEqual((out[0]['action'], self.said), ('none', []))
+
+    def test_no_marker_yet_starts_nothing_and_other_issues_are_ignored(self):
+        other = {'number': 9, 'title': 'x', 'labels': [], 'body': '', 'comments': []}
+        out = self.run_check([issue(), other], None)
+        self.assertEqual([(o['request'], o['action']) for o in out], [('o/r#5', 'none')])
+        self.assertEqual(self.started, [])
+
+    def test_the_words_round_trip_through_the_issue_body(self):
+        for words in ('x', 'two\nlines', 'quotes "a" and $1 and `b`', '  > nested quote'):
+            with self.subTest(words=words):
+                self.assertEqual(requests.words_of(requests.issue_body(words)), words.strip())
+
+
+from tests.test_dispatch_tracer import Dispatch, REPO      # noqa: E402
+
+
+class GodWork(Dispatch):
+    """`god work` = `dispatch request`, driven with the fake gh and Orca: the issue first, then the worker, then its marker; a later tick
+    restarts the worker when Orca says its process exited with no report."""
+
+    def test_a_request_is_an_issue_with_its_worker_and_a_lost_worker_is_restarted_by_the_tick(self):
+        self.seed()
+        self.state_file.write_text(json.dumps({**self.db(), 'orca': {'bound': {}, 'screens': {}, 'workers': {}}}))
+        words = 'also regarding the $1 thing in carehub: find what we left out'
+        done = self.run_cli('request', words, '--repo', REPO)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        got = json.loads(done.stdout.strip().splitlines()[-1])
+        issue = self.db()['issues'][0]
+        self.assertEqual([l['name'] for l in issue['labels']], [requests.LABEL])
+        self.assertIn('> ' + words, issue['body'])
+        self.assertIn(requests.marker(got['dispatchId']), issue['comments'][-1]['body'])
+        brief = Path(self.starts()[0][self.starts()[0].index('--spec-file') + 1]).read_text()
+        self.assertIn(f'gh issue close 1 -R {REPO}', brief)
+        self.assertIn('--from', self.starts()[0])                  # its report reaches GOD's chat
+
+        self.worker(got['dispatchId'], liveness='exited', state='ready', progressUpdatedAt='2026-12-08T07:03:53.063Z')
+        tick = self.run_cli('tick')
+        self.assertEqual(tick.returncode, 0, tick.stderr)
+        self.assertEqual(len(self.starts()), 2, tick.stdout)
+        self.assertIn('request-restart', tick.stdout)
+        again = self.run_cli('tick')       # the new worker is live: nothing more
+        self.assertEqual(len(self.starts()), 2, again.stdout)
+
+
+if __name__ == '__main__':
+    unittest.main()

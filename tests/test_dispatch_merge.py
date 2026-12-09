@@ -425,6 +425,31 @@ class MergeGate(Dispatch):
         self.assertEqual(self.calls('ship'), [])
         self.assertEqual(self.calls('orca'), [])
 
+    def test_an_approved_design_merged_alone_gets_its_build_ticket(self):
+        # owner, 9 Dec 2026 ("the $1 thing"): carehub#1133, #1261, paino#197 and braise-ai#6 closed when their design doc merged,
+        # with no ticket to build it (dispatcher/designbuild.py)
+        self.seed(issue(step='verify', labels=['approved:grill'], title='The inbox conversation screen is in English',
+                        comments=[block([], {'pr': '12'})]),
+                  prs={'12': pr(files=('docs/inbox-conversation-vietnamese-design.md', 'CONTEXT.md'))})
+        done = self.run_cli('tick')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        made = [i for i in self.db()['issues'] if i['number'] != 7]
+        self.assertEqual(len(made), 1, done.stdout)
+        self.assertEqual({l['name'] for l in made[0]['labels']}, {'step:build', 'approved:grill'})
+        self.assertIn('parent #7', made[0]['body'])
+        self.assertIn('docs/inbox-conversation-vietnamese-design.md', made[0]['body'])
+
+    def test_a_docs_pr_without_a_design_doc_or_with_tickets_files_nothing(self):
+        for files, extra in ((('docs/adr/0021.md', 'README.md'), []), (('docs/x-design.md',), ['- [ ] #9 build it'])):
+            with self.subTest(files=files):
+                made = issue(step='verify', labels=['approved:grill'], comments=[block([], {'pr': '12'})])
+                if extra:
+                    made['body'] = (made.get('body') or '') + '\n' + '\n'.join(extra)
+                self.seed(made, prs={'12': pr(files=files)})
+                done = self.run_cli('tick')
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(self.calls('gh', 'issue', 'create'), [], done.stdout)
+
     def test_a_pr_with_one_code_file_is_not_docs_only(self):
         self.assertTrue(prs.docs_only(['docs/a.txt', 'x.md', 'plans/p/q.json']))
         self.assertFalse(prs.docs_only(['docs/a.md', 'bin/dispatch']))

@@ -23,7 +23,6 @@ class Sync(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.state = Path(tmp.name)
-        (self.state / 'ask-server.json').write_text(json.dumps({'url': 'http://localhost:9/c/'}))
 
     def apply(self, item_for):
         ops = needsyou.plan(self.state)
