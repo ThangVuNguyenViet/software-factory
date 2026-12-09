@@ -19,7 +19,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tests'))
-from dispatcher import fixes, ledger, place, reach, route, steps, workers  # noqa: E402
+from dispatcher import ledger, place, reach, route, steps, workers  # noqa: E402
 from test_dispatch_tracer import Dispatch, issue  # noqa: E402
 from test_lifecycle_model import STATECHART, tools  # noqa: E402
 
@@ -211,37 +211,6 @@ class Placement(unittest.TestCase):
             self.assertNotIsInstance(local.exception, workers.MachineDown)
         self.assertTrue(reach.down('brother-vm'))
         self.assertFalse(reach.down('local'))
-
-
-class Filing(unittest.TestCase):
-    """Test plan 6: one failure files at most one fix issue a day, from the dispatcher's own record, whatever GitHub's search shows."""
-
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.state = Path(tmp.name)
-        self.created = []
-
-    def gh(self, *args):
-        if args[:2] == ('issue', 'create'):
-            self.created.append(args)
-            return f'https://github.com/x/issues/{900 + len(self.created)}\n'
-        return '[]' if args[:2] == ('issue', 'list') else ''      # a lagging search: the new issue is not listed yet
-
-    def file(self, at):
-        failure = fixes.tick_error('OrcaError: worker-show failed')
-        with mock.patch.object(ledger, 'gh', self.gh), mock.patch.object(ledger, 'ensure_label', lambda *a: None), \
-                mock.patch.object(fixes.time, 'time', lambda: at):
-            return fixes.file('o/sf', failure, 'log', 'o/sf#1', state=self.state)
-
-    def test_the_same_failure_twice_with_a_lagging_search_files_once(self):
-        self.assertEqual(self.file(1000.0), (901, 'filed'))
-        self.assertEqual(self.file(1007.0), (901, 'known'))
-        self.assertEqual(len(self.created), 1)
-
-    def test_the_same_failure_a_day_later_files_again(self):
-        self.file(1000.0)
-        self.assertEqual(self.file(1000.0 + 25 * 3600), (902, 'filed'))
 
 
 def checked(name):

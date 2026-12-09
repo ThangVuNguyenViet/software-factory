@@ -2,11 +2,13 @@
 # god: GOD's three commands (ADR 0046; owner, 8 Dec 2026: "GOD needs to be Haiku").
 # Every owner message maps to one of them. Plain shell, no model call.
 #
-#   god work "<owner's words>" [--repo owner/repo]
+#   god work "<owner's words>" [--repo owner/repo] [--on local|brother-vm|my-pc]
 #       Anything that is not a new product feature: fix, check, verify, merge, deploy, diagnose,
 #       research, explain, ops, factory changes. Starts one Opus worker NOW (ad hoc: no grill,
 #       no design session, no owner page). The worker finds the root cause, does the job and
-#       reports back to GOD. Prints the worker's dispatch id.
+#       reports back to GOD. Prints the worker's dispatch id. A request about a grill or review
+#       session (its path, its id, or an "item <n>" whose text names one) runs on the machine
+#       that holds the session; anything else on the least-loaded machine.
 #   god idea "<owner's words>" --repo owner/repo [--to <issue number>]
 #       A product change users would see. Lists the repo's open design sessions; with --to it
 #       adds the words to that session, without --to it opens a new one.
@@ -20,10 +22,11 @@ D() { "$PY" "$SF/bin/dispatch" --state "$STATE" "$@"; }
 
 cmd="${1:-}"; [ $# -gt 0 ] && shift
 words="${1:-}"; [ $# -gt 0 ] && shift
-repo=""; to=""
+repo=""; to=""; on=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --repo) repo="$2"; shift 2 ;;
+    --on) on="$2"; shift 2 ;;
     --to) to="$2"; shift 2 ;;
     *) echo "god: unknown option $1" >&2; exit 2 ;;
   esac
@@ -31,7 +34,7 @@ done
 
 case "$cmd" in
 work)
-  [ -n "$words" ] || { echo 'usage: god work "<owner words>" [--repo owner/repo]' >&2; exit 2; }
+  [ -n "$words" ] || { echo 'usage: god work "<owner words>" [--repo owner/repo] [--on <machine>]' >&2; exit 2; }
   r="${repo:-ThangVuNguyenViet/software-factory}"
   name=$(basename "$r")
   spec=$(mktemp "${TMPDIR:-/tmp}/god-work.XXXXXX")
@@ -58,17 +61,52 @@ EOF
 try:
     d=json.load(sys.stdin); d=d.get("result",d); d=d.get("item",d); print(d.get("id") or d.get("number") or "")
 except Exception: print("")' || true)
-  # Placement (owner, 9 Dec 2026: "WE have the brother-vm and the my-pc for worker. PLEASE MOVE OFF THE LOAD"):
+  # Placement 1 (owner, 9 Dec 2026, item 373): a request about a grill or review session runs on the machine that holds it, since
+  # the session folder is on that machine only (ctx_b6dc23601277, ctx_eca9f846fbab on brother-vm and ctx_2b1492cda5e5 on my-pc could
+  # not reach the Mac's session 20261209-104055). The owner's words, and the text of every "item <n>" they name, go to
+  # god/bin/session-host: a session path names its machine by its home (/Users/... the Mac, /home/azuraith/... brother-vm,
+  # /home/thang/... my-pc), a session id is looked up on each machine.
+  pinned=""; best_load="-"
+  if [ -n "$on" ]; then
+    best="$on"; pinned="--on $on"
+  else
+    text="$words"
+    for n in $(printf '%s' "$words" | grep -oiE 'item[ #]*[0-9]+' | grep -oE '[0-9]+' | sort -u); do
+      text="$text
+$(orca bot item show "$n" --json 2>/dev/null || true)"
+    done
+    sh_out=$(printf '%s' "$text" | "$PY" "$SF/god/bin/session-host" 2>/dev/null || true)
+    host=$(printf '%s' "$sh_out" | "$PY" -c 'import sys,json
+try: print(json.load(sys.stdin).get("machine") or "")
+except Exception: print("")' || true)
+    if [ -n "$host" ]; then
+      best="$host"
+      pinned=$(printf '%s' "$sh_out" | "$PY" -c 'import sys,json; d=json.load(sys.stdin); print(d["why"] + ": " + d["session"])')
+      printf '\nThe session this request is about: %s. This worker runs on %s, the machine that holds it.\n' "$pinned" "$best" >> "$spec"
+    fi
+  fi
+  # Placement 2 (owner, 9 Dec 2026: "WE have the brother-vm and the my-pc for worker. PLEASE MOVE OFF THE LOAD"):
   # the machine with the lowest load per core; the Mac counts 0.5 higher, so it is used only when the others are busier or down.
-  best=local; best_load=$(sysctl -n vm.loadavg hw.ncpu 2>/dev/null | tr -d '{}' | awk 'NR==1{l=$1} NR==2{printf "%.2f", l/$1+0.5}')
-  for m in brother-vm my-pc; do
-    l=$(ssh -o BatchMode=yes -o ConnectTimeout=5 "$m" 'awk "{print \$1}" /proc/loadavg; nproc' 2>/dev/null | awk 'NR==1{l=$1} NR==2{printf "%.2f", l/$1}')
-    [ -n "$l" ] || continue
-    if awk -v a="$l" -v b="$best_load" 'BEGIN{exit !(a<b)}'; then best=$m; best_load=$l; fi
-  done
+  if [ -z "$pinned" ]; then
+    best=local; best_load=$(sysctl -n vm.loadavg hw.ncpu 2>/dev/null | tr -d '{}' | awk 'NR==1{l=$1} NR==2{printf "%.2f", l/$1+0.5}')
+    for m in brother-vm my-pc; do
+      l=$(ssh -o BatchMode=yes -o ConnectTimeout=5 "$m" 'awk "{print \$1}" /proc/loadavg; nproc' 2>/dev/null | awk 'NR==1{l=$1} NR==2{printf "%.2f", l/$1}')
+      [ -n "$l" ] || continue
+      if awk -v a="$l" -v b="$best_load" 'BEGIN{exit !(a<b)}'; then best=$m; best_load=$l; fi
+    done
+    # Work tied to this Mac stays here (owner, 9 Dec 2026 "agree": a grill-session restart went to khampha and my-pc, where the
+    # session does not exist): owner pages (grill, review, ask, Needs you links), UI and screenshots, Chrome, and any /Users/ path.
+    # A session found on another machine above (Placement 1) is not overridden here.
+    if printf '%s' "$words" | grep -qiE 'grill|review page|page|session|needs.you|chrome|screenshot|prototype|\bui\b|/Users/|localhost|127\.0\.0\.1'; then
+      best=local; best_load="pinned to the Mac: owner pages, UI or a Mac path"
+    fi
+  fi
   slug=$(printf '%s' "$r" | tr 'A-Z' 'a-z')
   if [ "$best" != local ]; then
     rid=$(orca project setups --environment "$best" 2>/dev/null | awk -v p="project:github:$slug" '$2==p && /ready/ {print $1; exit}')
+    if [ -z "$rid" ] && [ -n "$pinned" ]; then
+      rm -f "$spec"; echo "god work: the worker must run on $best ($pinned), and $r is not set up there (orca project setups --environment $best)" >&2; exit 1
+    fi
     [ -n "$rid" ] || best=local
   fi
   if [ "$best" = local ]; then
@@ -83,7 +121,7 @@ except Exception: print("")' || true)
     [ -n "$item" ] && [ -n "$d" ] && orca bot item link "$item" "dispatch:$d" >/dev/null 2>&1 || true
   fi
   rm -f "$spec"
-  echo "machine=$best (load per core $best_load)"
+  if [ -n "$pinned" ]; then echo "machine=$best ($pinned)"; else echo "machine=$best (load per core $best_load)"; fi
   echo "$out" | grep -oE 'dispatchId=[a-z0-9_]+' | head -1
   [ -n "$item" ] && echo "item=$item" || echo "item=none (orca bot item add failed; the worker still started)"
   echo "$route_out" | tail -1

@@ -34,7 +34,7 @@ from typing import Callable, Optional
 from . import ledger, route
 
 # what a change must touch to need a replay: the prompts, briefs and models the factory's decisions and workers run on
-WATCHED = ('dispatcher.yaml', 'dispatcher/classify.py', 'dispatcher/route.py', 'dispatcher/workers.py', 'dispatcher/fold.py',
+WATCHED = ('dispatcher.yaml', 'dispatcher/classify.py', 'dispatcher/route.py', 'dispatcher/workers.py',
            'god/SOUL.md', 'god/SYSTEM.md', 'god/settings.json', 'sdlc/roles/*')
 
 # runs in the child python, inside the tree of the pinned commit: the prompt, system prompt and model each case gets there

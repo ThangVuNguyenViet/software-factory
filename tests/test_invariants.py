@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-LINE_BUDGET = 14400    # lower it with each delete PR; target 3,500
+LINE_BUDGET = 13450    # lower it with each delete PR; target 3,500
 
 # modules that write a file of their own today (task state, pages, caches, logs): each goes or moves its state to the issue
 WRITERS_ALLOWED = {
@@ -26,7 +26,6 @@ WRITERS_ALLOWED = {
     'dispatcher/doctor.py',
     'dispatcher/dryrun.py',
     'dispatcher/feedback.py',
-    'dispatcher/fixes.py',
     'dispatcher/focus.py',
     'dispatcher/frontdesk.py',
     'dispatcher/gate.py',
@@ -34,7 +33,6 @@ WRITERS_ALLOWED = {
     'dispatcher/hotfiles.py',
     'dispatcher/install.py',
     'dispatcher/itemthread.py',
-    'dispatcher/judge.py',
     'dispatcher/launchd.py',
     'dispatcher/ledger.py',
     'dispatcher/needsyou.py',
@@ -47,8 +45,6 @@ WRITERS_ALLOWED = {
     'dispatcher/sessions.py',
     'dispatcher/testevidence.py',
     'dispatcher/trust.py',
-    'dispatcher/weekly.py',
-    'dispatcher/wiki.py',
     'dispatcher/workers.py',
     'dispatcher/wtcap.py',
     'god/extensions/god-router.ts',
@@ -85,11 +81,9 @@ STATE_FILES_ALLOWED = {
     'dispatcher/askpage.py',
     'dispatcher/askrelay.py',
     'dispatcher/doctor.py',
-    'dispatcher/fixes.py',
     'dispatcher/frontdesk.py',
     'dispatcher/itemthread.py',
     'dispatcher/needsyou.py',
-    'dispatcher/weekly.py',
 }
 
 # modules whose job is to clean up, re-serve or reconcile after another module

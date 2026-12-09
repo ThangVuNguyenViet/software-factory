@@ -54,6 +54,7 @@ class Machine:
     gate: Optional[str] = None      # spawn gate script; default $GOD_SPAWN_GATE or libexec/spawn-gate.sh
     wt_cap: Tuple[str, ...] = ()    # repo checkouts on this machine that `wt-cap` cleans each tick (merged, pushed, clean worktrees only)
     host: Optional[str] = None      # its hostname (`hostname`, short): how a command running there knows its machine name (ADR 0045)
+    home: Optional[str] = None      # its $HOME: a session path under it is on this machine (dispatcher/sessionhost.py, item 373)
 
 
 @dataclass(frozen=True)
@@ -89,8 +90,6 @@ class Config:
     warm_minutes: int = 60            # ADR 0014: resume a non-primary worker finished less than this long ago
     small_context_tokens: int = 50000  # ... or whose context is under this
     format: fmt.Limits = fmt.Limits()
-    retro_sample: int = 0             # #561: one merged task in this many gets a retro (0 = none); friction always does
-    judge_sample: int = 0             # #660: one merged task in this many gets the judge (0 = none)
     hold: Tuple[str, ...] = ()        # ADR 0046: repos whose tasks the tick leaves alone (no worker, page or issue)
     sync: Tuple[str, ...] = ()        # #578: paths the Mac copies to every other machine on each tick (dispatcher/sync.py)
     sweep_allow: Tuple[str, ...] = ()  # ADR 0035 item 11: regexes on a command line the sweep never ends (dispatcher/reap.py)
@@ -183,15 +182,14 @@ def parse(data: dict) -> Config:
     roles = {role: parse_worker(own, worker, f'worker.roles.{role}') for role, own in per_role.items()}
     return Config(repos=tuple(data.get('repos') or ()), steps=tuple(steps), worker=worker, roles=roles,
                   machines={m: Machine(run=(v or {}).get('run'), max_workers=(v or {}).get('max_workers'), gate=(v or {}).get('gate'),
-                                         wt_cap=tuple((v or {}).get('wt_cap') or ()), host=(v or {}).get('host'))
+                                         wt_cap=tuple((v or {}).get('wt_cap') or ()), host=(v or {}).get('host'),
+                                         home=(v or {}).get('home'))
                             for m, v in machines.items()},
                   warm_minutes=(data.get('resume') or {}).get('warm_minutes', 60),
                   small_context_tokens=(data.get('resume') or {}).get('small_context_tokens', 50000),
                   format=fmt.Limits.from_dict(data.get('format')), max_rework=max_rework, max_spend_usd=max_spend, sync=tuple(data.get('sync') or ()),
                   hold=tuple(data.get('hold') or ()),
-                  sweep_allow=tuple(str(a) for a in (data.get('sweep') or {}).get('allow') or ()),
-                  retro_sample=int((data.get('retro') or {}).get('sample', 0)),
-                  judge_sample=int((data.get('judge') or {}).get('sample', 0)))
+                  sweep_allow=tuple(str(a) for a in (data.get('sweep') or {}).get('allow') or ()))
 
 
 def load_config(path=None) -> Config:

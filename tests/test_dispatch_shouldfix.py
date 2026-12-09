@@ -2,7 +2,6 @@
 dispatcher files each one as an issue with its P0-P3 label, linked to the PR, once the PR merges. Runs bin/dispatch with the fakes of
 test_dispatch_tracer."""
 
-import json
 import sys
 import unittest
 from pathlib import Path
@@ -27,19 +26,6 @@ class ShouldFix(Dispatch):
 
     def filed(self):
         return [i for i in self.db()['issues'] if i['number'] != 7]
-
-    def test_the_critics_must_fix_count_is_recorded_from_its_manifest_and_is_the_only_must_fix_friction(self):
-        # sf#918: the retro read "critic Must-Fix" from any comment that says must-fix, "no Must-Fix" included; the count comes from
-        # the critic's manifest now, recorded with the list (none of its findings were Should-Fix here)
-        from dispatcher import retro
-        self.merge_ready()
-        manifest = self.root / 'review-manifest.json'
-        manifest.write_text(json.dumps({**MANIFEST, 'mustFix': [{'where': 'a.py:1', 'what': 'x'}, {'where': 'b.py:2', 'what': 'y'}],
-                                        'shouldFix': []}))
-        done = self.run_cli('should-fix', f'{REPO}#7', '--pr', '12', '--manifest', str(manifest))
-        self.assertEqual(done.returncode, 0, done.stderr)
-        comments = next(i for i in self.db()['issues'] if i['number'] == 7)['comments']
-        self.assertEqual(retro.friction(comments), ['critic Must-Fix'])
 
     def test_a_priority_outside_p0_to_p3_is_refused(self):
         self.merge_ready()

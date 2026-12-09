@@ -39,34 +39,6 @@
   ]
  },
  {
-  "covers": "Fold",
-  "kind": "action",
-  "steps": [
-   {
-    "action": null,
-    "state": {
-     "closedWhilePlanned": false,
-     "reopens": 0,
-     "closedWhileSeparate": false,
-     "separate": false,
-     "status": "new",
-     "planned": false
-    }
-   },
-   {
-    "action": "Fold",
-    "state": {
-     "closedWhilePlanned": false,
-     "reopens": 0,
-     "closedWhileSeparate": false,
-     "separate": false,
-     "status": "folded",
-     "planned": false
-    }
-   }
-  ]
- },
- {
   "covers": "OwnerReopensSeparate",
   "kind": "action",
   "steps": [
@@ -82,13 +54,13 @@
     }
    },
    {
-    "action": "Fold",
+    "action": "Route",
     "state": {
      "closedWhilePlanned": false,
      "reopens": 0,
      "closedWhileSeparate": false,
      "separate": false,
-     "status": "folded",
+     "status": "routed",
      "planned": false
     }
    },
@@ -177,13 +149,13 @@
     }
    },
    {
-    "action": "Fold",
+    "action": "Route",
     "state": {
      "closedWhilePlanned": true,
      "reopens": 0,
      "closedWhileSeparate": false,
      "separate": false,
-     "status": "folded",
+     "status": "routed",
      "planned": true
     }
    }
@@ -205,13 +177,13 @@
     }
    },
    {
-    "action": "Fold",
+    "action": "Route",
     "state": {
      "closedWhilePlanned": false,
      "reopens": 0,
      "closedWhileSeparate": false,
      "separate": false,
-     "status": "folded",
+     "status": "routed",
      "planned": false
     }
    },
