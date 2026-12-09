@@ -60,3 +60,16 @@ Rule 5 "one machine" is withdrawn. Other machines stay, used only the way Orca s
 Rule of thumb above all design choices: embrace Orca, not fight it. Where Orca has a feature, we use it as shipped; where it refuses something, we change our design, not wrap Orca. A "two towers" review decides the final setup before the core is built (docs/research/orca-two-towers-261208/).
 
 Amended 8 Dec 2026, decision 6 (owner: "`stacked PRs` `skipping review for trusted kinds of change` I still want this."): stacked PRs and earned autonomy (skip the review page for a kind of change that has earned trust) stay. The accepted losses are only the red-test proof and the post-merge outcome checks. Both kept features are rebuilt on the core's one store, not carried over as they are; the two-towers review decides how.
+
+## Rounds 2 and 3 (owner, 8 Dec 2026: "agree all"), from the two towers and their live tests (docs/research/orca-two-towers-261208/)
+Round 2:
+1. Design and build are two workers: the design worker on the Mac, a fresh build worker on any ready machine.
+2. Earned trust: after 5 clean merges of one kind (tests, ui, backend, config; merged with no Send back) the owner gets one question "Let these merge without the review page?"; his yes is a committed line; one later Send back of that kind takes it away. Docs keep merging on their own.
+3. The builder decides when a PR gets an independent reviewer, from the risky-path list in its brief; no script.
+4. No quick-reply buttons on Orca items: decisions stay on the Chrome pages.
+Round 3:
+1. A new Orca bot, Factory, coordinates every workflow worker and owns their items. Exactly one Factory chat coordinates; it runs code (advance), not model turns; nothing ever calls run-use. Every worker is linked to its item (--item, or item link for --on workers, and again after each reopen). GOD stays the owner's chat and hands work to Factory.
+2. Our own merge step (~120 lines): the owner's Merge decision names the PR head; the step checks that head and green CI (gh pr checks --watch, run once after Merge), then gh pr merge --match-head-commit. Orca's pr_merged / ci_failed events are used where the Orca GitHub app is installed (Braise-Lab); not relied on.
+3. Review pages are built and served on the Mac; a build on another machine names its page's path in worker_done and the Mac copies it.
+4. brother-vm is fixed: a working model login, paired over Tailscale (no ssh tunnel), Orca cleanup rules on. my-pc has all 8 repos set up in Orca (8 Dec); its briefs call orca-ide.
+Placement checks that a machine can run a model, not only that it answers.
