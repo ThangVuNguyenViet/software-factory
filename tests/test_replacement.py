@@ -6,12 +6,14 @@ worktrees (123 staged changes in carehub-1146-build, 98 in paino-165-build) next
 replacement.replace with a fake IO that records every effect, so the order of the effects is what is checked: never two workspaces
 for one task and step, never a removal before the work is saved."""
 
+import json
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from dispatcher import replacement
+from dispatcher import replacement, workers
 from dispatcher.ledger import WorkerRef
 from dispatcher.workers import OrcaError
 
@@ -89,7 +91,7 @@ class Replace(unittest.TestCase):
         io, start = FakeIO(lost()), Starts()
         done = self.replace(io, start, retries=replacement.RETRIES)
         self.assertEqual(done.how, 'move')
-        self.assertEqual([e[0] for e in io.log], ['read', 'save', 'stop', 'remove', 'create'])
+        self.assertEqual([e[0] for e in io.log], ['read', 'stop', 'save', 'remove', 'create'])    # stopped before the save
         self.assertEqual(io.log[-1], ('create', 'my-pc', 'app-7-build', 'me/app-7-build'))     # same name, same branch: never -2
         self.assertEqual(start.calls[0]['where'], '/w/my-pc/app-7-build')
         self.assertEqual(start.calls[0]['retry_of'], ('task_aaaaaaaaaaaa', 'ctx_old000000001'))     # still the same Orca Task
@@ -98,7 +100,7 @@ class Replace(unittest.TestCase):
         io, start = FakeIO(lost(), save_error='push refused'), Starts()
         with self.assertRaises(replacement.SaveFailed):
             self.replace(io, start, retries=replacement.RETRIES)
-        self.assertEqual([e[0] for e in io.log], ['read', 'save'])
+        self.assertEqual([e[0] for e in io.log], ['read', 'stop', 'save'])
         self.assertEqual(start.calls, [])
         self.assertEqual(io.folders, {('local', '/w/local/app-7-build')})
 
@@ -119,7 +121,7 @@ class Replace(unittest.TestCase):
         done = self.replace(io, start)
         self.assertEqual(done.how, 'move')
         self.assertEqual(len(start.calls), 2)
-        self.assertEqual([e[0] for e in io.log], ['read', 'stop', 'save', 'stop', 'remove', 'create'])
+        self.assertEqual([e[0] for e in io.log], ['read', 'stop', 'save', 'remove', 'create'])
 
     def test_a_task_with_an_active_dispatch_is_orcas_lock_and_moves_nothing(self):
         io, start = FakeIO(lost()), Starts('task_not_startable: Task task_aaaaaaaaaaaa is dispatched; only a ready Task can start.')
@@ -139,6 +141,55 @@ class Replace(unittest.TestCase):
         with self.assertRaises(replacement.NoRoom):
             self.replace(io, Starts(), move_to=lambda: None, retries=replacement.RETRIES)
         self.assertEqual([e[0] for e in io.log], ['read'])
+
+
+class FakeOrca:
+    """Orca's worktree table on one machine: `create` of a taken name makes `<name>-2`, as Orca did on 9 Dec 2026."""
+
+    def __init__(self, rows):
+        self.rows, self.calls = list(rows), []
+
+    def __call__(self, cmd, machine='local'):
+        self.calls.append(cmd[:2])
+        if cmd[:2] == ['worktree', 'list']:
+            return json.dumps({'result': {'worktrees': self.rows}})
+        if cmd[:2] == ['worktree', 'rm']:
+            path = cmd[cmd.index('--worktree') + 1].split(':', 1)[1]
+            self.rows = [r for r in self.rows if r['path'] != path]
+            return '{}'
+        if cmd[:2] == ['worktree', 'create']:
+            name = cmd[cmd.index('--name') + 1]
+            taken = {r['displayName'] for r in self.rows}
+            shown = name if name not in taken else f'{name}-2'
+            self.rows.append({'displayName': shown, 'path': f'/w/{shown}'})
+            return json.dumps({'result': {'worktree': {'path': f'/w/{shown}'}}})
+        raise AssertionError(cmd)
+
+
+class Create(unittest.TestCase):
+    """IO.create makes the one worktree of a task and step: a second create of the same name never makes `-2`."""
+
+    def create(self, rows, folders):
+        orca = FakeOrca(rows)
+        with mock.patch.object(workers, '_orca', orca), \
+                mock.patch.object(replacement.resume, 'folder_exists', lambda m, p: p in folders):
+            path = replacement.IO().create('local', 'acme/app', 'app-7-build', 'me/app-7-build')
+        return path, orca
+
+    def test_a_move_whose_start_failed_reuses_its_worktree_on_the_next_tick(self):
+        path, orca = self.create([{'displayName': 'app-7-build', 'path': '/w/app-7-build'}], {'/w/app-7-build'})
+        self.assertEqual(path, '/w/app-7-build')
+        self.assertEqual([r['displayName'] for r in orca.rows], ['app-7-build'])
+
+    def test_an_entry_whose_folder_is_gone_is_removed_before_the_one_worktree_is_made(self):
+        path, orca = self.create([{'displayName': 'app-7-build', 'path': '/w/app-7-build'}], set())
+        self.assertEqual(path, '/w/app-7-build')
+        self.assertEqual([r['displayName'] for r in orca.rows], ['app-7-build'])
+        self.assertIn(['worktree', 'rm'], orca.calls)
+
+    def test_a_free_name_is_created(self):
+        path, orca = self.create([{'displayName': 'main', 'path': '/w/main', 'isMainWorktree': True}], {'/w/main'})
+        self.assertEqual(path, '/w/app-7-build')
 
 
 class Save(unittest.TestCase):

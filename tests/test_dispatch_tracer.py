@@ -172,6 +172,12 @@ elif cmd == ['worktree', 'create']:
     o.setdefault('worktrees', []).append({'path': path, 'branch': flag('--branch'), 'machine': flag('--environment') or 'local'})
     save()
     print(json.dumps({'ok': True, 'result': {'worktree': {'path': path, 'branch': flag('--branch')}}}))
+elif cmd == ['worktree', 'list']:
+    # the worktrees create made on this machine and rm has not removed (replacement.IO.create looks for its name first)
+    gone = set(o.get('removed', []))
+    print(json.dumps({'ok': True, 'result': {'worktrees': [
+        {'path': w['path'], 'displayName': os.path.basename(w['path']), 'branch': w['branch']} for w in o.get('worktrees', [])
+        if w['machine'] == (flag('--environment') or 'local') and 'path:' + w['path'] not in gone]}}))
 elif cmd == ['worktree', 'rm']:
     o.setdefault('removed', []).append(flag('--worktree'))
     save()
