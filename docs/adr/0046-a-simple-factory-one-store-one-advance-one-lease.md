@@ -119,3 +119,8 @@ Why: the locked GOD (only its own commands) could not look anything up or steer 
 5. A thread with no answer from the owner for 7 days is parked: it leaves Needs you and goes to a Parked group with a Resume button. Its issue and draft PR stay open, and nothing is closed.
 6. A sweep with many decisions for the owner raises one Needs-you item that links one page, laid out like the backlog page.
 7. The owner switches from his builder session to GOD for everything once these pass, each shown with evidence: a grill page Send that reaches Orca and clears Needs you; the minute check proven on the 9 Dec backlog; a worker killed on one machine mid-job that continues on another with no commit lost; and the three real sweeps through GOD. Single jobs already go to GOD.
+
+## The minute check borrows two ideas (owner, 9 Dec 2026: "okay agree")
+From agy's built-in swarm stall monitor and Codex's `/goal`, compared on 9 Dec:
+1. **Stall causes, not only idle time.** Besides "idle with open work", the check looks for a result that went to nobody (a worker_done or an answer that no live session received) and a question nobody answered (a worker waiting on an ask, or an owner page answer that never reached its worker). Each gets one message to whoever can act. Seen the same day: the owner answered paino ask f7efb9e5eb at 15:52, and the worker still said it was waiting at 15:38+ with the answer never delivered.
+2. **A token budget per request**, like Codex's goal budget. A request that goes past its budget stops getting automatic restarts and goes to Needs you with what it spent.
