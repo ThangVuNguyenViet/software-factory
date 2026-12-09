@@ -26,12 +26,14 @@ def issue(n=5, comments=(), body=None):
 
 
 class CheckAll(unittest.TestCase):
+    full, machine = False, 'local'
+
     def run_check(self, issues, status):
         self.started, self.told, self.said = [], [], []
 
         def restart(req, why):
             self.started.append((req.id, why, requests.brief(req, why)))
-            return 'ctx_00000000new1'
+            return None if self.full else ('ctx_00000000new1', self.machine)
         out = requests.check_all([('o/r', i) for i in issues], lambda req: status, restart, self.told.append,
                              lambda req, text: self.said.append(text), now=NOW)
         return out
@@ -44,6 +46,21 @@ class CheckAll(unittest.TestCase):
         self.assertIn('worker-show --dispatch ctx_aaaaaaaaa001', brief)
         self.assertIn('gh issue close 5 -R o/r', brief)
         self.assertIn(requests.marker('ctx_00000000new1'), self.said[0])      # the next tick reads the new worker
+
+    def test_a_restart_elsewhere_is_marked_with_its_machine_and_no_room_waits(self):
+        self.machine = 'my-pc'
+        self.run_check([issue(comments=[requests.marker('ctx_aaaaaaaaa001')])], st())
+        self.assertIn(requests.marker('ctx_00000000new1', 'my-pc'), self.said[0])      # the next tick asks my-pc about it
+        self.full = True
+        out = self.run_check([issue(comments=[requests.marker('ctx_aaaaaaaaa001')])], st())
+        self.assertEqual((out[0]['action'], self.said), ('held', []))                  # no machine has room: nothing said, next tick
+
+    def test_the_brief_asks_for_a_draft_pr_and_a_restart_continues_it(self):
+        req = requests.Request('o/r', issue())
+        self.assertIn('draft PR whose body has the line `Request: o/r#5`', requests.brief(req))
+        again = requests.brief(req, 'lost', {'number': 12, 'branch': 'me/req-5'})
+        self.assertIn('git push origin HEAD:me/req-5', again)
+        self.assertNotIn('open a draft PR', again)
 
     def test_running_unknown_and_fresh_notes_are_left_alone(self):
         for s in (st(live=True, liveness='live'), st(liveness='unverifiable'), st(progress_at=NOW - 60), None):
@@ -123,6 +140,23 @@ class GodWork(Dispatch):
         start = self.starts()[-1]
         bound = [c for c in self.calls('orca') if c[2] == 'run-use']
         self.assertEqual(bound[-1][bound[-1].index('--id') + 1], start[start.index('--run') + 1])
+
+    def test_a_restart_starts_from_the_requests_draft_pr_branch(self):
+        # ADR 0046 (9 Dec 2026): the durable pipeline: a lost worker's successor continues its pushed commits, not a fresh branch
+        self.seed()
+        self.state_file.write_text(json.dumps({**self.db(), 'orca': {'bound': {}, 'screens': {}, 'workers': {}},
+                                               'all_prs': [{'number': 31, 'headRefName': 'me/req-1', 'body': f'Fix it\n\nRequest: {REPO}#1'},
+                                                           {'number': 32, 'headRefName': 'other', 'body': f'Request: {REPO}#11'}]}))
+        got = json.loads(self.run_cli('request', 'fix the thing', '--repo', REPO).stdout.strip().splitlines()[-1])
+        self.assertNotIn('--base-branch', self.starts()[0])
+        self.worker(got['dispatchId'], liveness='exited', state='failed')
+        tick = self.run_cli('tick')
+        self.assertIn('request-restart', tick.stdout, tick.stderr)
+        second = self.starts()[1]
+        self.assertEqual(second[second.index('--base-branch') + 1], 'origin/me/req-1')
+        brief = Path(second[second.index('--spec-file') + 1]).read_text()
+        self.assertIn('You continue draft PR #31', brief)
+        self.assertIn('git push origin HEAD:me/req-1', brief)
 
 
 if __name__ == '__main__':

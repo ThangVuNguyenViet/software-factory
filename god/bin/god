@@ -66,6 +66,8 @@ You are an ad hoc worker (~/AGENTS.md, Worker rules). Do the job fully yourself,
 Repo: $r
 EOF
   [ -n "$req_n" ] && printf '%s\n' "- This request is $req_ref. When done, close it with your report: gh issue close $req_n -R $r --comment \"<report>\"" >> "$spec"
+  # ADR 0046, durable: a lost worker's successor continues from this draft PR's branch on any machine (dispatcher/requests.py)
+  [ -n "$req_n" ] && printf '%s\n' "- If the job changes code: after your first commit push the branch and open a draft PR whose body has the line \`Request: $req_ref\`, then push after every commit, so a worker that takes over loses nothing." >> "$spec"
   route_out=$(D route "$words" --repo "$r" --to adhoc --why "god work: owner's request, done ad hoc" --from "GOD chat" 2>&1 || true)
   # One Orca item per request (owner, 9 Dec 2026: requests were started and forgotten). The item stays open until the
   # worker reports done; Orca flags an In-progress item with nothing running, so a stalled request comes back to GOD.
