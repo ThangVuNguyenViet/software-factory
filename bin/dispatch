@@ -1420,7 +1420,7 @@ def tidy_pages(state: Path, tasks) -> None:
         elif got.get('session'):
             keep.add(str(got['session']))
     keep |= {str(askgrill.session_dir(state, a)) for a in askpage.open_asks(state)}
-    for session in reviewsession.reap(state, keep):
+    for session in reviewsession.reap(state, keep, linked=reviewsession.linked_ports()):   # a page an open item links is never stopped
         print(json.dumps({'action': 'page-stop', 'session': session}), file=sys.stderr, flush=True)
 
 
