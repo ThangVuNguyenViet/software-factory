@@ -90,6 +90,16 @@ export function splitMails(text) {
   return segs
 }
 
+const POINTER = /^You have (\d+) orchestration messages? \(([^)]*)\)\. Run `orca orchestration check --run (run_\w+)`\.\s*$/
+
+// One message from `orca orchestration check --json`, in the form Orca delivers a whole one (so splitMails reads both the same way).
+export function mailText(x) {
+  const who = String(x.from_handle ?? 'unknown')
+  const high = x.priority === 'high' || x.priority === 'urgent' ? ' [HIGH]' : ''
+  const payload = x.payload ? `[Payload: ${typeof x.payload === 'string' ? x.payload : JSON.stringify(x.payload)}]\n` : ''
+  return `──── From: ${who.toUpperCase()} (${who})${high} (${x.type ?? 'message'}) ────\nSubject: ${x.subject ?? ''}\n${x.body ?? ''}\n${payload}${x.id ? `[Reply: orca orchestration reply --id ${x.id} --body "..."]\n` : ''}${'─'.repeat(60)}`
+}
+
 function mailSegment(raw) {
   const header = parseHeader(raw)
   const subject = raw.match(/^Subject: (.*)$/m)?.[1] ?? ''
@@ -295,8 +305,29 @@ export function createCodeFirst({
     return false
   }
 
+  // When Orca is busy it sends only a pointer ("You have 1 orchestration message (msg_x). Run `orca orchestration check --run run_y`."), and the
+  // model spends a turn fetching it. The extension runs inside the chat's own process, so it reads the same mail itself, and the mail goes
+  // through the same code as one that arrived whole. Nothing is fetched when the call fails: the pointer then stays for the model.
+  async function expandPointers(input) {
+    const lines = input.split('\n')
+    let fetched = 0
+    const out = []
+    for (const line of lines) {
+      const m = POINTER.exec(line)
+      if (!m) { out.push(line); continue }
+      const got = await orca(['orchestration', 'check', '--run', m[3], '--json'])
+      let msgs = null
+      if (got.code === 0) { try { msgs = JSON.parse(got.stdout).result?.messages } catch {} }
+      if (!Array.isArray(msgs)) { log({ action: 'pointer-fetch-failed', run: m[3], why: (got.stderr || got.stdout).slice(0, 200) }); out.push(line); continue }
+      fetched += msgs.length
+      for (const x of msgs) out.push(mailText(x))
+    }
+    return { input: out.join('\n'), fetched }
+  }
+
   // -> { handled, text, changed }: handled = nothing is left for the dispatcher or the model; text = what is left.
-  async function process(input) {
+  async function process(input0) {
+    const { input, fetched } = await expandPointers(input0)
     const { text, stripped } = stripNotices(input)
     const segs = splitMails(text)
     const kept = []
@@ -306,7 +337,7 @@ export function createCodeFirst({
       else kept.push(s)
     }
     if (stripped.length) log({ action: 'notices-stripped', kinds: stripped.map((n) => n.kind), chars: stripped.reduce((a, n) => a + n.chars, 0) })
-    if (!stripped.length && !consumed) return { handled: false, text: input, changed: false }
+    if (!stripped.length && !consumed && !fetched) return { handled: false, text: input0, changed: false }
     let rest = kept
     if (!kept.some((s) => s.mail)) rest = kept.map((s) => ({ ...s, text: s.text.split('\n').filter((l) => !FOOTER.test(l)).join('\n') }))
     const out = rest.map((s) => (s.mail ? s.raw : s.text)).join('\n').replace(/\n{3,}/g, '\n\n').trim()

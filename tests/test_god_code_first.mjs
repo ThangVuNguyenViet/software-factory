@@ -39,7 +39,7 @@ const N_TIME = '[Orca: it is Thu 10 Dec 2026 03:30, the time you were asked to a
 const N_SKILL = '[Orca: they picked a skill for this; load each from its file and follow it: skill:retro "/Users/x/.agents/skills/retro/SKILL.md"]'
 
 // the faked machines: orca answers from a table, ssh and bash are recorded
-function world({ items = {}, topLevel = false, startFails = false } = {}) {
+function world({ items = {}, topLevel = false, startFails = false, check = null } = {}) {
   const calls = []
   let n = 0
   const exec = async (cmd, argv, o = {}) => {
@@ -50,6 +50,7 @@ function world({ items = {}, topLevel = false, startFails = false } = {}) {
         const ref = argv[argv.indexOf('--link') + 1]
         return { code: 0, stdout: JSON.stringify({ result: { items: items[ref] ?? [] } }), stderr: '' }
       }
+      if (a.startsWith('orchestration check')) return check ? { code: 0, stdout: JSON.stringify(check), stderr: '' } : { code: 1, stdout: '', stderr: 'consumer_fenced' }
       if (a.startsWith('orchestration worker-show')) return { code: 0, stdout: JSON.stringify({ result: { worker: { startOptions: { worktree: topLevel ? 'new-top-level' : 'new-child' } } } }), stderr: '' }
       if (a.startsWith('orchestration worker-start')) {
         if (startFails) return { code: 1, stdout: JSON.stringify({ ok: false, error: { message: 'the workspace is gone' } }), stderr: '' }
@@ -333,4 +334,31 @@ test('input with no notice and no handled mail comes back byte for byte (propert
     assert.equal(r.changed, false)
   }
   assert.equal(calls.length, 0)
+})
+
+
+test('a pointer ("You have 1 orchestration message ... check --run run_x") is fetched in code and goes through the same decisions as a whole mail', async () => {
+  const msg = { id: 'msg_p1', from_handle: 'structworker_0965a8cd', type: 'worker_done', priority: 'normal', subject: 'done', body: 'All good.', payload: JSON.stringify({ taskId: 'task_1', dispatchId: 'ctx_p', outcome: 'succeeded' }) }
+  const w = setup({ items: { 'dispatch:ctx_p': [{ number: 493, status: 'in_progress' }] }, check: { ok: true, result: { messages: [msg] } } })
+  const r = await w.cf.process('You have 1 orchestration message (msg_p1). Run `orca orchestration check --run run_abc`.')
+  assert.equal(w.orcaCalls('orchestration check')[0].argv.join(' '), 'orchestration check --run run_abc --json')
+  assert.equal(w.orcaCalls('bot item done').length, 1, 'a successful worker_done fetched from a pointer closes its item in code too')
+  assert.equal(r.handled, true)
+})
+
+test('a fetched mail that needs judgement reaches the model whole, with its reply line', async () => {
+  const msg = { id: 'msg_q1', from_handle: 'structworker_32299f03', type: 'question', priority: 'normal', subject: 'Which port?', body: 'Which port?', payload: JSON.stringify({ taskId: 't', dispatchId: 'ctx_q', question: 'Which port?' }) }
+  const w = setup({ check: { ok: true, result: { messages: [msg] } } })
+  const r = await w.cf.process('You have 1 orchestration message (msg_q1). Run `orca orchestration check --run run_abc`.')
+  assert.equal(r.handled, false)
+  assert.match(r.text, /──── From: STRUCTWORKER_32299F03 \(structworker_32299f03\) \(question\) ────\nSubject: Which port\?/)
+  assert.match(r.text, /orca orchestration reply --id msg_q1/)
+})
+
+test('a pointer whose fetch fails stays as it is for the model', async () => {
+  const w = setup()
+  const text = 'You have 1 orchestration message (msg_p1). Run `orca orchestration check --run run_abc`.'
+  const r = await w.cf.process(text)
+  assert.equal(r.handled, false)
+  assert.equal(r.text, text)
 })
