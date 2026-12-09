@@ -45,14 +45,12 @@ def config(repo: str) -> dict:
 def merge(repo: str, pr: int, head: str) -> str:
     """Merge PR `pr` only at `head`, the head the owner's Merge named. GitHub refuses when the head moved since; the next tick then sees
     the push, and the task goes back to checks for the new head."""
-    now = json.loads(_gh('pr', 'view', str(pr), '-R', repo, '--json', 'headRefOid,state,mergeable') or '{}')
+    now = json.loads(_gh('pr', 'view', str(pr), '-R', repo, '--json', 'headRefOid,state') or '{}')
     if now.get('state') == 'MERGED':
         return 'merged already'
     if now.get('headRefOid') != head:
         return f'head moved to {now.get("headRefOid", "")[:7]}; not merging {head[:7]}'
-    if now.get('mergeable') == 'CONFLICTING':
-        return 'conflict'
-    try:
+    try:    # the merge itself is the conflict check: `mergeable` read right after a push can still be the old head's (proof run)
         _gh('pr', 'merge', str(pr), '-R', repo, '--merge', '--match-head-commit', head)
     except RuntimeError as err:
         if 'conflict' in str(err).lower() or 'not mergeable' in str(err).lower():
