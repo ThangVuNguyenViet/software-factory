@@ -9,7 +9,7 @@
   },
   "mainPath": [
     "s0",
-    "s3"
+    "s2"
   ],
   "states": [
     {
@@ -26,30 +26,24 @@
     },
     {
       "id": "s2",
-      "type": "active",
-      "label": "Folded into a task",
-      "sublabel": "closed"
-    },
-    {
-      "id": "s3",
       "type": "success",
       "label": "Own design session",
       "sublabel": "ok"
     },
     {
-      "id": "s4",
+      "id": "s3",
       "type": "success",
       "label": "Planned child: own design session",
       "sublabel": "ok"
     },
     {
-      "id": "s5",
+      "id": "s4",
       "type": "active",
       "label": "Routed to a session",
       "sublabel": "closed"
     },
     {
-      "id": "s6",
+      "id": "s5",
       "type": "active",
       "label": "Reopened, marked separate",
       "sublabel": "wait"
@@ -60,42 +54,30 @@
       "id": "s0-s2",
       "from": "s0",
       "to": "s2",
-      "label": "folded"
-    },
-    {
-      "id": "s0-s3",
-      "from": "s0",
-      "to": "s3",
       "label": "starts"
     },
     {
-      "id": "s0-s5",
+      "id": "s0-s4",
       "from": "s0",
-      "to": "s5",
+      "to": "s4",
       "label": "routed"
     },
     {
-      "id": "s1-s4",
+      "id": "s1-s3",
       "from": "s1",
-      "to": "s4",
+      "to": "s3",
       "label": "starts"
     },
     {
-      "id": "s2-s6",
-      "from": "s2",
-      "to": "s6",
+      "id": "s4-s5",
+      "from": "s4",
+      "to": "s5",
       "label": "separate + reopen"
     },
     {
-      "id": "s5-s6",
+      "id": "s5-s2",
       "from": "s5",
-      "to": "s6",
-      "label": "separate + reopen"
-    },
-    {
-      "id": "s6-s3",
-      "from": "s6",
-      "to": "s3",
+      "to": "s2",
       "label": "starts"
     }
   ],
@@ -113,7 +95,6 @@
       "dot": "cyan",
       "title": "Steps in full",
       "items": [
-        "folded: the fold check closes it",
         "starts: its own design session starts",
         "routed: the routing check closes it",
         "separate + reopen: the owner adds separate and reopens"

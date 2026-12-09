@@ -13,7 +13,7 @@ Init == /\ t = "building" /\ loaded = FALSE /\ issue = "none" /\ age = 0
 Hold == Mode # "today"
 Cap == Mode = "proposed"
 
-\* handler: bin/dispatch#failed, dispatcher/fixes.py#file
+\* handler: bin/dispatch#failed
 ErrorRaised == /\ issue = "none" /\ ~(loaded /\ ~real)
                /\ issue' = (IF Hold /\ (t = "building" \/ (t = "merged" /\ ~loaded)) THEN "held" ELSE "filed")
                /\ UNCHANGED <<t, loaded, age, real, blocks>>

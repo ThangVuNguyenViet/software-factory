@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Optional, Tuple
 
-from . import metrics, retro as retromod, shouldfix as shouldfixmod, steps as stepmod, ui as uimod
+from . import metrics, shouldfix as shouldfixmod, steps as stepmod, ui as uimod
 
 WORKERS_MARK = '<!-- dispatch:workers -->'
 DESIGN_ROLES = stepmod.DESIGN_ROLES
@@ -85,9 +85,8 @@ class Task:
     machine: Optional[str] = None   # label on:<machine>, written at the first build start (ADR 0008)
     states: Tuple[dict, ...] = ()   # state comments, oldest first: {at, text} (ADR 0023)
     pinned: bool = False            # label pin: the Mac only
-    separate: bool = False          # label separate: the owner keeps it out of an open task's scope (fold.py)
+    separate: bool = False          # label separate: the owner keeps it out of an open task's scope
     fix: bool = False               # label fix: a failure issue (#560); a failure inside its run files nothing
-    friction: Tuple[str, ...] = ()  # why the task was hard (dispatcher/retro.py); read from the issue
     retro: bool = False             # a retro task: label retro; it gets no retro of its own
     returns: Tuple[str, ...] = ()   # why each return to an earlier step happened since the owner last reset the count (#559)
     stopped: bool = False           # label needs:owner: the task hit max_rework and waits for the owner
@@ -384,7 +383,6 @@ def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) 
                 body=issue.get('body') or '', step=steps[0], ui=False, step_labels=steps,
                 stopped=STOPPED in labels, held=held_of(comments), returns=returns_of(comments, config), spend_usd=metrics.spend_since_reset(comments),
                 machine=next((l[3:] for l in labels if l.startswith('on:')), None), pinned='pin' in labels, separate='separate' in labels, fix='fix' in labels,
-                friction=tuple(retromod.friction(comments, labelled='friction' in labels)),
                 retro='retro' in labels or bool(re.search(r'^From: retro\b', issue.get('body') or '', re.M)),
                 approvals=frozenset(l[9:] for l in labels if l.startswith('approved:')) & answered_gates(comments, config))
     if signal:
