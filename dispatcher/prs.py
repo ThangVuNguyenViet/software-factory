@@ -1,6 +1,7 @@
 """What the dispatcher reads about a PR: head, files, patch-id (ADR 0005) and the implementor's critic-decide record. Reads only."""
 from __future__ import annotations
 
+import functools
 import json
 import os
 import subprocess
@@ -35,8 +36,17 @@ def landed(repo: str, number, default_branch: str = 'main') -> Optional[dict]:
     done = merged(repo, number)
     if done is None:
         return None
+    default_branch = default_of(repo) or default_branch       # nestle-vn's is master: a merge into it is not merged elsewhere
     into = done.get('base') or default_branch
     return {**done, 'on_main': into == default_branch or on_branch(repo, done.get('head'), default_branch)}
+
+
+@functools.lru_cache(maxsize=None)
+def default_of(repo: str) -> Optional[str]:
+    try:
+        return gh('api', f'repos/{repo}', '-q', '.default_branch').strip() or None
+    except Exception:       # noqa: BLE001 - unreadable: the caller's default stands
+        return None
 
 
 def on_branch(repo: str, sha: Optional[str], branch: str = 'main') -> bool:

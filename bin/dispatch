@@ -80,6 +80,7 @@ import fcntl
 import json
 import re
 import socket
+import subprocess
 import shutil
 import os
 import sys
@@ -170,6 +171,9 @@ def housekeeping(config, root: Path, dry_run: bool = False) -> None:
     if not dry_run:
         contain.run(config, off)           # sf#796: every worker's terminals keep their 4 GB cap, a terminal opened after the start too
         reap.push(config, root, off)       # ADR 0035: each machine sweeps itself on its timer; the Mac hands them what only it knows
+    if not dry_run:                        # owner, 9 Dec 2026: a merged PR whose change never reached main is said once on its ticket
+        subprocess.run([sys.executable, str(Path(__file__).resolve().parent.parent / 'libexec' / 'off_main.py'), '--flag', '--days', '14',
+                        *config.repos], stdout=sys.stderr, check=False, timeout=600)
     sync.run(config, dry_run, off)         # #578: ~/AGENTS.md and the skills reach every machine
     install.run(config, dry_run, off)      # #596: the same hooks, extensions and repo setup on every machine
     if dry_run:
