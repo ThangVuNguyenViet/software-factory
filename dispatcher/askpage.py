@@ -490,10 +490,3 @@ def attend(state, argv: list, now: Optional[float] = None, opener=focus.open_in_
             mark.write_text(str(now))
     return opened
 
-
-def raise_now(state, ask: dict, argv: list, opener=focus.open_in_chrome) -> str:
-    """For a caller with no tick of its own (ensure-loop from launchd): serve and open this ask at once."""
-    url = url_for(state, ask, argv)
-    opener(url)
-    mark_opened(state, ask)
-    return url

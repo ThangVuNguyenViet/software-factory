@@ -768,6 +768,8 @@ class Status:
     context_tokens: Optional[int]
     workspace: Optional[str] = None   # '<repo-id>::<path>' or 'folder:<id>'
     state: Optional[str] = None       # Orca's task state: ready, succeeded, failed, stopped (someone ended it), ...
+    liveness: Optional[str] = None    # live, exited (the agent process is gone: no background job of its can wake it), unverifiable
+    progress_at: Optional[float] = None   # its last progress note (progressUpdatedAt), epoch seconds
 
     @property
     def awaiting_agent(self) -> bool:
@@ -806,7 +808,8 @@ def status(ref: WorkerRef, raw: bool = False):
     tokens = d.get('contextTokens')
     return Status(live=d.get('liveness') == 'live', stage=d.get('stage') or '', run=d.get('runId'), terminal=d.get('terminal'),
                   finished_at=_epoch(d.get('finishedAt') or d.get('settledAt')),
-                  context_tokens=tokens if isinstance(tokens, int) else None, workspace=d.get('workspace'), state=d.get('state'))
+                  context_tokens=tokens if isinstance(tokens, int) else None, workspace=d.get('workspace'), state=d.get('state'),
+                  liveness=d.get('liveness'), progress_at=_epoch(d.get('progressUpdatedAt')))
 
 
 GONE = re.compile(r'not found|no such|unknown|does not exist|consumer_fenced|fenced|gone', re.I)

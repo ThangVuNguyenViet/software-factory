@@ -4,9 +4,10 @@
 #
 #   god work "<owner's words>" [--repo owner/repo]
 #       Anything that is not a new product feature: fix, check, verify, merge, deploy, diagnose,
-#       research, explain, ops, factory changes. Starts one Opus worker NOW (ad hoc: no grill,
-#       no design session, no owner page). The worker finds the root cause, does the job and
-#       reports back to GOD. Prints the worker's dispatch id.
+#       research, explain, ops, factory changes. Files the request as an owner-request issue,
+#       then starts one Opus worker NOW on it (ad hoc: no grill, no design session, no owner page).
+#       The worker does the job, closes the issue with its report and reports back to GOD; the
+#       dispatcher restarts a lost worker. Prints the worker's dispatch id and the issue.
 #   god idea "<owner's words>" --repo owner/repo [--to <issue number>]
 #       A product change users would see. Lists the repo's open design sessions; with --to it
 #       adds the words to that session, without --to it opens a new one.
@@ -33,28 +34,11 @@ case "$cmd" in
 work)
   [ -n "$words" ] || { echo 'usage: god work "<owner words>" [--repo owner/repo]' >&2; exit 2; }
   r="${repo:-ThangVuNguyenViet/software-factory}"
-  name=$(basename "$r")
-  spec=$(mktemp "${TMPDIR:-/tmp}/god-work.XXXXXX")
-  cat > "$spec" <<EOF
-The owner asked, in his words: "$words"
-
-You are an ad hoc worker (~/AGENTS.md, Worker rules). Do the job fully yourself, now.
-- No grill, no design session, no issue, no step labels, no owner page for this. Only if the result is
-  a change users of a product would see, file it with \`bin/dispatch file-change\` at the end and say so.
-- Look before you act: read the logs, git, the machines, the code. Find the root cause, not only the
-  symptom. If the same kind of failure has happened before, fix the shared cause and say what it was.
-- "Verify" means run it and show the evidence (command and output), never "it should work".
-- Merge or deploy only when the owner's words above ask for it; name his words in the merge.
-- Report to GOD when done: first line what happened, then at most 5 bullets with evidence, then Refs.
-Repo: $r
-EOF
-  route_out=$(D route "$words" --repo "$r" --to adhoc --why "god work: owner's request, done ad hoc" --from "GOD chat" 2>&1 || true)
-  out=$(orca orchestration worker-start --agent pi --model anthropic/claude-opus-5-5 --effort medium \
-        --worktree new-child --repo "name:$name" --task-title "$(printf '%s' "$words" | cut -c1-70)" \
-        --spec-file "$spec" 2>&1) || { echo "god work: worker-start failed: $out" >&2; exit 1; }
-  rm -f "$spec"
-  echo "$out" | grep -oE 'dispatchId=[a-z0-9_]+' | head -1
-  echo "$route_out" | tail -1
+  # owner, 9 Dec 2026: "if any requests were to made into an issue list, it wouldn't be forgotten". The request is an owner-request
+  # issue first, then its Opus worker starts and closes it with its report; the dispatcher restarts a lost one (dispatcher/requests.py).
+  out=$(D request "$words" --repo "$r" --from "GOD chat" 2>&1) || { echo "god work: $out" >&2; exit 1; }
+  echo "$out" | grep -oE '"dispatchId": "ctx_[0-9a-f]+"' | grep -oE 'ctx_[0-9a-f]+' | sed 's/^/dispatchId=/'
+  echo "$out" | grep -oE '"request": "[^"]+"' | sed 's/"request": "\(.*\)"/request: \1/'
   ;;
 idea)
   [ -n "$words" ] && [ -n "$repo" ] || { echo 'usage: god idea "<owner words>" --repo owner/repo [--to <issue>]' >&2; exit 2; }
@@ -82,6 +66,16 @@ for l in sys.stdin:
     up += bool(ok); dead += (not ok)
     print(("LIVE " if ok else "DEAD ") + d.get("url", "") + "  " + d.get("title", "")[:90])
 print(f"{up} live, {dead} dead")'
+  echo
+  echo "== owner requests still open (god work) =="
+  D requests 2>/dev/null | "$PY" -c '
+import sys, json
+n = 0
+for l in sys.stdin:
+    if not l.startswith("{"): continue
+    d = json.loads(l); n += 1
+    print(d["request"] + "  worker " + d["worker"] + (" (restarts used up)" if d.get("gave_up") else "") + "  " + d["title"][9:90])
+print(f"{n} open")'
   echo
   echo "== tasks =="
   D status 2>&1

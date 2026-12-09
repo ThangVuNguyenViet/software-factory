@@ -88,10 +88,6 @@ def code_root() -> Path:
     return Path(os.environ.get('DISPATCH_CODE_ROOT') or ROOT)
 
 
-def running_code(root: Path = None) -> str:
-    """The commit whose code this process runs: what it loaded (LOADED), else HEAD of the checkout."""
-    root = root or code_root()
-    return LOADED.get(str(root)) or _head(root)
 
 
 def update_code(root: Path = None) -> bool:

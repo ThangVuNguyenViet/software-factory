@@ -614,11 +614,6 @@ def merge_waits(state: Path, task, why: str) -> Optional[str]:
         return None
 
 
-def _finished(session: Path) -> bool:
-    try:
-        return bool(read_state(session).get('finished'))
-    except (OSError, ValueError):
-        return False
 
 
 # ---- while the PR is updated with main (ADR 0031, #709; owner 7 Dec 2026: Merge stays on, never pinned to a head) ----
