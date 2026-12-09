@@ -1,0 +1,338 @@
+#!/usr/bin/env python3
+"""proc-reap: end what no longer serves anyone on this machine, so it does not run out of memory (sf#790).
+
+brother-vm dropped on 7 Dec 2026: 96 grill-with-ui servers (83 over a day old, serving no page the owner waits on) and settled pi
+workers kept their memory, swap went to 8186 of 8191 MB, and wt-cap only removes worktrees, never processes. The dispatcher's
+sweep (`dispatch sweep`, a timer on each machine: ADR 0035 item 7) runs this with the holds on stdin:
+
+  {"tasks": ["owner/repo#n", ...], "sessions": ["<grill session folder>", ...], "dispatches": ["ctx_...", ...],
+   "repos": ["software-factory", ...], "allow": ["<regex on a command line>", ...]}
+
+  tasks       the open tasks: their worktrees' workers and processes and their review sessions stay
+  sessions    grill session folders that wait on the owner or belong to an open task: their servers stay
+  dispatches  workers that stay whatever their state (deep-dive sessions, open tasks' workers)
+  repos       the repos the dispatcher tracks: workers and processes in other repos' worktrees stay (optional)
+  allow       ADR 0035 item 11, dispatcher.yaml sweep.allow: a process whose command line matches stays (optional)
+
+Only sessions under ~/.grill-with-ui/sessions (grill pages) and ~/.orca/bots/god/review-sessions (review pages) are touched.
+
+What ends:
+  - a grill-with-ui `server.mjs serve|wait --session DIR` process whose session finished (state.json `finished`) or whose folder is gone;
+  - with holds: every server of a session that is not held and whose oldest process is older than --max-age-hours (default 24);
+  - with holds: a settled Orca worker (succeeded, failed, stopped) that still holds a terminal (live or unverifiable), is not a held
+    dispatch and does not work in an open task's worktree (`<repo>-<n>-...` or `critic-<n>-...`): `orca orchestration worker-release`;
+  - with holds: any other process whose working folder is in a worktree (~/Workspace/<repo>/worktrees/<folder>) of no open task with no
+    live worker, older than --worktree-grace-hours (default 1), unless the allow-list matches it (ADR 0035 items 2 and 11).
+Ending is SIGTERM, then SIGKILL after 5 seconds. This process and its parents are never ended.
+Without --holds only finished or gone sessions end: nothing else is known to be safe. Holds that cannot be read end nothing (exit 2).
+
+  proc-reap [--holds FILE|-] [--max-age-hours H] [--worktree-grace-hours H] [--dry-run] [--json]
+
+One line per process or worker ended (JSON with --json). Exit 0, or 2 when the holds cannot be read.
+"""
+import argparse
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+GRILL = re.compile(r'grill-with-ui/server\.mjs\s+(serve|wait)\b.*?\s--session(?:\s+|=)(\S+)')
+SETTLED = {'succeeded', 'failed', 'stopped'}
+HOLDS_TERMINAL = {'live', 'unverifiable'}
+GONE_TERMINAL = {'released', 'release_pending'}
+
+
+def session_roots():
+    return [os.path.realpath(os.path.expanduser(r)) + os.sep for r in ('~/.grill-with-ui/sessions', '~/.orca/bots/god/review-sessions')]
+
+
+def etime_seconds(text):
+    """ps etime: [[dd-]hh:]mm:ss."""
+    days, _, rest = text.strip().rpartition('-')
+    parts = [int(x) for x in rest.split(':')]
+    while len(parts) < 3:
+        parts.insert(0, 0)
+    return int(days or 0) * 86400 + parts[0] * 3600 + parts[1] * 60 + parts[2]
+
+
+def processes():
+    """[{pid, ppid, age, command}] of this user's processes."""
+    done = subprocess.run(['ps', '-axo', 'pid=,ppid=,uid=,etime=,command='], capture_output=True, text=True, check=False)
+    out, uid = [], str(os.getuid())
+    for line in done.stdout.splitlines():
+        bits = line.split(None, 4)
+        if len(bits) < 5 or not bits[0].isdigit() or bits[2] != uid:
+            continue
+        try:
+            out.append({'pid': int(bits[0]), 'ppid': int(bits[1]), 'age': etime_seconds(bits[3]), 'command': bits[4]})
+        except ValueError:
+            continue
+    return out
+
+
+def mine(procs):
+    """This process and its ancestors: never ended."""
+    parent = {p['pid']: p['ppid'] for p in procs}
+    out, pid = set(), os.getpid()
+    while pid and pid not in out:
+        out.add(pid)
+        pid = parent.get(pid, 0)
+    return out
+
+
+def grill_processes(procs):
+    """[(pid, age seconds, mode, session)] for this user's grill-with-ui servers."""
+    out, skip = [], mine(procs)
+    for p in procs:
+        m = GRILL.search(p['command'])
+        if m and p['pid'] not in skip:
+            out.append((p['pid'], p['age'], m.group(1), m.group(2)))
+    return out
+
+
+def task_keys(tasks):
+    """'owner/repo#n' -> (owner, repo, n) for each readable task id."""
+    out = []
+    for t in tasks:
+        m = re.fullmatch(r'([^/\s]+)/([^#\s]+)#(\d+)', str(t))
+        if m:
+            out.append(m.groups())
+    return out
+
+
+def session_held(session, holds):
+    path = os.path.realpath(os.path.expanduser(session))
+    if any(os.path.realpath(os.path.expanduser(h)) == path for h in holds.get('sessions', [])):
+        return True
+    name = os.path.basename(path)       # a review session: <owner>__<repo>-<n>-<sha>
+    return any(name.startswith(f'{o}__{r}-{n}-') for o, r, n in task_keys(holds.get('tasks', [])))
+
+
+def session_finished(session):
+    """'session finished', 'session gone' or None."""
+    state = Path(os.path.expanduser(session)) / 'state.json'
+    if not state.parent.is_dir():
+        return 'session gone'
+    try:
+        data = json.loads(state.read_text())
+    except (OSError, ValueError):
+        return 'session gone' if not state.exists() else None
+    return 'session finished' if data.get('finished') else None
+
+
+def end(pids, dry):
+    """SIGTERM, then SIGKILL for what is still there after 5 seconds. Returns the pids that were there to end."""
+    import time
+    sent = []
+    for pid in pids:
+        try:
+            os.kill(pid, 0 if dry else signal.SIGTERM)
+            sent.append(pid)
+        except OSError:
+            continue
+    if dry or not sent:
+        return sent
+    deadline = time.time() + 5
+    left = list(sent)
+    while left and time.time() < deadline:
+        time.sleep(0.2)
+        left = [pid for pid in left if alive(pid)]
+    for pid in left:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    return sent
+
+
+def alive(pid):
+    try:
+        done, _ = os.waitpid(pid, os.WNOHANG)      # a child of ours (only in tests) is reaped here
+        if done:
+            return False
+    except ChildProcessError:
+        pass
+    except OSError:
+        return False
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    try:                                            # a zombie has ended
+        return Path(f'/proc/{pid}/stat').read_text().split(') ', 1)[1][:1] != 'Z'
+    except (OSError, IndexError):
+        return True
+
+
+def reap_grill(procs, holds, max_age, dry, say):
+    by_session, roots = {}, session_roots()
+    for pid, age, mode, session in grill_processes(procs):
+        if not any(os.path.realpath(os.path.expanduser(session)).startswith(r) for r in roots):
+            continue
+        by_session.setdefault(session, []).append((pid, age, mode))
+    for session, procs in by_session.items():
+        why = session_finished(session)
+        if why is None and holds is not None and not session_held(session, holds) and max(a for _, a, _ in procs) >= max_age:
+            why = f'older than {max_age // 3600}h and not waiting on the owner'
+        if why is None:
+            continue
+        ended = set(end([pid for pid, _, _ in procs], dry))
+        for pid, age, mode in procs:
+            if pid in ended:
+                say({'kind': 'grill', 'pid': pid, 'mode': mode, 'session': session, 'age_hours': round(age / 3600, 1), 'why': why,
+                     'did': 'would end' if dry else 'ended'})
+
+
+def orca(*args):
+    done = subprocess.run(['orca', *args], capture_output=True, text=True, check=False, timeout=60)
+    return done.returncode, done.stdout, done.stderr
+
+
+def settled_workers():
+    """Every worker this machine's Orca lists (all Runs), page by page."""
+    rows, cursor = [], None
+    for _ in range(50):
+        code, out, err = orca('orchestration', 'worker-list', '--json', '--limit', '100', *(['--cursor', cursor] if cursor else []))
+        if code:
+            raise RuntimeError(f'worker-list: {(err or out).strip()[:200]}')
+        data = json.loads(out.split('\n{')[0])
+        result = data.get('result', data)
+        rows += result.get('workers', [])
+        cursor = result.get('nextCursor')
+        if not cursor:
+            break
+    return rows
+
+
+WORKTREE = re.compile(r'(?:^|/)([^/]+)/worktrees/(?:\1/)?([^/]+)(?:/|$)')     # Orca: <repo>/worktrees/<repo>/<folder>
+
+
+def worktree_of(path):
+    """(repo, folder) of a path inside <repo>/worktrees/[<repo>/]<folder>, or None."""
+    m = WORKTREE.search(path or '')
+    return (m.group(1), m.group(2)) if m else None
+
+
+def task_owns(repo, folder, holds):
+    """An open task's worktree: <repo>-<n>[-...] or critic-<n>[-...] for a held task <owner>/<repo>#<n>."""
+    for _, task_repo, n in task_keys(holds.get('tasks', [])):
+        for prefix in ((f'{task_repo}-{n}', f'critic-{n}') if repo in (None, task_repo) else ()):
+            if folder == prefix or folder.startswith(prefix + '-'):
+                return True
+    return False
+
+
+def untracked(repo, holds):
+    """A repo the dispatcher does not track (holds name the tracked ones): its workers and processes are not ours to end."""
+    return 'repos' in holds and repo not in set(holds['repos'])
+
+
+def worker_held(row, holds):
+    if row.get('dispatchId') in set(holds.get('dispatches', [])):
+        return True
+    where = row.get('workspace') or ''
+    if '::' not in where:           # a folder workspace (GOD's home, a session folder) is never a finished task's
+        return True
+    path = where.split('::', 1)[1].rstrip('/')
+    found = worktree_of(path + '/')
+    repo, folder = found if found else (None, os.path.basename(path))
+    return untracked(repo, holds) or task_owns(repo, folder, holds)
+
+
+def reap_workers(rows, holds, dry, say):
+    for row in rows:
+        if row.get('state') not in SETTLED or row.get('liveness') not in HOLDS_TERMINAL or row.get('terminalState') in GONE_TERMINAL:
+            continue
+        if worker_held(row, holds):
+            continue
+        dispatch = row.get('dispatchId')
+        did = 'would release'
+        if not dry:
+            code, out, err = orca('orchestration', 'worker-release', '--dispatch', dispatch, '--json')
+            did = 'released' if code == 0 else f'release failed: {(err or out).strip()[:200]}'
+        say({'kind': 'worker', 'dispatch': dispatch, 'state': row.get('state'), 'workspace': row.get('workspace'), 'did': did})
+
+
+def working_folders(pids):
+    """{pid: working folder} (Linux /proc, else lsof)."""
+    out = {}
+    if Path('/proc/self/cwd').exists():
+        for pid in pids:
+            try:
+                out[pid] = os.readlink(f'/proc/{pid}/cwd')
+            except OSError:
+                continue
+        return out
+    done = subprocess.run(['lsof', '-a', '-d', 'cwd', '-Fpn', '-u', str(os.getuid())], capture_output=True, text=True, check=False)
+    pid = None
+    for line in done.stdout.splitlines():
+        if line.startswith('p'):
+            pid = int(line[1:])
+        elif line.startswith('n') and pid is not None:
+            out[pid] = line[1:]
+    return out
+
+
+def reap_worktrees(procs, rows, holds, grace, dry, say):
+    """ADR 0035 item 2: a process belongs to the task whose worktree it runs in, and goes once no live worker works there and the task is
+    not open, after `grace` seconds; the allow-list (item 11), grill servers (reap_grill) and this sweep itself are never touched."""
+    home = os.path.realpath(os.path.expanduser('~/Workspace')) + os.sep
+    live = {worktree_of(r['workspace'].split('::', 1)[1] + '/') for r in rows
+            if r.get('state') not in SETTLED and '::' in (r.get('workspace') or '')}
+    allow = [re.compile(a) for a in holds.get('allow', [])]
+    skip = mine(procs)
+    candidates = [p for p in procs if p['pid'] not in skip and p['age'] >= grace and not GRILL.search(p['command'])
+                  and not any(a.search(p['command']) for a in allow)]
+    folders = working_folders([p['pid'] for p in candidates])
+    for p in candidates:
+        where = os.path.realpath(folders.get(p['pid']) or '')
+        if not where.startswith(home):
+            continue
+        found = worktree_of(where[len(home) - 1:] + '/')
+        if not found or found in live or untracked(found[0], holds) or task_owns(found[0], found[1], holds):
+            continue
+        if end([p['pid']], dry):
+            say({'kind': 'worktree', 'pid': p['pid'], 'worktree': '/'.join(found), 'command': p['command'][:200],
+                 'age_hours': round(p['age'] / 3600, 1), 'did': 'would end' if dry else 'ended'})
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description='End stale grill-with-ui servers and release settled Orca workers on this machine.')
+    p.add_argument('--holds', help="JSON of what stays ({tasks, sessions, dispatches}); '-' reads stdin")
+    p.add_argument('--max-age-hours', type=float, default=24.0)
+    p.add_argument('--worktree-grace-hours', type=float, default=1.0)
+    p.add_argument('--dry-run', action='store_true')
+    p.add_argument('--json', action='store_true')
+    a = p.parse_args(argv)
+    holds = None
+    if a.holds:
+        try:
+            holds = json.loads(sys.stdin.read() if a.holds == '-' else Path(a.holds).read_text())
+            if not isinstance(holds, dict):
+                raise ValueError('not an object')
+        except (OSError, ValueError) as err:
+            print(f'proc-reap: holds cannot be read ({err}); nothing ended', file=sys.stderr)
+            return 2
+
+    def say(row):
+        print(json.dumps(row) if a.json else ' '.join(f'{k}={v}' for k, v in row.items()), flush=True)
+
+    procs = processes()
+    reap_grill(procs, holds, int(a.max_age_hours * 3600), a.dry_run, say)
+    if holds is None:
+        return 0
+    try:
+        rows = settled_workers()
+    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as err:     # live workers unknown: nothing else ends
+        print(f'proc-reap: workers: {err}', file=sys.stderr)
+        return 0
+    reap_workers(rows, holds, a.dry_run, say)
+    reap_worktrees(procs, rows, holds, int(a.worktree_grace_hours * 3600), a.dry_run, say)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

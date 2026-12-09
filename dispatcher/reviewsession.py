@@ -346,11 +346,14 @@ def who(session: Path) -> dict:
 
 
 # ---- the grill-with-ui server and the info file that says it is up ----
-def start_server(session: Path) -> dict:
-    """`server.mjs serve --detach`: prints the ready line with the page's url; reuses a server already up for this session."""
+def start_server(session: Path, own_home: bool = True) -> dict:
+    """`server.mjs serve --detach`: prints the ready line with the page's url; reuses a server already up for this session. A design
+    session under grill-with-ui's own home (own_home False) keeps that home."""
+    env = {k: v for k, v in os.environ.items() if k not in ('ORCA_TERMINAL_HANDLE', 'ORCA_ENVIRONMENT')}  # the server would record this process's terminal over the worker's
+    if own_home:
+        env['GRILL_HOME'] = str(Path(session).parent)
     done = subprocess.run([node(), str(grill_home() / 'server.mjs'), 'serve', '--session', str(session), '--detach'],
-                          capture_output=True, text=True, check=False, env={**{k: v for k, v in os.environ.items() if k not in ('ORCA_TERMINAL_HANDLE', 'ORCA_ENVIRONMENT')},
-                                'GRILL_HOME': str(Path(session).parent)})   # the server would record this process's terminal over the worker's
+                          capture_output=True, text=True, check=False, env=env)
     for line in done.stdout.splitlines():
         try:
             got = json.loads(line)
@@ -482,7 +485,7 @@ def serves(session: Path) -> Optional[int]:
         parts = urllib.parse.urlsplit(got['url'])
         probe = urllib.parse.urlunsplit((parts.scheme, parts.netloc, '/listener', parts.query, ''))
         with urllib.request.urlopen(probe, timeout=3) as r:
-            if os.path.normpath(str(json.loads(r.read().decode() or '{}').get('session') or '')) == os.path.normpath(str(session)):
+            if os.path.realpath(str(json.loads(r.read().decode() or '{}').get('session') or '')) == os.path.realpath(str(session)):   # /var is /private/var
                 return int(got['pid'])
     except (OSError, ValueError, KeyError, urllib.error.URLError):
         return None
@@ -498,6 +501,69 @@ def kill_server(session: Path) -> None:
             pass
 
 
+# ---- the page link that never dies (owner, 9 Dec 2026: "all five item page links are dead") ----
+# A page's own url names its grill-with-ui server's port, and that server stops when the page is answered and its task leaves the gate
+# (`reap`, `stop`), or dies with the Mac's sleep. Needs you kept the port link, so every item whose page had finished linked a dead port.
+# The item now links the dispatcher's ask server (`page/<root>/<session>`, its port and token kept across restarts), which serves the
+# session again on its old port when nothing answers, and the tick leaves a page opened that way up for REVIVE_KEEP.
+REVIVE_KEEP = 3600
+REVIVED_FILE = 'revived'
+
+
+def grill_sessions() -> Path:
+    return Path(os.environ.get('GRILL_SESSIONS') or Path.home() / '.grill-with-ui' / 'sessions')
+
+
+def _roots(state: Path) -> dict:
+    return {'r': Path(state) / 'review-sessions', 'a': Path(state) / 'ask-sessions', 'g': grill_sessions()}
+
+
+def stable_path(state: Path, session) -> Optional[str]:
+    """'page/<root>/<session under it>' for a session this Mac can serve again, else None (a session on another machine)."""
+    if not session:
+        return None
+    here = Path(os.path.realpath(str(session)))
+    for key, root in _roots(state).items():
+        try:
+            rel = here.relative_to(os.path.realpath(str(root)))
+        except ValueError:
+            continue
+        if rel.parts and _state_file(here).exists():
+            return f'page/{key}/' + '/'.join(urllib.parse.quote(p) for p in rel.parts)
+    return None
+
+
+def resolve(state: Path, path: str) -> Optional[Path]:
+    """The session folder a 'page/...' path names, only inside the page roots and only a real session (its state.json)."""
+    key, _, rest = urllib.parse.unquote(path).partition('/')
+    root = _roots(state).get(key)
+    if root is None or not rest:
+        return None
+    base = os.path.realpath(str(root))
+    session = Path(os.path.realpath(os.path.join(base, rest)))
+    if not str(session).startswith(base + os.sep) or not _state_file(session).exists():
+        return None
+    return session
+
+
+def revive(session: Path, now: Optional[float] = None) -> str:
+    """The url of the session's page, served again (on its last port, grill-with-ui's own choice) when nothing answers for it; the page
+    is marked revived so the tick's `reap` leaves it up for REVIVE_KEEP. Raises RuntimeError when the server does not start."""
+    session = Path(session)
+    (session / REVIVED_FILE).write_text(str(now or time.time()))
+    if serves(session):
+        return json.loads((session / 'server.json').read_text())['url']
+    under_grill = str(os.path.realpath(str(session))).startswith(os.path.realpath(str(grill_sessions())) + os.sep)
+    return start_server(session, own_home=not under_grill)['url']
+
+
+def _revived_lately(session: Path, now: float) -> bool:
+    try:
+        return now - float((Path(session) / REVIVED_FILE).read_text() or 0) < REVIVE_KEEP
+    except (OSError, ValueError):
+        return False
+
+
 def reap(state: Path, keep: set, now: Optional[float] = None) -> list:
     """Stop the page servers no one needs (the tick): a session under review-sessions/ or ask-sessions/ that is not in `keep`, once its
     answer is over GRACE_SECONDS old. A session in `keep` stays up even when answered: a review page whose task is still at the merge gate
@@ -507,7 +573,7 @@ def reap(state: Path, keep: set, now: Optional[float] = None) -> list:
     out = []
     for parent in ('review-sessions', 'ask-sessions'):
         for session in sorted((Path(state) / parent).glob('*')):
-            if not (session / 'server.json').exists() or _answered_lately(session, now) or busy(session):
+            if not (session / 'server.json').exists() or _answered_lately(session, now) or busy(session) or _revived_lately(session, now):
                 continue
             if str(session) in keep:
                 continue

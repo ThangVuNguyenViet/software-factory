@@ -2,7 +2,6 @@
 \* A new step:grill issue on one dispatcher tick (sf#686, ADR 0030): the fold check, the intake (routing) check, then its own design
 \* session. The issue may be a planned child (it names its parent, or an open issue lists it on a "- #n" line); the owner may reopen a
 \* closed issue with the `separate` label, at most twice.
-\* outside: bin/dispatch#guess_fold - folded into Fold: the cheap model's guess closes the issue the same way fold_new does
 \* outside: bin/dispatch#end_trackers - closes a design tracker whose tickets are all done, never a new issue
 \* outside: bin/dispatch#answer_rework - closes a task the owner ended at its rework cap, past the new-issue step
 \* outside: dispatcher/ledger.py#finish - closes a task that merged or ended, past the new-issue step
@@ -19,7 +18,7 @@ Init == status = "new" /\ separate = FALSE /\ planned \in BOOLEAN /\ reopens = 0
 
 Closing == closedWhileSeparate' = (closedWhileSeparate \/ separate) /\ closedWhilePlanned' = (closedWhilePlanned \/ planned)
 
-\* handler: bin/dispatch#fold_new, dispatcher/fold.py#is_new
+\* handler: dispatcher/fold.py#is_new (the tick's fold call is frozen by ADR 0046; the action stays until fold.py is deleted)
 Fold == status = "new" /\ ~separate /\ (FIXED => ~planned)
         /\ status' = "folded" /\ Closing /\ UNCHANGED <<separate, planned, reopens>>
 

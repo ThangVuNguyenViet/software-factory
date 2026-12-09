@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from . import askpage, frontdesk, ledger
+from . import askpage, frontdesk, ledger, reviewsession
 
 NUDGE = 'nudge: needs-you sync'      # the retired automation's prompt; GOD's router drops a leftover one
 
@@ -45,13 +45,33 @@ def line(entry: dict) -> str:
     return text[:200]
 
 
+def _sessions_by_url(state) -> dict:
+    """The review pages served now, url -> session folder (a merge gate's waiting entry names only its url)."""
+    try:
+        return {r['url']: r['session'] for r in reviewsession.current(Path(state)) if r.get('url') and r.get('session')}
+    except (OSError, ValueError, KeyError):
+        return {}
+
+
+def lasting(state, url: str, session=None, base: str = '', by_url: Optional[dict] = None) -> str:
+    """The link that goes on the item: the ask server's page/... link for a page this Mac can serve again, so the link outlives the page's
+    own server (owner, 9 Dec 2026: items 364-370 linked ports nothing listened on); else the page's url as it is."""
+    if not base:
+        return url
+    if url.startswith('ask/'):
+        return base + url
+    rel = reviewsession.stable_path(Path(state), session or (by_url or {}).get(url))
+    return base + rel if rel else url
+
+
 def desired(state) -> dict:
     out = {}
     base = _base(state)
+    by_url = _sessions_by_url(state)
     for e in askpage.waiting(state)['items']:
-        url = e.get('url') or ''
-        if url.startswith('ask/'):
-            url = base + url
+        if e.get('sent'):       # the owner sent on its page: it waits on the worker or GOD, not on him (owner, 8 Dec 2026)
+            continue
+        url = lasting(state, e.get('url') or '', e.get('session'), base, by_url)
         out[e['key']] = {'key': e['key'], 'task': e.get('task') or _task_of_ask(state, e['key']), 'title': e.get('title', ''),
                          'line': line(e), 'url': url}
     return out
@@ -248,9 +268,11 @@ def plan(state) -> list:
         new = _todo(links.get(task_id), item, linked, refused)
         if new and item_key not in opening:
             ops.append({'op': 'link', 'item': str(item), 'item_key': item_key, 'task': task_id, 'links': new})
+    sent = {e['key']: e['sent'] for e in askpage.waiting(state)['items'] if e.get('sent')}
     for key, row in have.items():
         if key not in want:
-            ops.append({'op': 'close', 'key': key, 'item': row.get('item'), 'task': row.get('task')})
+            ops.append({'op': 'close', 'key': key, 'item': row.get('item'), 'task': row.get('task'),
+                        **({'note': f'Sent on the page; waiting on {sent[key]}.'} if key in sent else {})})
     return ops + _posts(state, items) + _dones(state, items)      # the merge line is posted before the item closes
 
 

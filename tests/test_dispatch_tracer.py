@@ -281,7 +281,7 @@ class Dispatch(unittest.TestCase):
         self.bin.mkdir()
         (self.bin / 'osascript').write_text('#!/bin/sh\necho none\n')
         (self.bin / 'osascript').chmod(0o755)
-        for name, text in (('gh', FAKE_GH), ('orca', FAKE_ORCA), ('rsync', FAKE_TOOL), ('ship', FAKE_TOOL), ('open', FAKE_TOOL), ('ssh', FAKE_TOOL), ('wt-cap', FAKE_TOOL), ('contain', FAKE_TOOL), ('sf-install', FAKE_TOOL), ('classifier', FAKE_CLASSIFIER), ('ui-baseline', FAKE_BASELINE)):
+        for name, text in (('gh', FAKE_GH), ('orca', FAKE_ORCA), ('rsync', FAKE_TOOL), ('ship', FAKE_TOOL), ('open', FAKE_TOOL), ('ssh', FAKE_TOOL), ('wt-cap', FAKE_TOOL), ('contain', FAKE_TOOL), ('proc-reap', FAKE_TOOL), ('sf-install', FAKE_TOOL), ('classifier', FAKE_CLASSIFIER), ('ui-baseline', FAKE_BASELINE)):
             (self.bin / name).write_text(text)
             (self.bin / name).chmod(0o755)
         self.state_file = self.root / 'gh.json'
@@ -295,6 +295,7 @@ class Dispatch(unittest.TestCase):
         import yaml
         data = yaml.safe_load(text)
         data['repos'] = [REPO]      # the fake gh answers every repo with the same issues
+        data.pop('hold', None)      # the shipped yaml holds software-factory (ADR 0046), which the copy renamed to REPO
         data['machines'].pop('my-pc', None)     # these tests are about two machines; tests/test_dispatch_machines.py covers three
         data['machines']['local']['max_workers'] = 3        # the placement tests below pin caps so headroom differs; the shipped yaml has none
         data['machines']['brother-vm']['max_workers'] = 6
@@ -375,7 +376,7 @@ class Dispatch(unittest.TestCase):
 
     def run_cli(self, *args, home=None, caller='chat-1'):
         env = {**os.environ, 'PATH': f'{self.bin}:{os.environ["PATH"]}', 'FAKE_STATE': str(self.state_file), 'FAKE_CALLER': caller,
-               'DISPATCH_WT_CAP': str(self.bin / 'wt-cap'), 'DISPATCH_CONTAIN': str(self.bin / 'contain'), 'DISPATCH_SF_INSTALL': str(self.bin / 'sf-install'), 'DISPATCH_UI_BASELINE': str(self.bin / 'ui-baseline'), 'GOD_STATE_DIR': str(self.root / 'godstate'),
+               'DISPATCH_WT_CAP': str(self.bin / 'wt-cap'), 'DISPATCH_CONTAIN': str(self.bin / 'contain'), 'DISPATCH_PROC_REAP': str(self.bin / 'proc-reap'), 'DISPATCH_SF_INSTALL': str(self.bin / 'sf-install'), 'DISPATCH_UI_BASELINE': str(self.bin / 'ui-baseline'), 'GOD_STATE_DIR': str(self.root / 'godstate'),
                'REVIEW_STAGING': str(self.root / 'review-staging'), 'DISPATCH_CLASSIFIER': str(self.bin / 'classifier'),
                'GOD_SPAWN_GATE': str(self.root / 'gate.sh'), 'HOLD_TARGETS': self.hold,
                # libexec/chrome-open: a fake osascript (no tab found), so a test never reads the owner's Chrome and every machine takes
@@ -963,13 +964,12 @@ class Config(unittest.TestCase):
         with self.assertRaisesRegex(steps.ConfigError, 'duplicate step "grill".*requires "vibes"'):
             steps.parse(data)
 
-    def test_design_and_implementor_run_opus_medium_and_the_retro_sonnet(self):
+    def test_design_and_implementor_run_opus_medium(self):
         config = steps.parse(self.good())        # owner, 5 Dec 2026 (ADR 0024)
         self.assertEqual((config.worker.agent, config.worker.model, config.worker.effort), ('pi', 'anthropic/claude-opus-5-5', 'medium'))
         self.assertEqual(config.worker_for('build'), config.worker)
         self.assertEqual(config.worker_for('grill'), config.worker)
-        self.assertEqual(config.worker_for('retro').model, 'anthropic/claude-sonnet-5-5')
-        self.assertEqual(config.worker_for('retro').agent, 'pi')
+        self.assertEqual(config.worker_for('retro'), config.worker)     # ADR 0046 froze the retro; its Sonnet role left the yaml
         bare = steps.parse({**self.good(), 'worker': None})
         self.assertEqual((bare.worker.agent, bare.worker.effort), ('pi', 'medium'))
 

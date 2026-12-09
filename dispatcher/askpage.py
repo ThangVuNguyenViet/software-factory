@@ -22,11 +22,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import askgrill, focus, proc
+from . import askgrill, focus, proc, reviewsession
 
 LONG_WAIT = 3600            # an ask opened and not answered after this long is listed as over an hour
 REOPEN_EVERY = 24 * 3600    # the waiting list opens itself again this often while anything waits
 HELD = ('Hold',)      # the one answer after which the same key is not asked again until the task changes
+SENT_TO_GOD = 'Sent to GOD: the worker was not reachable'      # the dispatcher's line in a page's thread
 _LOCK = threading.RLock()     # this process's threads; _update adds a file lock the hook and the tick share
 
 
@@ -234,22 +235,49 @@ def open_pages(state) -> list:
     return out
 
 
+def sent_to(session=None, thread=None) -> str:
+    """Whom the page waits on after the owner's last Send ('the worker' or 'GOD'), or '' when it waits on him (owner, 8 Dec 2026: a Send
+    clears Needs you until a reply or a new question). Read from facts: a thread whose last word is his or the line that it went to GOD,
+    or a Send in the session's events past agent.handled (forwarded.json: the grill server sent it to GOD)."""
+    last = (reviewsession.thread_load(thread) or [{}])[-1] if thread and Path(thread).exists() else {}
+    if last.get('text') == SENT_TO_GOD or last.get('who') == 'owner':
+        return 'GOD' if last.get('who') != 'owner' else 'the worker'
+    try:
+        handled = int(reviewsession.read_state(session)['agent'].get('handled') or 0)
+    except (OSError, ValueError, KeyError, TypeError):
+        return ''
+    if not any(e.get('type') == 'send' and int(e.get('seq') or 0) > handled for e in reviewsession.events(session)):
+        return ''
+    try:
+        return 'GOD' if json.loads((Path(session) / 'forwarded.json').read_text()).get('to') == 'GOD' else 'the worker'
+    except (OSError, ValueError):
+        return 'the worker'
+
+
+def _thread_of(state, key: str):
+    gate, _, task = key.partition(':')
+    return Path(state) / 'review-threads' / f'{task.replace("/", "__").replace("#", "-")}.json' if gate == 'merge' else None
+
+
 def waiting(state, now: Optional[float] = None) -> dict:
-    """{'items': [...], 'long': [...]}: everything that waits on the owner, and the part of it that has waited over an hour."""
+    """{'items': [...], 'long': [...]}: everything that waits on the owner, and the part of it that has waited over an hour; an item he
+    sent on and that waits on its worker or GOD has `sent` (sent_to) and is in neither Needs you nor `long`."""
     now = now or time.time()
     try:
         gate = json.loads(waiting_file(state).read_text()).get('items', [])
     except (OSError, ValueError):
         gate = []
     items = [{'key': i['key'], 'title': i.get('title', ''), 'what': i.get('what', ''), 'url': i.get('url', ''), 'since': i.get('since', now),
-              'reachable': i.get('reachable', True),
+              'reachable': i.get('reachable', True), **({'session': i['session']} if i.get('session') else {}),
+              'sent': sent_to(i.get('session'), _thread_of(state, i['key'])),
               **({'kind': i['kind'], 'task': i.get('task')} if i.get('kind') else {})} for i in gate]   # a stuck line goes on its task's item (sf#898)
     for r in open_pages(state):
-        items.append({'key': r['key'], 'title': r.get('title', ''), 'what': r.get('what', ''), 'url': r.get('url', ''), 'since': r.get('since', now)})
+        items.append({'key': r['key'], 'title': r.get('title', ''), 'what': r.get('what', ''), 'url': r.get('url', ''), 'since': r.get('since', now),
+                      **({'session': r['session']} if r.get('session') else {}), 'sent': sent_to(r['session'])})
     for a in open_asks(state):
         items.append({'key': a['id'], 'title': a.get('title') or a['question'], 'what': a['question'], 'url': f'ask/{a["id"]}',
-                      'since': a.get('opened') or a['created'], 'ask': True})
-    return {'items': items, 'long': [i for i in items if now - i['since'] >= LONG_WAIT]}
+                      'since': a.get('opened') or a['created'], 'ask': True, 'sent': sent_to(thread=askgrill.session_dir(state, a) / 'thread.json')})
+    return {'items': items, 'long': [i for i in items if now - i['since'] >= LONG_WAIT and not i['sent']]}
 
 
 # ---- pages -----------------------------------------------------------------------------------------------------------------------
@@ -279,6 +307,7 @@ def render_list(data: dict, now: Optional[float] = None) -> str:
         link = i['url']
         title = f'<a href="{e(link)}">{e(i["title"])}</a>' if link else e(i['title'])     # a machine outage has no page (sf#731)
         down = '' if i.get('reachable', True) else '; its machine is not answering, the page comes back when it does'
+        down += f'; you sent it, waiting on {i["sent"]}' if i.get('sent') else ''
         return f'<li>{title}: {e(i["what"])} <small>(waiting {wait}{down})</small></li>'
     long_keys = {i['key'] for i in data['long']}
     fresh = [i for i in data['items'] if i['key'] not in long_keys]
@@ -333,6 +362,19 @@ class AskServer:
                 if rel == 'weekly':         # sf#652: the weekly metrics page (dispatcher/weekly.py)
                     page = Path(outer.state) / 'weekly' / 'index.html'
                     return self._send(200, page.read_bytes()) if page.is_file() else self._send(404, b'no weekly page yet', 'text/plain')
+                if rel.startswith('page/'):     # a Needs-you link: the page served again when its server stopped (9 Dec 2026)
+                    session = reviewsession.resolve(outer.state, rel[len('page/'):])
+                    if session is None:
+                        return self._send(404, b'not found', 'text/plain')
+                    try:
+                        to = reviewsession.revive(session)
+                    except (RuntimeError, OSError, ValueError, KeyError) as err:
+                        return self._send(503, f'The page did not start: {err}'.encode(), 'text/plain; charset=utf-8')
+                    self.send_response(302)
+                    self.send_header('location', to)
+                    self.send_header('content-length', '0')
+                    self.end_headers()
+                    return
                 m = re.fullmatch(r'ask/([\w-]+)', rel)
                 ask = load(outer.state, m.group(1)) if m else None
                 if ask is None:

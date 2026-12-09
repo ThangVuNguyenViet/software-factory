@@ -91,7 +91,7 @@ export async function syncNeedsYou(run, orca) {
       // item 361: a merged or closed task's item leaves In progress, with the merge line as its close note
       ok = (await orca(['bot', 'item', 'done', String(item), '--note', op.line || 'Done.'])).code === 0
     } else if (op.op === 'close') {
-      ok = !item || (await orca(['bot', 'item', 'set', item, '--status', 'in-progress', '--note', 'Answered on the page.'])).code === 0
+      ok = !item || (await orca(['bot', 'item', 'set', item, '--status', 'in-progress', '--note', op.note || 'Answered on the page.'])).code === 0
     }
     // the item shows its task's session thread and PR like default Orca (owner, 7 Dec 2026, sf#786); a failed link is planned again
     // all refs in one call; when Orca refuses it, one ref per call, so a ref it refuses (a worker it does not know) keeps no other off
