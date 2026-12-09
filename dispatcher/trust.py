@@ -105,15 +105,6 @@ def offer_question(repo: str, kind: str) -> str:
     return f'Skip the review page for {repo} {kind} PRs and merge after CI?'
 
 
-def offer_context(repo: str, kind: str, r: dict) -> str:
-    lines = '\n'.join(f'- {time.strftime("%Y-%m-%d", time.localtime(h["at"]))} {h["task"]}: {"clean" if h["good"] else "not clean: " + h["why"]}'
-                      for h in r['history'][-r['clean']:])
-    return (f'The last {r["clean"]} {kind} PRs in {repo} merged with no Send back and a good outcome after a day and a week '
-            f'(CI on main, no revert, no later fix). With Skip it, a {kind} PR merges after CI and a passing critic decision; each one '
-            f'stays on the waiting list for a day as "merged without review" with Revert, and any bad outcome sets the kind back to review.'
-            f'\n\nThe record:\n{lines}')
-
-
 OPTIONS = ['Skip it (recommended) | the next ' + '{kind} PRs merge after CI; each is listed for a day with Revert',
            'Keep reviewing | every {kind} PR keeps its review page and your Merge',
            'Ask again after 20 | asked again at 20 clean merges in a row']

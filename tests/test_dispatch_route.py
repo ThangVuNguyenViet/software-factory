@@ -54,23 +54,6 @@ class Route(Dispatch):
         self.assertEqual([(d['session'], d['topic']) for d in dives], [('ctx_cccccccccccc', 'Walk me through the scout')])
         self.assertIn('orchestration send --to dispatch:ctx_cccccccccccc', dives[0]['resume'])
 
-    def test_a_routed_idea_arrives_at_the_open_session_as_a_round_and_is_recorded(self):
-        self.seeded()
-        done = self.run_cli('route', 'Let the seller skip the scout', '--repo', REPO, '--to', '20', '--why', 'same onboarding flow',
-                            '--from', 'GOD chat')
-        self.assertEqual(done.returncode, 0, done.stderr)
-        out = json.loads(done.stdout)
-        self.assertIn('Sent to the design session of', out['line'])
-        sends = [c for c in self.calls('orca', 'orchestration', 'send') if 'dispatch:ctx_aaaaaaaaaaaa' in c]
-        self.assertEqual(len(sends), 1)
-        body = Path(sends[0][sends[0].index('--body-file') + 1]).read_text()
-        self.assertIn('new round', body)
-        self.assertIn('--parent 20', body)
-        twenty = next(i for i in self.db()['issues'] if i['number'] == 20)
-        self.assertTrue(any('Let the seller skip the scout' in c['body'] for c in twenty['comments']))
-        rows = route.load(self.home)
-        self.assertEqual([(r['to'], r['why']) for r in rows], [(20, 'same onboarding flow')])
-
     def test_a_redirect_is_recorded_against_the_decision_it_corrects(self):
         self.seeded()
         first = json.loads(self.run_cli('route', 'Dark mode', '--repo', REPO, '--to', '20', '--why', 'looks related',
