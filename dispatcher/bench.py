@@ -6,6 +6,7 @@ The suite (benchmarks/replay.jsonl) holds fixed past decisions the factory made 
     the facts the decision saw.
   - fold: the cheap model's fold guess (sf#686): is a new issue that names no file the same code change as an open task. The right
     answer is the owner's redirect (his reopen with `separate`) when he made one, else the guess.
+  - same-cause: file-change's check whether a change repeats an open issue (sf#920). The right answer is the recorded decision.
   - ui: the cheap model's guess whether an issue changes screens. The right answer is whether the merged PR changed UI files; `pin` is
     the PR head the files were read at.
 `dispatch bench freeze` adds the cases the record holds (routes.jsonl, the done tasks' artifacts) and never rewrites one.
@@ -72,6 +73,9 @@ for c in cases:
                 types.SimpleNamespace(number=int(c['from'].rsplit('#', 1)[1]), title=c['idea'].partition('\n')[0], body=c['idea'].partition('\n')[2]),
                 [types.SimpleNamespace(**f) for f in c['facts']])
             system, model = classify.SYSTEM, classify.MODEL
+        elif c['kind'] == 'same-cause':
+            prompt = route.same_cause_prompt_for(c)
+            system, model = classify.SYSTEM, classify.MODEL
         elif c['kind'] == 'ui':
             prompt = classify.ui_prompt(types.SimpleNamespace(repo=c['repo'], title=c['title'], body=c['body']))
             system, model = classify.SYSTEM, classify.MODEL
@@ -79,7 +83,7 @@ for c in cases:
             raise ValueError(f"unknown kind {c['kind']}")
         out.append({'id': c['id'], 'prompt': prompt, 'system': system, 'model': model})
     except Exception as e:
-        out.append({'id': c['id'], 'error': problems.get('route' if c['kind'] in ('route', 'fold') else 'classify') or f'{type(e).__name__}: {e}'})
+        out.append({'id': c['id'], 'error': problems.get('route' if c['kind'] in ('route', 'fold', 'same-cause') else 'classify') or f'{type(e).__name__}: {e}'})
 print(json.dumps(out))
 '''
 
@@ -167,8 +171,8 @@ def _answers(state: Path) -> dict:
 def score(case: dict, answer: Optional[dict]) -> tuple:
     """(what the model said, right or not), against the case's right answer."""
     answer = answer or {}
-    if case['kind'] in ('route', 'fold'):
-        got = str(answer.get('to' if case['kind'] == 'route' else 'task') or 'new').lstrip('#')
+    if case['kind'] in ('route', 'fold', 'same-cause'):
+        got = str(answer.get({'route': 'to', 'fold': 'task'}.get(case['kind'], 'issue')) or 'new').lstrip('#')
         return got, got == str(case['expected'])
     got = answer.get('ui') is True
     return got, got == bool(case['expected'])

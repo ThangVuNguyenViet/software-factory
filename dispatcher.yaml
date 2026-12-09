@@ -16,11 +16,12 @@ machines:
   # run: the dispatcher Run for this machine (run_...), passed to worker-start --run when set; no max_workers: only the spawn gate (RAM, CPU, disk) limits a machine (owner, 6 Dec 2026);
   # gate: its spawn gate script (default $GOD_SPAWN_GATE, else ~/.orca/bots/god/bin/spawn-gate.sh), run as `sh <gate> <machine>`.
   # my-pc is a Windows PC whose ssh lands in WSL Ubuntu (#606); any number of machines may be listed, placement picks by headroom across all of them.
+  # host: its short hostname, so bin/dispatch run there (file-change --settled from a VM design session) knows its machine name (ADR 0045, sf#897).
   # A task whose machine is not listed starts its next worker on the Mac (ADR 0046).
   # wt_cap: repo checkouts on that machine; every tick runs libexec/wt-cap on each (the VM over ssh), so merged worktrees are deleted (sf#521).
   local:      { run: run_9846c507a3d5, wt_cap: ["~/Workspace/software-factory", "~/Workspace/baron", "~/Workspace/braise", "~/Workspace/carehub", "~/Workspace/kfc", "~/Workspace/recsys", "~/Workspace/paino", "~/Workspace/nestle-vn", "~/Workspace/braise-ai"] }
-  brother-vm: { run: run_9846c507a3d5, wt_cap: ["~/Workspace/software-factory", "~/Workspace/baron", "~/Workspace/braise", "~/Workspace/carehub", "~/Workspace/kfc", "~/Workspace/recsys", "~/Workspace/paino", "~/Workspace/nestle-vn", "~/Workspace/braise-ai"] }
-  my-pc:      { run: run_9846c507a3d5, wt_cap: ["~/Workspace/software-factory", "~/Workspace/baron", "~/Workspace/braise", "~/Workspace/carehub", "~/Workspace/kfc", "~/Workspace/recsys", "~/Workspace/paino", "~/Workspace/nestle-vn", "~/Workspace/braise-ai"] }
+  brother-vm: { run: run_9846c507a3d5, host: khampha, wt_cap: ["~/Workspace/software-factory", "~/Workspace/baron", "~/Workspace/braise", "~/Workspace/carehub", "~/Workspace/kfc", "~/Workspace/recsys", "~/Workspace/paino", "~/Workspace/nestle-vn", "~/Workspace/braise-ai"] }
+  my-pc:      { run: run_9846c507a3d5, host: Admin, wt_cap: ["~/Workspace/software-factory", "~/Workspace/baron", "~/Workspace/braise", "~/Workspace/carehub", "~/Workspace/kfc", "~/Workspace/recsys", "~/Workspace/paino", "~/Workspace/nestle-vn", "~/Workspace/braise-ai"] }
 # Workers are Pi in Orca. The design session and the implementor run on Opus 5.5 at medium effort (owner, 5 Dec 2026: one-shot builds);
 # a role may override agent, model, effort or machine. Research and scouting are Antigravity Orca
 # workers (roles.research); the implementor's critic is the pi-subagents reviewer, pinned to Opus in ~/.pi/agent/settings.json (bin/sf-install).

@@ -1,6 +1,7 @@
 """Stacked PRs (ADR 0028; owner, 6 Dec 2026: "once a PR is ready, the work that needs it is auto-dispatched"). A ticket blocked by another
 waits until its blocker is ready (its PR pushed, verified or judged small, its review page built), never until the owner merges it; then
-its implementor starts from the blocker's branch and opens its PR on that branch: a stack. The stack keeps itself current: when the base
+its implementor starts from the blocker's branch and opens its PR on that branch: a stack. The branch must have all of main first (sf#896,
+ADR 0045): one behind main is updated by GitHub before the build starts, and one that clashes goes back to its implementor. The stack keeps itself current: when the base
 merges the PR is retargeted to main and its implementor merges main; when the base's head moves its implementor merges the new base.
 Conflicts on the way are the implementor's (AGENTS.md). The owner merges bottom-up: a Merge on a PR whose base is still open waits for it.
 
@@ -23,6 +24,8 @@ class Plan:
     branch: Optional[str] = None
     head: Optional[str] = None
     pr: Optional[str] = None
+    base_state: str = ''       # sf#896: 'fresh' | 'updating' | 'conflict' | 'unknown', the blocker's branch against main
+    marks: Optional[dict] = None   # artifacts the waiting task records (the once-per-main-head mark of the update asked)
 
 
 _REF_LINE = re.compile(r'^\s*(?:[-*]\s*)?(?:(?:https://github\.com/[\w.-]+/[\w.-]+/issues/\d+|(?:[\w.-]+/[\w.-]+)?#\d+)[\s,;]*)+$')
@@ -175,17 +178,20 @@ def pr_of(task) -> str:
 
 def plan(task, tasks, gh) -> Plan:
     """Where a build starts: main, on a ready blocker's branch, or not yet (and on what it waits)."""
-    by_id = {t.id: t for t in tasks}
+    by_id = {t.id.lower(): t for t in tasks}        # GitHub repo names are case-insensitive
     open_blockers = []
     for ref in blockers(task, gh):
-        b = by_id.get(ref)
-        if b is None:           # not an open task: closed (done) or another repo's issue
+        b = by_id.get(ref.lower())
+        other_repo = ref.split('#')[0].lower() != task.repo.lower()
+        if b is None or other_repo:     # not an open task (closed, or not a factory task yet), or another repo's: never a stack base
             try:
                 state = gh('issue', 'view', ref.split('#')[1], '-R', ref.split('#')[0], '--json', 'state', '-q', '.state').strip()
             except Exception:
                 state = 'OPEN'
             if state.upper() != 'CLOSED':
-                return Plan('wait', f'blocked by {ref}, which is not a factory task yet')
+                # sf#895: a PR's base must be a branch of its own repo, so another repo's blocker holds the ticket until it closes
+                return Plan('wait', f'blocked by {ref} in another repo: starts when it closes' if other_repo
+                            else f'blocked by {ref}, which is not a factory task yet')
             continue
         open_blockers.append(b)
     if not open_blockers:
@@ -195,12 +201,24 @@ def plan(task, tasks, gh) -> Plan:
         return Plan('wait', 'blocked by ' + ', '.join(f'{b.id} (at {b.step})' for b in waiting) + ': starts when its PR is ready')
     base = open_blockers[-1]
     try:
-        got = json.loads(gh('pr', 'view', pr_of(base), '-R', base.repo, '--json', 'headRefName,headRefOid,state') or '{}')
+        got = json.loads(gh('pr', 'view', pr_of(base), '-R', base.repo, '--json', 'headRefName,headRefOid,state,baseRefName') or '{}')
     except Exception as err:
         return Plan('wait', f'blocked by {base.id}: its PR could not be read ({str(err)[:120]})')
     if got.get('state') == 'MERGED':
         return Plan('main')
-    return Plan('stack', on=base.id, branch=got.get('headRefName'), head=got.get('headRefOid'), pr=pr_of(base))
+    where = dict(on=base.id, branch=got.get('headRefName'), head=got.get('headRefOid'), pr=pr_of(base))
+    # sf#896 (ADR 0045; owner, 8 Dec 2026, Q1 A): the build starts only on a base that has all of main (#795 started on #781's branch,
+    # which lacked #736, and went back to build after the owner's Merge)
+    # the mark lives on the blocker (the limit is per blocker, owner Q5 A; critic of PR #917), and on this task as sf#873's upkeep reads it
+    kept = base if base.artifacts.get('stack-base-main') else task
+    answer, marks = fresh(base.repo, pr_of(base), got, gh, kept.artifacts.get('stack-base-main'), kept.artifacts.get('stack-base-update'))
+    if answer == 'fresh':
+        return Plan('stack', base_state=answer, **where)
+    named = f'its base {base.id} (PR #{pr_of(base)})'
+    why = {'updating': f'{named} is taking main first (GitHub\'s branch update); the build starts on its new head',
+           'conflict': f'{named} clashes with main: its implementor resolves it, then the build starts on its new head',
+           }.get(answer, f'whether {named} is behind main could not be read; looking again next tick')
+    return Plan('wait', why, base_state=answer, marks=marks or None, **where)
 
 
 def artifacts(p: Plan) -> dict:
@@ -216,38 +234,88 @@ def brief(task) -> str:
             f'(`git fetch origin {branch} && git merge origin/{branch}` if your worktree began elsewhere), open your PR with `--base {branch}`, '
             f'and build the review page from the diff against `origin/{branch}` (`--base` its sha), never main, with one line in system.md saying '
             f'it sits on {on} (PR #{pr}). When the base changes or merges you get a message '
-            'to merge it in; conflicts are yours to resolve.\n')
+            'to merge it in; conflicts are yours to resolve.\n'
+            f'While stacked, never merge origin/main into your branch (sf#873, ADR 0044): main reaches you through the base, which the '
+            f'dispatcher updates with main; merge origin/{branch} instead (step 8\'s "merge the base tip" means this branch), or `dispatch '
+            'worker-done` refuses the PR because its diff shows main\'s files. Never merge your PR yourself: it merges after its base, into '
+            'main.\n')
 
 
 @dataclass(frozen=True)
 class Upkeep:
-    kind: str                 # 'retarget' (the base merged) | 'rebase' (the base head moved) | 'none'
+    kind: str                 # 'retarget' (the base merged) | 'rebase' (the base head moved) | 'base-behind' (the base took main) | 'none'
     text: str = ''
     artifacts: Optional[dict] = None
 
 
 def upkeep(task, tasks, gh, default_branch: str = 'main') -> Upkeep:
-    """What a stacked PR needs now that its base changed: a retarget to main once the base merged, or a merge of the base's new head."""
+    """What a stacked PR needs now that its base changed: a retarget to main once the base merged, or a merge of the base's new head.
+    A base behind main takes main first, through GitHub's branch update, once per main head per base (sf#873; owner, 8 Dec 2026: "Keep
+    the limit"); the PR above never merges main itself, and gets the base's new head as a 'rebase' on a later tick."""
     on = task.artifacts.get('stack-on')
     if not on or task.artifacts.get('stack-retargeted') or not pr_of(task):
         return Upkeep('none')
     base_pr = task.artifacts.get('stack-base-pr')
     base_repo = on.split('#')[0]
     try:
-        got = json.loads(gh('pr', 'view', str(base_pr), '-R', base_repo, '--json', 'headRefOid,state') or '{}')
+        mine = json.loads(gh('pr', 'view', pr_of(task), '-R', task.repo, '--json', 'state') or '{}').get('state')
+    except Exception:        # unreadable now: upkeep goes on as before; a merged PR's own landed check comes later in the tick
+        mine = None
+    if mine in ('MERGED', 'CLOSED'):     # merged into its base or closed: the tick's landed check owns it (critic of PR #892)
+        return Upkeep('none')
+    try:
+        got = json.loads(gh('pr', 'view', str(base_pr), '-R', base_repo, '--json', 'headRefOid,state,baseRefName,headRefName') or '{}')
     except Exception:
         return Upkeep('none')
     branch = task.artifacts.get('stack-base')
-    if got.get('state') == 'MERGED':
+    if got.get('state') in ('MERGED', 'CLOSED'):     # closed unmerged: the base was rescoped (#663, 8 Dec 2026); the PR stands on main
         gh('pr', 'edit', pr_of(task), '-R', task.repo, '--base', default_branch)
-        return Upkeep('retarget', f'Your base {on} (PR #{base_pr}) merged, and your PR #{pr_of(task)} now targets {default_branch}. Merge '
+        how = 'merged' if got.get('state') == 'MERGED' else 'was closed without merging (its work is not on main)'
+        return Upkeep('retarget', f'Your base {on} (PR #{base_pr}) {how}, and your PR #{pr_of(task)} now targets {default_branch}. Merge '
                                   f'origin/{default_branch} into your branch, resolve any conflicts, re-run the checks and push. The owner\'s '
                                   'answers on this task stand.', {'stack-retargeted': '1'})
     head = got.get('headRefOid')
     if head and head != task.artifacts.get('stack-base-head'):
         return Upkeep('rebase', f'Your base {on} (PR #{base_pr}, branch `{branch}`) has a new head {head[:8]}. Merge origin/{branch} into '
                                 f'your branch, resolve any conflicts, re-run the checks and push.', {'stack-base-head': head})
+    if got.get('state') == 'OPEN':
+        return base_takes_main(base_repo, base_pr, got, task.artifacts.get('stack-base-main'), gh)
     return Upkeep('none')
+
+
+def base_takes_main(repo: str, base_pr, got: dict, done: Optional[str], gh) -> Upkeep:
+    """The open base PR behind its own base (main, or the PR under it) takes it: GitHub's branch update, once per head of that branch.
+    A conflict is the base implementor's (ADR 0035), as any conflict; the PR above waits on the base's new head."""
+    _, marks = fresh(repo, base_pr, got, gh, done)
+    return Upkeep('base-behind', '', marks) if marks else Upkeep('none')
+
+
+def fresh(repo: str, base_pr, got: dict, gh, done: Optional[str] = None, how: Optional[str] = None) -> tuple:
+    """Whether an open base PR's branch has all of its own base (main, or the PR under it), and (answer, marks): 'fresh' (not behind),
+    'updating' (GitHub was asked to merge it in, this tick or earlier for this head of the base, and the branch is still behind),
+    'conflict' (GitHub said the merge conflicts: the base's implementor's) or 'unknown' (unreadable, or GitHub failed: asked again next
+    tick). The update is asked at most once per head of that base per base PR (sf#873, sf#896; owner, 8 Dec 2026: "Keep the line"): the
+    marks record it, and `done`/`how` are the marks recorded before."""
+    under, branch = got.get('baseRefName') or 'main', got.get('headRefName')
+    if not branch:
+        return 'unknown', {}
+    try:
+        cmp = json.loads(gh('api', f'repos/{repo}/compare/{under}...{branch}') or '{}')
+    except Exception:          # unreadable now: the next tick looks again
+        return 'unknown', {}
+    if not cmp.get('behind_by'):
+        return 'fresh', {}
+    mark = f'{base_pr}@{(cmp.get("base_commit") or {}).get("sha") or "?"}'
+    if mark == done:           # asked for this head already: GitHub's update has not landed yet, or it clashed
+        return ('conflict' if how == 'conflict' else 'updating'), {}
+    try:        # GitHub's branch update (ADR 0035, dispatcher/merge.py#update_branch), with this tick's gh
+        gh('api', '-X', 'PUT', f'repos/{repo}/pulls/{base_pr}/update-branch')
+        how = 'updated'
+    except Exception as err:     # noqa: BLE001
+        how = 'conflict' if 'merge conflict' in str(err).lower() else 'failed'
+    if how == 'failed':          # GitHub did not answer: the next tick tries again for this main head
+        return 'unknown', {}
+    return ('conflict' if how == 'conflict' else 'updating'), {'stack-base-main': mark, 'stack-base-update': how}
 
 
 def merge_waits(task, tasks, gh=None) -> Optional[str]:

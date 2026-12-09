@@ -41,7 +41,9 @@ class TriggerLabels(unittest.TestCase):
     def test_the_allowlist_is_the_agreed_one(self):
         self.assertEqual(set(ledger.TRIGGER_LABELS), {'step:', 'on:', 'approved:', 'pin', 'fix', 'separate', 'friction', 'retro', 'needs:owner',
                                                         # the night watch's signal ticket, labels code writes (carehub ADR-0020, sf#830)
-                                                        'night-watch', 'signal'})
+                                                        'night-watch', 'signal',
+                                                        # the night watch's: a signal fix not on production (carehub#1238 Q5, sf#898)
+                                                        'release-stalled'})
 
     def test_the_guard_catches_a_new_trigger(self):
         def parse_task(labels):

@@ -12,7 +12,7 @@ import time
 from dataclasses import dataclass, replace
 from typing import Callable, Optional
 
-from . import ledger
+from . import fmt, ledger
 
 LABELS = ('night-watch', 'signal')
 CAP = 3                                   # signal builds started per 24 hours per repository (owner, 7 Dec 2026, carehub#1238 Q6)
@@ -130,6 +130,31 @@ def retry(task, why: str, config) -> 'ledger.Task':
         ledger.gh('issue', 'edit', str(task.number), '-R', task.repo, '--remove-label', 'approved:merge')
     task = ledger.revert(task, 'build', why, config)
     return replace(task, approvals=task.approvals - {'merge'}, docs_only=False, head=None, patch=None, critic=None)
+
+
+# ---- a merged fix that stalls before production (carehub#1238 Q5, carehub#1268, sf#898) --------------------------------------------
+# The night watch labels the ticket release-stalled, comments on it ("Night watch: PR #12 merged 7 hours ago and is not on production. ...";
+# carehub services/night-watch/src/releases.mjs, describe) and pushes to the owner itself; it takes the label off once a release with the
+# fix runs on production. The dispatcher only shows the task stuck while the label is there: one line in Needs you and on its status.
+
+STALLED_SAYS = 'Night watch:'
+STALLED_DEFAULT = 'Night watch: its merged fix is not on production yet.'
+
+
+def stalled_why(comments) -> str:
+    """The first paragraph of the night watch's newest stall comment, on one line."""
+    for c in reversed(list(comments or ())):
+        text = (c.get('body') or '').strip()
+        if text.startswith(STALLED_SAYS):
+            return ' '.join(text.split('\n\n', 1)[0].split())
+    return STALLED_DEFAULT
+
+
+def stalled_line(task) -> dict:
+    """The task's line on the waiting list, mirrored to its Needs-you item (needsyou.line); it links the issue, where the night watch's
+    comments are. Ids and hashes in the night watch's words are scrubbed (ADR 0016)."""
+    return {'key': f'{ledger.RELEASE_STALLED}:{task.id}', 'task': task.id, 'title': task.title, 'kind': 'stuck',
+            'what': fmt.scrub(task.stalled or STALLED_DEFAULT), 'url': f'https://github.com/{task.repo}/issues/{task.number}'}
 
 
 def stop(task, why: str) -> 'ledger.Task':

@@ -34,6 +34,48 @@ def beat(home: Path):
     host.beat_file(home).write_text(f'{time.time()} 1\n')
 
 
+class ScopeBleedRefusal(Dispatch):
+    """sf#873, ADR 0044 (owner, 8 Dec 2026, Q4 A): worker-done refuses a build PR whose diff against its base shows files none of its own
+    commits touch (#688), naming them and the fix; a clean stacked PR and a PR on main pass. Real git (a bare origin acme/app.git), fake
+    GitHub."""
+
+    def stacked(self, took_main: bool):
+        from tests.test_scope_bleed import Repo
+        r = Repo(self.root / 'git')
+        r.branch('base', 'origin/main')
+        r.commit('base.py')
+        r.push('base')
+        r.main_moves(680, 'week.py')
+        r.branch('top', 'origin/base')
+        r.commit('a.py')
+        if took_main:
+            r.merge('origin/main')
+        r.push('top')
+        self.seed(issue(step='build', labels=['approved:grill'], comments=[block([worker('build', 'build')])]),
+                  prs={'12': {**pr(head=r.head(), files=('a.py', 'week.py') if took_main else ('a.py',)), 'branch': 'top', 'base': 'base'}})
+        db = self.db()
+        db['all_prs'] = [{'number': 12, 'headRefName': 'top', 'headRefOid': r.head()}]
+        self.state_file.write_text(json.dumps(db))
+        self.critic_decided()
+        self.evidenced()
+        return r
+
+    def worker_done(self, r):
+        return self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', str(built_page(self.root / 'page')),
+                            '--repo-dir', str(r.dir))
+
+    def test_a_stacked_pr_that_took_main_is_refused_with_its_files_and_the_fix(self):
+        done = self.worker_done(self.stacked(took_main=True))
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertIn('worker-done refused', done.stderr)
+        self.assertIn('week.py', done.stderr)
+        self.assertIn('merge origin/base', done.stderr)
+
+    def test_a_clean_stacked_pr_is_accepted(self):
+        done = self.worker_done(self.stacked(took_main=False))
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+
 class ReviewPageCheck(Dispatch):
     def build_issue(self):
         return issue(step='build', labels=['approved:grill'], comments=[block([worker('build', 'build')])])

@@ -39,6 +39,8 @@ def line(entry: dict) -> str:
     """One line, ADR 0016: what waits, never the question list (the page holds the content)."""
     what = entry.get('what') or 'your answer'
     title = (entry.get('title') or '').strip()
+    if entry.get('kind') == 'stuck':        # nothing to answer: the task is stuck, and the line says why (sf#898)
+        return ((f'Stuck: "{title[:60]}". ' if title else 'Stuck. ') + what)[:280]     # the night watch's sentence whole
     text = f'Waiting on you: {what}' + (f' for "{title[:70]}"' if title and title != what else '') + '. Open the page to answer.'
     return text[:200]
 
@@ -99,11 +101,100 @@ def _read(path: Path) -> dict:
 
 
 def write_links(state, tasks) -> None:
-    """The tick writes each task's refs; GOD's router watches the file and links what is new (plan)."""
+    """The tick writes each task's refs; GOD's router watches the file and links what is new (plan). The same tick writes each task's
+    decisions (write_events), which the plan posts on the task's item."""
     want = {t.id: refs(t) for t in tasks if refs(t)}
     if _read(_links_path(state)) != want:
         Path(state).mkdir(parents=True, exist_ok=True)
         _links_path(state).write_text(json.dumps(want, indent=1, sort_keys=True) + '\n')
+    write_events(state, tasks)
+
+
+# ---- the item is the task's thread (owner, 7 Dec 2026, sf#818) ---------------------------------------------------------------------
+
+def _events_path(state) -> Path:
+    return Path(state) / 'task-events.json'
+
+
+def _posts_path(state) -> Path:
+    return Path(state) / 'item-posts.json'
+
+
+def rounds(task) -> list:
+    """(key, line) for each grill round the owner answered in full on the task's grill page, read from its session (grill-with-ui's
+    state.json): 'Round 2 answered: you chose B for q3'. A session on another machine, or none, gives nothing."""
+    folder = task.artifacts.get('grill-session')
+    try:
+        questions = json.loads((Path(folder).expanduser() / 'state.json').read_text()).get('questions', []) if folder else []
+    except (OSError, ValueError, AttributeError):
+        return []
+    by_round = {}
+    for q in questions:
+        by_round.setdefault(q.get('round') or 1, []).append(q)
+    out = []
+    for n in sorted(by_round):
+        qs = by_round[n]
+        if not all(q.get('status') == 'answered' and isinstance(q.get('answer'), dict) for q in qs):
+            continue
+        parts = [_said(q) for q in qs]
+        out.append((f'round:{n}:' + '|'.join(parts), f'Round {n} answered: ' + ', '.join(parts) + '.'))
+    return out
+
+
+def _said(q: dict) -> str:
+    a = q['answer']
+    if a.get('kind') == 'accept':
+        return f'you took the recommendation for {q["id"]}'
+    if a.get('kind') == 'option':
+        return f'you chose {" and ".join(a.get("options") or [a.get("option") or "?"])} for {q["id"]}'
+    return f'you wrote your own answer for {q["id"]}'
+
+
+def write_events(state, tasks) -> None:
+    """task-events.json: {task: [[key, line], ...]}, the decisions to post on each task's item. A decision not posted yet is kept when
+    its task leaves the list (closed at its merge), so a merge noted by `note` is still posted. The first write after install marks what
+    is already on the issues as posted: those decisions are history, never a flood of comments on every open item."""
+    old, posted, items = _read(_events_path(state)), _read(_posts_path(state)), frontdesk._items(Path(state))
+    want = {t.id: [list(e) for e in (*t.events, *rounds(t))] for t in tasks}
+    for task_id, events in old.items():
+        have = {e[0] for e in want.get(task_id, [])}
+        done = set(posted.get(str(items.get(task_id)), []))
+        left = [e for e in events if e[0] not in have and e[0] not in done]
+        if left and (task_id in want or task_id in items):
+            want.setdefault(task_id, []).extend(left)
+    want = {k: v for k, v in want.items() if v}
+    Path(state).mkdir(parents=True, exist_ok=True)
+    if not _posts_path(state).exists():
+        seed = {}
+        for task_id, events in want.items():
+            if items.get(task_id):
+                seed[str(items[task_id])] = [e[0] for e in events]
+        _posts_path(state).write_text(json.dumps(seed, indent=1, sort_keys=True) + '\n')
+    if old != want:
+        _events_path(state).write_text(json.dumps(want, indent=1, sort_keys=True) + '\n')
+
+
+def note(state, task_id: str, key: str, line: str) -> None:
+    """A decision the dispatcher carried out that the issue will not show the next tick (the merge closes it): posted like the rest."""
+    events = _read(_events_path(state))
+    if key not in {e[0] for e in events.get(task_id, [])}:
+        events.setdefault(task_id, []).append([key, line])
+        Path(state).mkdir(parents=True, exist_ok=True)
+        _events_path(state).write_text(json.dumps(events, indent=1, sort_keys=True) + '\n')
+
+
+def _posts(state, items: dict) -> list:
+    """[{op: post, item, task, key, line}]: each decision not yet posted on its task's item, oldest first. A task with no item yet keeps
+    its decisions until one is opened for it."""
+    posted = _read(_posts_path(state))
+    ops = []
+    for task_id, events in sorted(_read(_events_path(state)).items()):
+        item = items.get(task_id)
+        if not item:
+            continue
+        done = set(posted.get(str(item), []))
+        ops += [{'op': 'post', 'item': str(item), 'task': task_id, 'key': key, 'line': line} for key, line in events if key not in done]
+    return ops
 
 
 def plan(state) -> list:
@@ -129,7 +220,7 @@ def plan(state) -> list:
     for key, row in have.items():
         if key not in want:
             ops.append({'op': 'close', 'key': key, 'item': row.get('item'), 'task': row.get('task')})
-    return ops
+    return ops + _posts(state, items)
 
 
 def _task_of_key(key: str, links: dict) -> Optional[str]:
@@ -159,6 +250,7 @@ def applied(state, results: list) -> dict:
     have = mirrored(state)
     items = frontdesk._items(Path(state))
     linked, refused = _read(_linked_path(state)), _read(_refused_path(state))
+    posted = _read(_posts_path(state))
     done = 0
     for r in results:
         for ref in r.get('unlinked') or []:
@@ -176,6 +268,12 @@ def applied(state, results: list) -> dict:
             items.setdefault(r.get('item_key') or r.get('task') or r['key'], str(r['item']))
         elif r['op'] == 'close':
             have.pop(r['key'], None)
+        elif r['op'] == 'post' and r.get('item'):
+            keys = posted.setdefault(str(r['item']), [])
+            if r['key'] not in keys:
+                keys.append(r['key'])
+    if posted:
+        _posts_path(state).write_text(json.dumps(posted, indent=1, sort_keys=True) + '\n')
     _path(state).write_text(json.dumps(have, indent=1, sort_keys=True) + '\n')
     frontdesk._save_items(Path(state), items)
     for path, data in ((_linked_path(state), linked), (_refused_path(state), refused)):
