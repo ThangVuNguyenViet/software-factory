@@ -104,7 +104,9 @@ def system_notes(body: str) -> str:
 
 
 def open_in_chrome(link: str) -> None:
-    """A new background tab; never takes the owner's focus (owner, 6 Dec 2026)."""
+    """A new background tab; never takes the owner's focus (owner, 6 Dec 2026). FACTORY_NO_CHROME=1 for a proof run on a throwaway repo."""
+    if os.environ.get('FACTORY_NO_CHROME'):
+        return
     subprocess.run(['open', '-g', '-a', 'Google Chrome', link], capture_output=True)
 
 
