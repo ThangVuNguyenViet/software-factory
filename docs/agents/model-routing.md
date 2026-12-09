@@ -12,6 +12,12 @@ Claude models have one name in Pi: `anthropic/<model>` (owner, 9 Dec 2026). `cla
 under other names; `bin/sf-install` folds them into `anthropic` on every machine (`dispatcher/install.py`, `pi_provider_items`), and
 `hooks/pi/one-anthropic.ts` resumes a chat saved on an old name on the same model under `anthropic/`.
 
+**Claude goes only through the local proxy; never add Claude accounts to Pi itself** (owner, 9 Dec 2026). CLIProxyAPI on
+127.0.0.1:8317 holds every Claude login and picks between them; it is the only Claude multilogin. Add an account with
+`cliproxyapi -claude-login` on the Mac; the sync copies it to the VMs. A Claude login in Pi (`/login`, or a `/multilogin` account in
+pi-multiprovider) wins over the proxy key and the proxy answers 401 Invalid API key (the Mac, 9 Dec 14:00 to 14:14). `pi/one-provider`
+removes any such login on every machine (sf-install).
+
 Never fable, unless the person asks for it in their own words: the launcher refuses it without `--person-said "<quote>"`.
 Profile YAMLs pin their own models per step; leave those alone.
 

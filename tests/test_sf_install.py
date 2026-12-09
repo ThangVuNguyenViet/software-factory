@@ -167,12 +167,13 @@ class Install(unittest.TestCase):
             'defaultProvider': 'cliproxy', 'packages': ['npm:pi-memory', 'https://github.com/earendil-works/pi-claude-code'],
             'compaction': {'modelOverrides': {'claude-code/claude-opus-5-5': {'reserveTokens': 1}}},
             'subagents': {'agentOverrides': {'reviewer': {'model': 'anthropic/claude-opus-5-5'}, 'scout': {'model': 'claude-code/claude-haiku-5-5'}}}}))
-        (agent / 'auth.json').write_text(json.dumps({'claude-code': {'type': 'api_key'}, 'openai': {'type': 'oauth'}}))
+        (agent / 'auth.json').write_text(json.dumps({'claude-code': {'type': 'api_key'}, 'anthropic': {'type': 'oauth'}, 'openai': {'type': 'oauth'}}))
         (agent / 'bin').mkdir()
         (agent / 'bin' / 'pi-claude-code-alias.py').write_text('#')
         # the Mac, 9 Dec 14:00: a /multilogin account sent its own OAuth token to the proxy, which answered 401 Invalid API key
         (agent / 'multiprovider-auth.json').write_text(json.dumps({'version': 1, 'providers': {'anthropic': {
-            'includeUpstream': False, 'accounts': [{'label': 'justinvu', 'enabled': True, 'credential': {'type': 'oauth'}}]}}}))
+            'includeUpstream': False, 'accounts': [{'label': 'justinvu', 'enabled': True, 'credential': {'type': 'oauth'}}]},
+            'openai': {'includeUpstream': True, 'accounts': []}}}))
         self.assertIn('pi providers: models.json: claude-code, cliproxy folded into anthropic', self.run_install('--check').stdout)
         self.run_install()
         models = json.loads((agent / 'models.json').read_text())['providers']
@@ -186,8 +187,7 @@ class Install(unittest.TestCase):
         self.assertEqual(settings['subagents']['agentOverrides']['scout']['model'], 'anthropic/claude-haiku-5-5')
         self.assertEqual(json.loads((agent / 'auth.json').read_text()), {'openai': {'type': 'oauth'}})
         self.assertFalse((agent / 'bin' / 'pi-claude-code-alias.py').exists())
-        pool = json.loads((agent / 'multiprovider-auth.json').read_text())['providers']['anthropic']
-        self.assertEqual((pool['includeUpstream'], pool['accounts'][0]['enabled'], pool['accounts'][0]['credential']), (True, False, {'type': 'oauth'}))
+        self.assertEqual(list(json.loads((agent / 'multiprovider-auth.json').read_text())['providers']), ['openai'])   # the proxy is the only Claude multilogin
         self.assertTrue(list(agent.glob('models.json.bak-*-one-anthropic')))
         self.assertNotIn('pi providers', self.run_install('--check').stdout)
 

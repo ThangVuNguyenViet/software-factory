@@ -36,9 +36,9 @@ def one_provider(models: dict, settings: dict, auth: dict, catalog: List[str], m
     for PI ... consolidate back to 1"). Returns the three files as they should be and what changed. claude-code and cliproxy go from
     models.json; anthropic keeps its own endpoint, else takes the retired provider's (the machine's proxy); a model only a retired
     provider listed moves under anthropic. settings.json and auth.json lose every retired name. `catalog`: Pi's own anthropic model ids.
-    `multi` is pi-multiprovider's store (multiprovider-auth.json): when anthropic goes through a proxy, the proxy holds the Claude logins
-    and picks between them, so no /multilogin account of its own may be sent there (the 401 'Invalid API key' of 9 Dec, 14:00 to 14:14,
-    was justinvu's own OAuth token sent to the proxy): each such account is disabled and the pool uses Pi's own key (includeUpstream)."""
+    `multi` is pi-multiprovider's store (multiprovider-auth.json). CLIProxyAPI is the only Claude multilogin (owner, 9 Dec 2026, 'agree'):
+    a /multilogin pool for anthropic sent its own OAuth token to the proxy (the Mac's 401 'Invalid API key', 14:00 to 14:14), so Pi
+    keeps no Claude pool of its own. Other providers' pools (openai, ...) stay."""
     models, settings, auth, multi = (json.loads(json.dumps(x)) for x in (models, settings, auth, multi or {}))
     changed: List[str] = []
     providers = models.get('providers') or {}
@@ -80,19 +80,14 @@ def one_provider(models: dict, settings: dict, auth: dict, catalog: List[str], m
     if keep != packages:
         settings['packages'] = keep
         changed.append(f'settings.json: {RETIRED_PACKAGE} package removed')
-    for name in [n for n in RETIRED_PROVIDERS if n in auth]:
+    claude_in_pi = RETIRED_PROVIDERS + ((ONE_PROVIDER,) if (providers.get(ONE_PROVIDER) or {}).get('baseUrl') else ())
+    for name in [n for n in claude_in_pi if n in auth]:     # a Pi login beats models.json's proxy key and the proxy refuses it (401)
         auth.pop(name)
-        changed.append(f'auth.json: {name} key removed')
-    if (providers.get(ONE_PROVIDER) or {}).get('baseUrl'):
-        for name, pool in ((multi.get('providers') or {}).items()):
-            if name not in (ONE_PROVIDER, *RETIRED_PROVIDERS):
-                continue
-            for account in [a for a in pool.get('accounts') or [] if a.get('enabled', True)]:
-                account['enabled'] = False
-                changed.append(f'multiprovider-auth.json: {name} account {account.get("label")} disabled (the proxy holds the logins)')
-            if not pool.get('includeUpstream'):
-                pool['includeUpstream'] = True
-                changed.append(f'multiprovider-auth.json: {name} pool uses Pi\'s own key (includeUpstream)')
+        changed.append(f'auth.json: {name} login removed (Claude goes only through the proxy)')
+    pools = multi.get('providers') or {}
+    for name in [n for n in (ONE_PROVIDER, *RETIRED_PROVIDERS) if n in pools]:
+        labels = ', '.join(str(a.get('label')) for a in pools.pop(name).get('accounts') or []) or 'no accounts'
+        changed.append(f'multiprovider-auth.json: {name} pool removed ({labels}); the proxy is the only Claude multilogin')
     return models, settings, auth, multi, changed
 
 
