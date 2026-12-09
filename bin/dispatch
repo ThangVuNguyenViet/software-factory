@@ -115,6 +115,7 @@ from dispatcher import resume  # noqa: E402
 from dispatcher import selfrun  # noqa: E402
 from dispatcher import itemthread  # noqa: E402
 from dispatcher import signals  # noqa: E402
+from dispatcher import starthold  # noqa: E402
 
 
 TASK_ACTIONS = {}    # task id -> [(action, why)] said this tick, for the change gate
@@ -295,6 +296,9 @@ def tick(config, state: Path) -> int:
             # a wait on something outside the task (a machine to free up, a critic decision in a file) is never quiet
             quiet = bool(said) and all(a in gate.QUIET and not w.startswith(('held', 'verify waits', UNKNOWN_WAIT, merge.TURN_WAIT)) for a, w in said)
             kept[task.id] = {'fp': fp, 'quiet': quiet, 'waiting': WAITING[waiting_before:]}
+        except starthold.StartHeld as err:      # a refused start waits out its hold: no worker-start, no error, no fix issue
+            kept[task.id] = {'fp': None, 'quiet': False, 'waiting': keep_listed(waiting_before, before, err)}
+            say(task, 'wait', why=str(err))
         except (ledger.GhError, workers.OrcaError, ledger.GateRefused, merge.MergeError, pages.PageError, focus.FocusError) as err:
             if workers.cannot_coordinate(err):
                 raise       # #703, sf#807 (no live Orca terminal): a worker's tick reached a step only the dispatcher runs; never a fix issue, the loop ticks next
@@ -1052,13 +1056,21 @@ def failed(task, failure, log: str, ref, config, state: Path, quiet=False) -> No
 
 def start_pending(task, role, step, machine, config, state, patch_id=None, cold=False, why=''):
     """Pending first (it carries the chosen machine): a crash or a failed gh write after worker-start leaves "pending", never a
-    second start."""
+    second start. A start Orca refused waits before it runs again with the same inputs (dispatcher/starthold.py): never once a tick."""
+    key = starthold.inputs(task, role, step, machine, host.running_code(host.code_root()))
+    why_held = starthold.held(task, key)
+    if why_held:
+        raise starthold.StartHeld(why_held)
     task = ledger.record_worker(task, ledger.WorkerRef(ledger.PENDING, None, machine, role, step))
     try:
         ref = workers.start(task, role, step, config.worker_for(role), machine, config.runs.get(machine), state, cold, why)
-    except workers.OrcaError:
-        ledger.drop_pending(task, role, step)
+    except workers.OrcaError as err:
+        task = ledger.drop_pending(task, role, step)
+        if not isinstance(err, workers.MachineDown):     # a machine that does not answer is its own wait (sf#731)
+            ledger.record_artifacts(task, starthold.failed(task, key))
         raise
+    if starthold.cleared(task):
+        task = ledger.record_artifacts(task, starthold.cleared(task))
     ref = replace(ref, patch_id=patch_id)
     place.note_start(state, machine)       # counted against the machine's gate until its memory shows
     return ledger.record_worker(task, ref), ref
