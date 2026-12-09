@@ -154,14 +154,39 @@ class GodWork(Dispatch):
                                                            {'number': 32, 'headRefName': 'other', 'body': f'Request: {REPO}#11'}]}))
         got = json.loads(self.run_cli('request', 'fix the thing', '--repo', REPO).stdout.strip().splitlines()[-1])
         self.assertNotIn('--base-branch', self.starts()[0])
-        self.worker(got['dispatchId'], liveness='exited', state='failed')
+        # its folder is gone (a sweep removed it), so the successor gets one worktree on the PR's own branch, as a retry of its Task
+        self.worker(got['dispatchId'], liveness='exited', state='failed', workspace=f'repo-1::{self.root}/gone/req-1')
+        tick = self.run_cli('tick')
+        self.assertIn('request-restart', tick.stdout, tick.stderr)
+        made = self.calls('orca', 'worktree', 'create')
+        self.assertEqual(len(made), 1)
+        self.assertEqual(made[0][made[0].index('--branch') + 1], 'me/req-1')
+        self.assertEqual(made[0][made[0].index('--base-branch') + 1], 'origin/me/req-1')
+        second = self.starts()[1]
+        self.assertEqual(second[second.index('--retry-of') + 1], got['dispatchId'])
+        brief = self.sent_brief()
+        self.assertIn('You continue draft PR #31', brief)
+        self.assertIn('git push origin HEAD:me/req-1', brief)
+
+    def sent_brief(self):
+        send = [c for c in self.calls('orca', 'orchestration', 'send') if '--body-file' in c][-1]
+        return Path(send[send.index('--body-file') + 1]).read_text()
+
+    def test_a_lost_request_worker_is_retried_in_its_own_workspace(self):
+        # owner, 9 Dec 2026: one worker per task, in one workspace; Orca's retry keeps the Task (its lock) and the folder
+        self.seed()
+        self.state_file.write_text(json.dumps({**self.db(), 'orca': {'bound': {}, 'screens': {}, 'workers': {}}}))
+        got = json.loads(self.run_cli('request', 'fix the thing', '--repo', REPO).stdout.strip().splitlines()[-1])
+        self.worker(got['dispatchId'], liveness='exited', state='ready', progressUpdatedAt='2026-12-08T07:03:53.063Z')
         tick = self.run_cli('tick')
         self.assertIn('request-restart', tick.stdout, tick.stderr)
         second = self.starts()[1]
-        self.assertEqual(second[second.index('--base-branch') + 1], 'origin/me/req-1')
-        brief = Path(second[second.index('--spec-file') + 1]).read_text()
-        self.assertIn('You continue draft PR #31', brief)
-        self.assertIn('git push origin HEAD:me/req-1', brief)
+        self.assertEqual(second[second.index('--retry-of') + 1], got['dispatchId'])
+        self.assertNotIn('--name', second)
+        self.assertEqual(self.calls('orca', 'worktree', 'create'), [])
+        self.assertIn(['orca', 'orchestration', 'worker-stop', '--dispatch', got['dispatchId']],
+                      [c[:5] for c in self.calls('orca', 'orchestration', 'worker-stop')])     # the open Dispatch settled first
+        self.assertIn('fix the thing', self.sent_brief())
 
     @mock.patch.dict(os.environ, {'ORCA_AGENT_SESSION_ID': 'loop-terminal', 'ORCA_TERMINAL_HANDLE': 'term_loop'})
     def test_from_inside_an_orca_terminal_the_bind_and_the_restart_act_as_one_caller(self):

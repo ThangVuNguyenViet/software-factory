@@ -710,16 +710,19 @@ def _send(machine: str, run, args: list, ref: Optional[WorkerRef] = None) -> Opt
     return healed
 
 
-def start(task: Task, role: str, step: str, worker, machine: str, run, state: Path, cold: bool = False, why: str = '') -> WorkerRef:
+def start(task: Task, role: str, step: str, worker, machine: str, run, state: Path, cold: bool = False, why: str = '',
+          where: Optional[str] = None, retry_of: Optional[tuple] = None) -> WorkerRef:
+    """A new worker gets the task role's one worktree; a replacement (dispatcher/replacement.py) passes `where` (its folder) and
+    `retry_of` (Orca Task, lost Dispatch): Orca's retry keeps the Task, so Orca refuses a second worker (owner, 9 Dec 2026)."""
     briefs = Path(state) / 'briefs'
     briefs.mkdir(parents=True, exist_ok=True)
     file = briefs / f'{task.repo.replace("/", "__")}-{task.number}-{role}.md'
     file.write_text(brief(task, role, step, answers=why, cold=cold, machine=machine))
-    cmd = ['orchestration', 'worker-start', '--spec-file', str(file), '--agent', worker.agent, '--worktree', 'new-top-level',
-           '--name', f'{task.repo.split("/")[1]}-{task.number}-{role}', '--repo', f'name:{task.repo.split("/")[1]}',
-           '--task-title', task.title[:80], '--json']
+    new = ['--worktree', 'new-top-level', '--name', worktree_name(task, role), '--repo', f'name:{task.repo.split("/")[1]}']
     if role == 'build' and task.artifacts.get('stack-base') and not task.artifacts.get('stack-retargeted'):
-        cmd += ['--base-branch', f'origin/{task.artifacts["stack-base"]}']     # a stacked ticket starts on its blocker's branch (ADR 0028)
+        new += ['--base-branch', f'origin/{task.artifacts["stack-base"]}']     # a stacked ticket starts on its blocker's branch (ADR 0028)
+    cmd = ['orchestration', 'worker-start', '--agent', worker.agent, '--json', *(['--worktree', f'path:{where}'] if where else [] if retry_of else new),
+           *(['--task', retry_of[0], '--retry-of', retry_of[1]] if retry_of else ['--spec-file', str(file), '--task-title', task.title[:80]])]
     if worker.model:
         cmd += ['--model', worker.model]
         if worker.effort:
@@ -736,9 +739,22 @@ def start(task: Task, role: str, step: str, worker, machine: str, run, state: Pa
         raise OrcaError(f'worker-start printed no dispatch id: {out.strip()[:200]}')
     _wake('start', task.id, role=role, step=step, why='cold' if cold else (why or 'new'))
     run_id = re.search(r'run_[0-9a-f]+', out)
-    ref = WorkerRef(dispatch=ctx.group(0), run=run_id.group(0) if run_id else run, machine=machine, role=role, step=step, sent=(step,))
+    task_id = re.search(r'task_[0-9a-f]+', out)
+    ref = WorkerRef(dispatch=ctx.group(0), run=run_id.group(0) if run_id else run, machine=machine, role=role, step=step, sent=(step,),
+                    task=task_id.group(0) if task_id else (retry_of[0] if retry_of else None))
+    if retry_of:        # a retry runs the Task's first spec: the brief follows; a lost brief is said, never a failed start
+        try:
+            _send(machine, ref.run, ['--to', f'dispatch:{ref.dispatch}', '--subject', f'{task.id}: you replace {retry_of[1]}'[:140],
+                                     '--body-file', str(file), '--type', 'handoff'])
+        except OrcaError as err:
+            print(f'dispatch: the brief for {ref.dispatch} was not sent: {err}', file=sys.stderr, flush=True)
     _contain(ref)
     return ref
+
+
+def worktree_name(task: Task, role: str) -> str:
+    """The one worktree name of a task's role: `<repo>-<n>-<role>`, never a `-2` (a replacement works in the same folder)."""
+    return f'{task.repo.split("/")[1]}-{task.number}-{role}'
 
 
 def _workspace(ref: WorkerRef) -> Optional[str]:

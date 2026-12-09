@@ -151,10 +151,31 @@ if flag('--environment') in o.get('down', {}):    # a machine whose Orca does no
 if cmd == ['orchestration', 'worker-start']:
     ctx = 'ctx_abc123def%03x' % (0x456 + len(o['workers']))
     run = flag('--run') or 'run_0123456789ab'
+    task = flag('--task') or 'task_%012x' % (0xa00 + len(o['workers']))
+    # Orca's lock (checked live on 9 Dec 2026): a Task with an active Dispatch starts nothing more
+    if flag('--task') and any(w.get('taskId') == task and w.get('state') not in ('failed', 'stopped', 'succeeded') for w in o['workers'].values()):
+        save()
+        sys.stderr.write('task_not_startable: Task %s is dispatched; only a ready Task can start.' % task); sys.exit(1)
+    where = flag('--worktree') or ''
+    if flag('--retry-of') and not where.startswith('path:'):
+        where = 'path:' + o['workers'].get(flag('--retry-of'), {}).get('workspace', '::').split('::', 1)[1]
+    path = where[5:] if where.startswith('path:') else os.path.join(os.path.dirname(state), 'wt', flag('--name') or ctx)
+    if not where.startswith('path:'):
+        os.makedirs(path, exist_ok=True)          # a new worktree is a folder on its machine
     o['workers'][ctx] = {'dispatchId': ctx, 'runId': run, 'state': 'ready', 'stage': 'input_accepted', 'liveness': 'live',
-                         'terminal': 'term_' + ctx[-3:]}
+                         'terminal': 'term_' + ctx[-3:], 'taskId': task, 'workspace': 'repo-1::' + path}
     save()
-    print(json.dumps({'dispatch': {'id': ctx}, 'run': {'id': run}}))
+    print(json.dumps({'dispatch': {'id': ctx}, 'run': {'id': run}, 'task': {'id': task}}))
+elif cmd == ['worktree', 'create']:
+    path = os.path.join(os.path.dirname(state), 'wt', flag('--name'))
+    os.makedirs(path, exist_ok=True)
+    o.setdefault('worktrees', []).append({'path': path, 'branch': flag('--branch'), 'machine': flag('--environment') or 'local'})
+    save()
+    print(json.dumps({'ok': True, 'result': {'worktree': {'path': path, 'branch': flag('--branch')}}}))
+elif cmd == ['worktree', 'rm']:
+    o.setdefault('removed', []).append(flag('--worktree'))
+    save()
+    print(json.dumps({'ok': True, 'result': {'removed': True}}))
 elif cmd == ['orchestration', 'worker-show']:
     save()
     if flag('--dispatch') in o.get('deleted', []):
@@ -192,6 +213,8 @@ elif cmd == ['orchestration', 'worker-list']:
     print(json.dumps({'ok': True, 'result': {'workers': [{'dispatchId': k, 'state': v.get('state'), 'liveness': v.get('liveness'),
                                                           'stage': v.get('stage')} for k, v in o['workers'].items()]}}))
 elif cmd == ['orchestration', 'worker-stop']:
+    if flag('--dispatch') in o['workers']:
+        o['workers'][flag('--dispatch')].update(state='stopped', liveness='exited')
     save()
 elif cmd == ['terminal', 'switch']:
     save()
@@ -390,7 +413,9 @@ class Dispatch(unittest.TestCase):
         return self.calls('orca', 'orchestration', 'worker-start')
 
     def started_names(self):
-        return [c[c.index('--name') + 1] for c in self.starts()]
+        """The worktree each start made (--name), or the folder it reuses (--worktree path:), or 'retry' for Orca's retry in place."""
+        return [c[c.index('--name') + 1] if '--name' in c else os.path.basename(c[c.index('--worktree') + 1]) if '--worktree' in c
+                else 'retry' for c in self.starts()]
 
     def worker(self, ctx, **fields):
         db = self.db()
