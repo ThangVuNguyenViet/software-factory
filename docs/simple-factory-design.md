@@ -117,3 +117,6 @@ Round 3:
 3. Review pages are built and served on the Mac; a build on another machine names its page's path in worker_done and the Mac copies it.
 4. brother-vm is fixed: a working model login, paired over Tailscale (no ssh tunnel), Orca cleanup rules on. my-pc has all 8 repos set up in Orca (8 Dec); its briefs call orca-ide.
 Placement checks that a machine can run a model, not only that it answers.
+
+## CI is not a blocker (owner, 9 Dec 2026: "WE already decided that CI isn't a blocker, if it's stop working we do those in our Mac or VM")
+Corrects round 3 decision 2. The merge step and any deploy never wait on GitHub CI alone. When CI is green at the head, use it. When CI is stuck, queued, cancelled or the runner is down, the same checks run on the Mac or a VM against that exact head (the repo's own test, typecheck and lint commands), and their result, with the command and its output, is recorded on the PR as the check. A red result on our machine is a real failure; "CI did not run" never is. Deploy follows the same rule.
