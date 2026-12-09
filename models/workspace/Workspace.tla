@@ -57,7 +57,7 @@ OwnerAnswers == task = "open" /\ answer = "none" /\ page = "up"
 \* handler: bin/dispatch#tick_task, bin/dispatch#resume_lost, dispatcher/resume.py#lost
 \* (owner, 9 Dec 2026) the replacement is Orca's retry of the same Task in the same workspace; after two retries the dead workspace's
 \* work is pushed, then it is removed and one on the same branch is made in the same step, so ws stays "present" (one workspace).
-\* Its own model: Replace.tla on PR #994 (OneWorkspace, NothingLost, Bounded).
+\* Its own model: Replace.tla on PR #996 (OneWorkspace, NothingLost, Bounded).
 \* handler: bin/dispatch#replace_worker, bin/dispatch#request_restart, dispatcher/replacement.py#replace, dispatcher/replacement.py#stop, dispatcher/replacement.py#remove
 Resume == Mode = "proposed" /\ task = "open" /\ worker = "gone"
           /\ worker' = "live" /\ ws' = "present"

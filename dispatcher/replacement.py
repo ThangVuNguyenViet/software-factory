@@ -6,7 +6,7 @@ Orca's lock (a Task with an active Dispatch starts nothing more: task_not_starta
 1. Retry in place: stop the lost Dispatch unless settled, then `worker-start --task <its Task> --retry-of <it>` (same workspace).
 2. After RETRIES retries, a refused retry, or a gone folder: commit and push the old work (its branch, else wip/<branch>-<date>), stop
    the Dispatch, remove the workspace, make one worktree with the same name on that branch on `move_to()`, retry the Task there.
-3. A failed save removes nothing (SaveFailed). The old workspace is gone before the new one is made. Model: Replace.tla (PR #994)."""
+3. A failed save removes nothing (SaveFailed). The old workspace is gone before the new one is made. Model: Replace.tla (PR #996)."""
 from __future__ import annotations
 
 import json
