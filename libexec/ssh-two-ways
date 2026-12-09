@@ -117,7 +117,10 @@ def record(machine: str, took, tried: list) -> None:
     try:
         folder.mkdir(parents=True, exist_ok=True)
         tmp = folder / f'.{machine}.{os.getpid()}.json'
-        tmp.write_text(json.dumps({'machine': machine, 'way': took, 'at': time.time(), 'tried': tried}) + '\n')
+        row = {'machine': machine, 'way': took, 'at': time.time(), 'tried': tried}
+        if took is None:
+            row['down_since'] = row['at']       # STUB(sf#767): not kept across failed connections yet
+        tmp.write_text(json.dumps(row) + '\n')
         tmp.replace(folder / f'{machine}.json')
     except OSError:
         pass        # the record is for the owner's line; the connection never fails for it

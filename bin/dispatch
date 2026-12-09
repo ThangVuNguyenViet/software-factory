@@ -2177,6 +2177,7 @@ def main(argv=None) -> int:
     global CONFIG_PATH
     CONFIG_PATH = args.config
     workers.LOG_STATE = Path(args.state)       # every start, resume and send is a line for `dispatch stats`
+    os.environ['DISPATCH_STATE'] = str(args.state)     # sf#767: libexec/ssh-two-ways, run by ssh, records its way in under the same state
     try:
         config = steps.load_config(args.config)
         if args.cmd == 'doctor':
