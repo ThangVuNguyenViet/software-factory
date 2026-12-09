@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""sf#767: an ssh ProxyCommand with more than one way to a machine, tried in order (owner, 7 Dec 2026: brother-vm is a mini PC on Wi-Fi
+10 km away; Cloudflare is the first way in, Tailscale the second when Cloudflare fails).
+
+    ProxyCommand ~/Workspace/software-factory/libexec/ssh-two-ways --machine brother-vm \
+        --way "Cloudflare=cloudflared access ssh --hostname ssh.khampha.dpdns.org" --way "Tailscale=khampha.tail176be9.ts.net:22"
+
+A way is `<name>=<host>:<port>` (a TCP connection) or `<name>=<command>` (a program that speaks the connection on its stdin and stdout,
+like cloudflared). A way works when the ssh server's greeting (`SSH-...`) arrives within --wait seconds; then the greeting and everything
+after it are relayed between ssh and that way. A way that sends nothing in time, closes, or does not start is ended and the next is tried.
+Every connection records the way it took and the ways that failed in <state>/reach/<machine>.json (state: $DISPATCH_STATE, else
+~/.orca/bots/god), which the dispatcher's tick reads for the owner's line when the machine cannot be reached. Stdlib only."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import select
+import shlex
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+GREETING = b'SSH-'
+
+
+class Way:
+    """One way in, opened: read_fd gives the server's bytes, send() takes ssh's, close_send() and close() end it."""
+
+    def __init__(self, name: str, spec: str):
+        self.name, self.spec = name, spec
+        self.proc = self.sock = None
+        self.err_path = None
+
+    def open(self) -> None:
+        m = re.fullmatch(r'\[?([\w.:-]+?)\]?:(\d+)', self.spec)
+        if m and ' ' not in self.spec:
+            self.sock = socket.create_connection((m.group(1), int(m.group(2))), timeout=WAIT)
+            self.sock.settimeout(None)
+            return
+        err = Path(os.environ.get('TMPDIR') or '/tmp') / f'ssh-two-ways-{os.getpid()}-{self.name}.err'
+        self.err_path = err
+        with open(err, 'wb') as fh:
+            self.proc = subprocess.Popen(shlex.split(self.spec), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=fh, bufsize=0)
+
+    @property
+    def read_fd(self) -> int:
+        return self.sock.fileno() if self.sock else self.proc.stdout.fileno()
+
+    def recv(self) -> bytes:
+        return self.sock.recv(65536) if self.sock else os.read(self.read_fd, 65536)
+
+    def send(self, data: bytes) -> None:
+        if self.sock:
+            self.sock.sendall(data)
+        else:
+            self.proc.stdin.write(data)
+
+    def close_send(self) -> None:
+        try:
+            if self.sock:
+                self.sock.shutdown(socket.SHUT_WR)
+            else:
+                self.proc.stdin.close()
+        except OSError:
+            pass
+
+    def why_failed(self) -> str:
+        """The program's last stderr line, when it wrote one."""
+        try:
+            lines = [l for l in self.err_path.read_text(errors='replace').splitlines() if l.strip()] if self.err_path else []
+        except OSError:
+            lines = []
+        return lines[-1].strip()[:160] if lines else ''
+
+    def close(self) -> None:
+        if self.sock:
+            self.sock.close()
+        if self.proc:
+            if self.proc.poll() is None:
+                self.proc.terminate()
+                try:
+                    self.proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    self.proc.kill()
+        if self.err_path:
+            try:
+                self.err_path.unlink()
+            except OSError:
+                pass
+
+
+WAIT = 8.0
+
+
+def greet(way: Way, wait: float) -> bytes:
+    """The server's first bytes through the way, or b'' when it sent no greeting in time. Raises OSError when the way cannot open."""
+    way.open()
+    deadline = time.monotonic() + wait
+    got = b''
+    while time.monotonic() < deadline and not got.startswith(GREETING) and len(got) < len(GREETING):
+        ready, _, _ = select.select([way.read_fd], [], [], max(0.0, deadline - time.monotonic()))
+        if not ready:
+            break
+        chunk = way.recv()
+        if not chunk:
+            break
+        got += chunk
+    return got if got.startswith(GREETING) else b''
+
+
+def record(machine: str, took, tried: list) -> None:
+    folder = Path(os.environ.get('DISPATCH_STATE') or Path.home() / '.orca' / 'bots' / 'god') / 'reach'
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        tmp = folder / f'.{machine}.{os.getpid()}.json'
+        tmp.write_text(json.dumps({'machine': machine, 'way': took, 'at': time.time(), 'tried': tried}) + '\n')
+        tmp.replace(folder / f'{machine}.json')
+    except OSError:
+        pass        # the record is for the owner's line; the connection never fails for it
+
+
+def relay(way: Way, first: bytes) -> int:
+    out, inp = sys.stdout.fileno(), sys.stdin.fileno()
+    os.write(out, first)
+    watch = [inp, way.read_fd]
+    while True:
+        ready, _, _ = select.select(watch, [], [])
+        if way.read_fd in ready:
+            data = way.recv()
+            if not data:
+                return 0
+            view = memoryview(data)
+            while view:
+                view = view[os.write(out, view):]
+        if inp in ready:
+            data = os.read(inp, 65536)
+            if not data:
+                way.close_send()
+                watch = [way.read_fd]
+            else:
+                way.send(data)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument('--machine', required=True)
+    ap.add_argument('--way', action='append', required=True)
+    ap.add_argument('--wait', type=float, default=WAIT)
+    args = ap.parse_args(argv)
+    record(args.machine, None, [])      # STUB(sf#767): the ways are not tried yet
+    return 255
+
+
+if __name__ == '__main__':
+    sys.exit(main())
