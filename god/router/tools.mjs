@@ -5,7 +5,9 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-export const FRONT_DESK_TOOLS = ['orca', 'gh', 'dispatch', 'shell', 'relay_report', 'wiki', 'router_log']
+// GOD runs only its own commands (owner, 9 Dec 2026: Haiku improvised with orca/gh, e.g. started a Sonnet worker itself);
+// anything else goes to a worker (god work) or an Opus Factory chat (god sweep), which have the full tools.
+export const FRONT_DESK_TOOLS = ['shell', 'wiki']
 
 // No deny-lists (owner, 7 Dec 2026, evening): "whenever I ask GOD to do anything, there shouldn't be any limitation at all". GOD is the
 // manager: it answers, looks and delegates to workers (SOUL.md), by judgement, not by fences. A merge without the owner's decision on
@@ -178,6 +180,8 @@ export function createTools({ home, sf, python, run, now = () => Date.now(), env
     return out(await run('gh', args, { cwd: home }))
   }
   async function shell({ command }) {
+    if (!/^\s*(~|\$HOME|\/Users\/[^/]+)\/\.orca\/bots\/god\/bin\/god\s+(work|idea|sweep|status)\b/.test(String(command)) || /[;&|]/.test(String(command).replace(/"[^"]*"/g, '""')) || /`|\$\(/.test(String(command)))
+      return { status: 'denied', error: 'Only `~/.orca/bots/god/bin/god work|idea|sweep|status ...` runs here. Anything to look into, fix, resume or close is `god work`; anything over many projects or machines is `god sweep`.' }
     const deny = deniedShell(command)
     if (deny) return { status: 'denied', error: deny }
     const r = await run('bash', ['-lc', String(command)], { cwd: home })      // the run's own timeout (3 minutes) bounds it

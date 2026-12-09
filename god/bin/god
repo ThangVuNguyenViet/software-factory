@@ -38,6 +38,11 @@ done
 
 case "$cmd" in
 work)
+  # Requests over many projects, sessions, PRs or machines are sweeps, decided in code, not by the model (9 Dec 2026: Haiku sent
+  # "check for all red sessions & resume them, on every machine" to one worker, which Orca refuses --on, resumes and items).
+  if printf '%s' "$words" | grep -qiE '\b(all|every|each|everything|sweep|audit|stale)\b.*\b(sessions?|prs?|pull requests?|repos?|projects?|machines?|workers?|issues?|items?|tasks?|threads?|branches|worktrees?)\b|\b(merge|resume|restart|close|clean ?up|check) (them )?all\b'; then
+    exec "$0" sweep "$words"
+  fi
   [ -n "$words" ] || { echo 'usage: god work "<owner words>" [--repo owner/repo] [--on <machine>]' >&2; exit 2; }
   r="${repo:-ThangVuNguyenViet/software-factory}"
   name=$(basename "$r")
