@@ -12,8 +12,7 @@ repos:
   - Braise-Lab/braise-ai
 core:   # ADR 0046: repos the simple core runs (bin/factory; dispatcher/core.py); the old tick leaves them alone. checks: the repo's own
         # checks, run on our machine at the PR head when CI is missing, stuck or down (owner, 9 Dec 2026); deploy: run after a merge
-  - repo: ThangVuNguyenViet/factory-proof-1209
-    checks: python3 -m unittest discover -s tests -t .
+  []    # the proof repo (factory-proof-1209, 10 tasks, 9 Dec 2026) is archived; a real repo joins after the owner's go
 hold:   # ADR 0046 (owner, 8 Dec 2026): the tick starts no worker, page or issue for these repos' tasks until the factory is simplified
   - ThangVuNguyenViet/software-factory
 machines:
