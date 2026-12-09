@@ -440,49 +440,33 @@ def _code_stamp() -> str:
 
 
 def ensure_server(state, argv: list, wait: float = 10.0) -> str:
-    """The base url of the ask server for this state dir; starts `argv` (the dispatcher's ask-serve) when none is alive.
-
-    A restarted server keeps the url it had (port and token): ask-serve reads it from the info file, so the file is kept, never removed
-    here. Every link already posted (Needs-you items, page/... links, open tabs) goes on working after the server died or was replaced for
-    new page code (9 Dec 2026, items 353 and 373: the server on :58027 died and every posted link answered 'This site can't be reached')."""
-    info = info_file(state)
-    old_pid = None
+    """The base url of the ask server for this state dir; starts `argv` (the dispatcher's ask-serve) when none is alive. The info file
+    is kept, so ask-serve comes back on the same port and token and every posted link still works (items 353 and 373, 9 Dec 2026)."""
+    info, old = info_file(state), None
     if info.exists():
-        try:
-            got = json.loads(info.read_text() or '{}')
-        except ValueError:
-            got = {}
-        old_pid = got.get('pid')
-        if _alive(old_pid) and got.get('code') == _code_stamp():
+        got = json.loads(info.read_text() or '{}')
+        old = got.get('pid')
+        if _alive(old) and got.get('code') == _code_stamp():
             return got['url']
-        if _alive(old_pid):      # it runs older page code (owner, 5 Dec 2026: an old-look page after the style change): replace it
-            try:
-                os.kill(int(old_pid), 15)
-            except OSError:
-                pass
+        if _alive(old):      # it runs older page code (owner, 5 Dec 2026: an old-look page after the style change): replace it
+            os.kill(int(old), 15)
             end = time.time() + 3
-            while _alive(old_pid) and time.time() < end:     # its port must be free before the new server takes it again
+            while _alive(old) and time.time() < end:     # its port is free before the new server takes it again
                 time.sleep(0.05)
     Path(state).mkdir(parents=True, exist_ok=True)
     subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     end = time.time() + wait
     while time.time() < end:
-        try:
-            got = json.loads(info.read_text() or '{}')
-        except (OSError, ValueError):
-            got = {}
-        if got.get('url') and got.get('pid') != old_pid:       # the new server announced itself
+        got = json.loads(info.read_text() or '{}') if info.exists() else {}
+        if got.get('url') and got.get('pid') != old:
             return got['url']
         time.sleep(0.05)
     raise RuntimeError('the ask page server did not start')
 
 
 def keep_server(state, argv: list) -> Optional[str]:
-    """The tick's keeper for the ask server: a server that ran for this state dir (its info file is there) and is dead or runs older page
-    code is started again on its own url. A state dir that never had one gets none (a new ask starts it), so a test's state starts nothing."""
-    if not info_file(state).exists():
-        return None
-    return ensure_server(state, argv)
+    """The tick's keeper: a server that ran for this state dir and died comes back on its url; a state dir that never had one gets none."""
+    return ensure_server(state, argv) if info_file(state).exists() else None
 
 
 def url_for(state, ask: dict, argv: list) -> str:
