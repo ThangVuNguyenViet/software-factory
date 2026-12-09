@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""The machine that holds a grill or review session a request names (owner, 9 Dec 2026, item 373).
+
+`god work` placed every ad hoc worker on the least-loaded machine. A request to restart a grill or review page then ran where the session
+folder is not: ctx_b6dc23601277 and ctx_eca9f846fbab on brother-vm (khampha) and ctx_2b1492cda5e5 on my-pc, each unable to reach the Mac's
+session 20261209-104055. A session lives on one machine only, so a worker for it must run on that machine:
+
+- a session path in the text names its machine by its home folder: /Users/... is the Mac, /home/azuraith/... is brother-vm, /home/thang/...
+  is my-pc (dispatcher.yaml machines.<m>.home; the machine this runs on, when it has none, is its own $HOME);
+- a grill session id (20261209-104055) or a review session folder name is looked up on each machine, this one first (a folder glob), then
+  the others in dispatcher.yaml order over ssh; a machine ssh cannot reach is skipped.
+
+Plain code, no model call. god/bin/god runs it before it places a worker:
+
+    session-host [--config dispatcher.yaml] < text      prints {"machine", "session", "why"} (exit 0), or {} (exit 1)
+
+It lives with GOD, not in the dispatcher core (ADR 0046 line budget)."""
+from __future__ import annotations
+
+import re
+import shlex
+import subprocess
+from pathlib import Path
+import argparse
+import json
+import sys
+from typing import Callable, Optional
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from dispatcher import reach, steps, workers  # noqa: E402
+
+GRILL_SESSIONS = '.grill-with-ui/sessions'
+REVIEW_SESSIONS = '.orca/bots/god/review-sessions'
+# a path into a grill session, a review session or a review page; the home is its first two parts
+SESSION_PATH = re.compile(r'(/(?:Users|home)/[^/\s]+)/[^\s]*?(?:\.grill-with-ui/sessions|review-sessions|review-staging)/[^\s,;)`\'"<>]+')
+SESSION_ID = re.compile(r'(?<![\w/-])(\d{8}-\d{6})(?![\w-])')
+REVIEW_SLUG = re.compile(r'(?<![\w/])([A-Za-z0-9-]+__[A-Za-z0-9._-]+-\d+-[0-9a-f]{8})(?![\w-])')
+
+
+def homes(config, here: str = 'local') -> dict:
+    """{machine: home folder} from dispatcher.yaml machines.<m>.home; the machine this runs on (`here`) is its own $HOME when it names none."""
+    out = {name: str(m.home).rstrip('/') for name, m in config.machines.items() if getattr(m, 'home', None)}
+    out.setdefault(here, str(Path.home()))
+    return out
+
+
+def by_path(text: str, home_of: dict) -> Optional[dict]:
+    """The first session path in the text whose home is a known machine's: {machine, session}."""
+    for m in SESSION_PATH.finditer(text or ''):
+        home = m.group(1)
+        for machine, h in home_of.items():
+            if h.rstrip('/') == home:
+                return {'machine': machine, 'session': m.group(0).rstrip('.'), 'why': f'the session path is under {home}'}
+    return None
+
+
+def names(text: str) -> list:
+    """The session ids and review session folder names the text mentions, in order, once each."""
+    seen = []
+    for rx in (SESSION_ID, REVIEW_SLUG):
+        for m in rx.finditer(text or ''):
+            if m.group(1) not in seen:
+                seen.append(m.group(1))
+    return seen
+
+
+def find_cmd(name: str) -> str:
+    q = shlex.quote(name)
+    return f'ls -d ~/{GRILL_SESSIONS}/*/{q} ~/{REVIEW_SESSIONS}/{q} 2>/dev/null | head -1'
+
+
+def find(machine: str, name: str, here: str = 'local') -> Optional[str]:
+    """The folder of session `name` on `machine`, or None (not there, or the machine does not answer). `here` is this machine: a glob."""
+    if machine == here:
+        home = Path.home()
+        hits = [h for h in sorted(home.glob(f'{GRILL_SESSIONS}/*/{name}')) + sorted(home.glob(f'{REVIEW_SESSIONS}/{name}')) if h.is_dir()]
+        return str(hits[0]) if hits else None
+    if not reach.probe(machine)[0]:
+        return None
+    try:
+        done = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', machine, find_cmd(name)], stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, check=False, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    line = (done.stdout or '').strip().splitlines()
+    return line[0].strip() if done.returncode == 0 and line and line[0].strip() else None
+
+
+def owner(text: str, home_of: dict, machines: list, here: str = 'local',
+          look: Callable[[str, str, str], Optional[str]] = find) -> Optional[dict]:
+    """{machine, session, why} for the session the text names, or None when it names none that any machine holds.
+    A session path decides by its home; else each named session is looked up on `here` first, then on `machines` in their order."""
+    hit = by_path(text, home_of)
+    if hit:
+        return hit
+    order = [here] + [m for m in machines if m != here]
+    for name in names(text):
+        for machine in order:
+            path = look(machine, name, here)
+            if path:
+                return {'machine': machine, 'session': path, 'why': f'session {name} is on {machine}'}
+    return None
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description='the machine that holds the grill or review session a text (stdin) names')
+    ap.add_argument('--config', help='dispatcher.yaml (default: the factory one)')
+    args = ap.parse_args(argv)
+    config = steps.load_config(args.config)
+    here = workers.this_machine(config) or 'local'
+    hit = owner(sys.stdin.read(), homes(config, here), list(config.machines), here)
+    print(json.dumps(hit or {}))
+    return 0 if hit else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())
