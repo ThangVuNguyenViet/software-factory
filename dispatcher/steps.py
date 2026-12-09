@@ -314,7 +314,7 @@ def next_action(task, config: Config, now: float = 0.0):
         return Wait(f'{step.name} needs {", ".join(missing)}')
     if any(w.dispatch == 'pending' for w in task.workers):
         return Wait('a worker-start was not confirmed; check Orca and fix the workers block by hand')
-    if step.role == 'verifier':
+    if step.role == 'review':
         return _verify(task, config, step)
     # ADR 0024: the design session serves the design steps; the build starts the ticket's one implementor, fresh, briefed from the issue
     ref = task.design if step.role in DESIGN_ROLES else task.implementor
@@ -327,26 +327,52 @@ def next_action(task, config: Config, now: float = 0.0):
     return ResumeWorker(ref, step.name, step.role)
 
 
+REVIEW_NOTE = 'the reviewer requested changes'     # verify -> build for a review round; max_rounds counts these, never max_rework
+
+
+def verdict(task) -> Optional[str]:
+    """The review verdict for the PR's head: 'approve', 'changes' or None. A head with none takes the verdict recorded for the same patch
+    (a rebase or a merge of main leaves the patch alone, ADR 0005)."""
+    at = [v for c, v in task.reviews if task.head and c == task.head]
+    if at:
+        return at[-1]
+    patch, _, said = (task.artifacts.get('review-verdict') or '').partition(' ')
+    return said if said and task.patch and patch == task.patch else None
+
+
+def rounds(task) -> int:
+    """Review rounds so far: the PR heads the reviewer requested changes at."""
+    return len({c for c, v in task.reviews if v == 'changes'})
+
+
+def reviewed(task, config: Optional[Config] = None) -> bool:
+    """The merge gate may open: the reviewer approved this head, or it asked for changes max_rounds times (the page shows what is open)."""
+    step = config.step('verify') if config else None
+    said = verdict(task)
+    return said == 'approve' or (said == 'changes' and rounds(task) >= ((step and step.max_rounds) or 3))
+
+
 def _verify(task, config: Config, step: Step):
-    """One primary thread per task (ADR 0019, owner 5 Dec 2026: "a bunch of sessions" per task): verify never starts a session of its own.
-    The implementor's critic-decide decides whether verify runs; for a big PR the primary thread runs the independent critic as its child
-    (a fresh subagent or child worker on the frozen head), fixes the Must-Fix and reports `worker-done --role verifier`, which records the
-    patch it verified. A changed patch is verified again (ADR 0005), except a conflict fix of a verified PR: one critic per PR (owner,
-    7 Dec 2026, sf#736: "the cap IS PER PR"), so the warm worker's merge of main gets no new critic and the PR merges on the standing Merge."""
-    primary = task.implementor
-    if task.artifacts.get('conflict-fix'):     # owner, 7 Dec 2026: a merge-conflict fix is no change; it was verified before the Merge
-        return Move(resolve_next(config, step, task.ui), 'conflict fix: nothing changed, no critic')
-    if task.critic is None:
-        if primary and 'critic-decide' not in primary.sent:   # acceptance, 4 Dec 2026: PRs sat at verify; tell the implementor once
-            return ResumeWorker(primary, 'critic-decide', 'build')
-        return Wait('verify waits for critic-decide on the PR')
-    if task.critic == 'small':
-        return Move(resolve_next(config, step, task.ui), 'critic-decide: small, no verify')
-    if task.patch and task.artifacts.get('verified-patch') == task.patch:
-        return Move(resolve_next(config, step, task.ui), 'verified this patch')
-    if primary is None:
-        return StartWorker('build', step.name)     # no implementor: one starts, briefed from the ledger (ADR 0023, 0024)
-    told = f'verify:{(task.patch or "")[:12]}'
-    if told in primary.sent:
-        return Wait('the primary thread is running the critic on this patch')
-    return ResumeWorker(primary, told, 'build')
+    """ADR 0046 (owner, 9 Dec 2026): Sonnet builds, a fresh Opus reviewer worker reviews every PR in a normal GitHub PR review, at most
+    max_rounds rounds. The reviewer is a worker of its own, never the implementor's child; the same one reviews each new head. Request
+    changes goes back to build; approve, or request changes at the last round, opens the merge gate with the review page the reviewer
+    built. A conflict fix of a reviewed PR is no change (owner, 7 Dec 2026, sf#736) and gets no new review."""
+    if task.artifacts.get('conflict-fix'):     # owner, 7 Dec 2026: a merge-conflict fix is no change; it was reviewed before the Merge
+        return Move(resolve_next(config, step, task.ui), 'conflict fix: nothing changed, no new review')
+    if not task.head:
+        return Wait('verify waits to read the PR head')
+    said, done = verdict(task), rounds(task)
+    if said == 'approve':
+        return Move(resolve_next(config, step, task.ui), f'the reviewer approved head {task.head[:8]}')
+    if said == 'changes' and done >= (step.max_rounds or 3):
+        return Move(step.escalate_to or resolve_next(config, step, task.ui),
+                    f'{done} review rounds; the merge gate opens with the open findings on the review page')
+    if said == 'changes':
+        return Move(step.on_fail, f'{REVIEW_NOTE} at head {task.head[:8]} (round {done} of {step.max_rounds or 3})')
+    reviewer = task.reviewer
+    if reviewer is None:
+        return StartWorker('review', step.name)
+    told = f'review:{task.head[:12]}'
+    if reviewer.patch_id == task.head or told in reviewer.sent:
+        return Wait(f'verify waits on the reviewer\'s GitHub review of head {task.head[:8]}')
+    return ResumeWorker(reviewer, told, 'review')

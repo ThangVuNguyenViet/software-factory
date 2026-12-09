@@ -79,7 +79,7 @@ class Task:
     # read from the PR by the tick, never stored
     head: Optional[str] = None
     patch: Optional[str] = None
-    critic: Optional[str] = None          # 'big' | 'small' from bin/critic-decide
+    reviews: Tuple[tuple, ...] = ()       # the PR's review verdicts, oldest first: (commit, 'approve' | 'changes') (prs.verdicts)
     docs_only: bool = False
     sdlc: bool = False              # the PR changes sdlc/merge-checks.json: after the merge every repo gets the new block (#578)
     machine: Optional[str] = None   # label on:<machine>, written at the first build start (ADR 0008)
@@ -98,7 +98,7 @@ class Task:
     seen: str = ''                # what the tick read of the issue (updatedAt, labels, comment count, newest comment), for the change gate
     notes: Tuple[str, ...] = ()     # bodies of the comments a person or a session wrote; the dispatcher's own are left out (ADR 0030)
     last_move: Tuple[str, ...] = ()   # (from, to, note) of the newest "dispatch: a -> b: note" comment: what changed, for a worker message
-    should_fix: Optional[dict] = None   # the critic's Should-Fix list the implementor recorded (dispatcher/shouldfix.py), filed after the merge
+    should_fix: Optional[dict] = None   # the reviewer's Should-Fix list it recorded (dispatcher/shouldfix.py), filed after the merge
     events: Tuple[tuple, ...] = ()  # (key, line): the decisions on the issue, posted on the task's Needs-you item once (sf#818)
     signal: bool = False            # labels night-watch and signal: a signal ticket, a settled bug only the loop closes (dispatcher/signals.py)
     tier: str = ''                  # a signal ticket's Serious or Degraded, from its body
@@ -116,6 +116,11 @@ class Task:
         # a task in flight from before ADR 0024: the design session that was told to build stays its implementor (no second session)
         return next((w for w in self.workers if w.role == 'build'), None) \
             or next((w for w in self.workers if w.role in DESIGN_ROLES and ('build' in w.sent or 'build' in w.finished)), None)
+
+    @property
+    def reviewer(self) -> Optional[WorkerRef]:
+        """The PR's one Opus reviewer (ADR 0046, owner 9 Dec 2026), a worker of its own, never the implementor's child; the newest one."""
+        return next((w for w in reversed(self.workers) if w.role == 'review'), None)
 
     @property
     def primary(self) -> Optional[WorkerRef]:
@@ -303,6 +308,8 @@ def returns_of(comments, config: stepmod.Config) -> tuple:
             continue                    # the owner's Send back comment already counted this return
         if moved and moved.group(3).strip().startswith((CONFLICT_NOTE, HEAD_MOVED_NOTE)):
             continue                    # main moved, not the work: never a rework round
+        if moved and moved.group(3).strip().startswith(stepmod.REVIEW_NOTE):
+            continue                    # a review round: verify's max_rounds counts those (ADR 0046), never the rework cap
         if moved:
             src = config.step(moved.group(1))
             if src and moved.group(2) in (src.rework, src.on_fail):

@@ -89,7 +89,7 @@ class UiPr(Dispatch):
 
     def test_worker_done_for_a_ui_pr_needs_the_design_check(self):
         self.at('build', ['web/src/Export.tsx'], labels=('approved:grill', 'approved:prototype'))
-        self.critic_decided()
+        self.reviewed()
         done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '2', '--review-page', self.built_page())
         self.assertEqual(done.returncode, 2)
         self.assertIn('design-check', done.stderr)
@@ -108,7 +108,7 @@ class UiPr(Dispatch):
 
     def test_design_check_records_the_evidence_then_worker_done_passes(self):
         self.at('build', ['web/src/Export.tsx'], labels=('approved:grill', 'approved:prototype'))
-        self.critic_decided()
+        self.reviewed()
         self.evidenced('2')
         folder, fake = self.evidence()
         os.environ['DESIGN_OS_DESIGNER'] = fake

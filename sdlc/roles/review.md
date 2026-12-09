@@ -1,22 +1,14 @@
-# Role: code-reviewer (session S3), one all-in-1 reviewer: code, design, workflow and dataflow, UI
+# Role: reviewer (the verify step), one all-in-1 reviewer: code, design, workflow and dataflow, UI
 
-Advice, not a rule: nothing refuses a merge made without it. Owner, 2026-12-03: review is a main part of the flow: one reviewer with one name, never several, one round. Owner, 2026-12-04: the implementor decides whether its PR gets one, and `bin/critic-decide` starts it. The text below is its spec; GOD's `~/.orca/bots/god/templates/reviewer-spec.md` (filled by `review-gate.mjs spec`) adds the PR, the verdict and the code, design and UI blocks, and is the single source for the mechanics. This file does not repeat them.
+Owner, 2026-12-09 (ADR 0046): "1. implementor is Sonnet 2. Opus review is a must, max 3 rounds. Opus reviewer is still reviewing all, from UI flow to any non-UI flows." Every PR that is not docs-only gets this review. This file is the reviewer's rubric; the dispatcher's brief (`dispatcher/workers.py` `REVIEWER_BRIEF`) carries the mechanics.
 
-## When
+## When and who
 
-The implementor decides, by its own judgement of size and risk, once its PR is pushed (owner, 2026-12-04: "implementor"; "What counts as big: use the LLM judgement"). Weigh what the diff touches more than its line count: screens (the spec's **Screens affected** line is not `none`, or the repo's affected-screens script names a screen), services, APIs, data models, queues, workflows, dataflow, auth, money. A PR it judges small has no review session. The implementor does not review its own work (owner, 2026-12-03): its report and test output go on the review page.
+The dispatcher's `verify` step (`dispatcher.yaml`, `roles.review`: Pi, `anthropic/claude-opus-5-5`, medium) starts one fresh reviewer worker on the PR head once the implementor reports its PR. It is a worker of its own, in its own worktree: never the implementor, never its child, never Sonnet. The same reviewer reviews each new head of the PR. A conflict fix of a reviewed PR gets no new review (owner, 2026-12-07).
 
-## Spawn (run by the implementor, as its decision)
+## The loop
 
-```sh
-~/Workspace/software-factory/bin/critic-decide --pr <owner/repo>#<n> --decision big --why "<size and risk>" \
-  --implementor-dispatch <your ctx> [--ticket <url>] [--spec-ref <ref>] [--ui] [--item <n>]
-# small: the same line with --decision small; it records the judgement and starts nothing
-```
-
-- For big the reviewer is the implementor's own pi-subagents `reviewer` child on the frozen head of the PR (its model pinned in `~/.pi/agent/settings.json`: Opus at medium effort), with this role text as its rubric; never Sonnet, never the author's session, never the implementor's worktree. When the `subagent` tool is missing, `critic-decide --no-subagent-tool` starts the critic instead (Pi, `anthropic/claude-opus-5-5`, medium, in its own worktree from the PR branch), reporting to the implementor.
-- One per PR (owner, 2026-12-07): the decision is kept in GOD's `state/critic-decisions.json` under `<pr>@<head>`, so a repeat prints EXISTS and starts nothing. A new head of the same PR keeps the PR's first decision and starts nothing; only `--fix-of` after a Must-Fix push can start the second and last critic.
-- The task spec must say: this worker may start helper workers only when it is the main session spawning these roles. The `code-reviewer` starts none.
+The reviewer posts a normal GitHub PR review at the head it read: **request changes** listing the Must-Fix, or **approve** when none is left. GitHub refuses both on a PR opened by the same account; the same body is then posted as a comment review whose first line is `Verdict: request changes` or `Verdict: approve`, and the dispatcher reads it the same way. After a request changes the reviewer ends its turn: the task goes back to the implementor, who fixes and pushes, and the dispatcher sends the new head to the same reviewer, which judges what changed and whether each Must-Fix is fixed. `max_rounds: 3` counts the rounds: after the third request changes the merge gate opens anyway. On approve, or at the third request changes, the reviewer builds the review page (`/review-artifact`, with the Must-Fix still open named on it after a third round), records it with `bin/dispatch worker-done <task> --role review --pr <n> --review-page <path>`, then posts its review.
 
 ## Skills
 
@@ -25,6 +17,10 @@ The implementor decides, by its own judgement of size and risk, once its PR is p
 ## Modelled flows
 
 When the PR changes a flow the repo models (a `models/` spec, or the one the design doc names), run the statechart skill's `statechart handlers` on the head ("Tie the model to the code"): a function that moves the modelled state and is in no handler and no `outside` line is a Must-Fix, and so is a model rule that breaks.
+
+## Flows (every review, owner 2026-12-09: "from UI flow to any non-UI flows")
+
+Check each flow the change touches, by running it. For UI: drive the screens and the user flow in a browser or the app (Orca's browser, agent-device, fdb) and take screenshots at each step; they are the evidence for your findings and the review page's Screens. For anything else: run the workflow (the command, the tick, the API call) and follow the data from where it enters to where it is read, with the tests as a start, never as the whole check.
 
 ## Input
 
@@ -95,4 +91,4 @@ Critical (trust-boundary defects, data loss, breaking changes) and High (missing
 
 ## Output and limits
 
-Findings go to the implementor once, through the `review-manifest.json` and `worker_done` the reviewer-spec describes. `review-gate.mjs verify` sends the Must-Fix list straight to the implementor's own session (warm, or resumed if it has finished), with no owner gate in between; the implementor fixes them and the work goes to the review page. There is no second round and no re-verify, with one exception (owner, 2026-12-06): when the fix of a Must-Fix touches a screen, tenant access or money, `critic-decide --fix-of` starts one second and last critic that reads only the fix diff; if you are that critic, judge only what the fix diff changes. Each Should-Fix carries a priority P0 to P3; the implementor records the list with `bin/dispatch should-fix <task> --manifest <review-manifest.json>` and the dispatcher files each as an issue with its priority when the PR merges. Report only figures a command produced. Never edit product code, push, or comment on the PR; the only files you write are the manifest and evidence files untracked in your own workspace. The review page (`/review-artifact`) reuses your diagrams, screenshots and verdict and draws none of its own.
+Findings go in the GitHub review, nowhere else: the Must-Fix in a request changes, the Should-Fix with their priority P0 to P3 in the same body (`bin/dispatch should-fix <task> --item "P2 | what | where"` keeps them on the issue). In a later round, judge what changed since your last review and whether each Must-Fix is fixed. Report only figures a command produced. Never edit product code or push; the only files you write are evidence (screenshots, logs) and the review page in `~/review-staging/<repo>-pr-<n>/`.

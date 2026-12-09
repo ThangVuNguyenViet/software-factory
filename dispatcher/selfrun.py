@@ -4,10 +4,9 @@ work, that should be auto do & done & merge ... As long as they SAVE ME TOKENS")
 - the grill: the design session answers its own questions with its recommendations (one round, no grill-with-ui page, no grill-ready),
   writes the design doc as the spec and runs `bin/dispatch approve <task> grill --by agent`; no grill page ever opens for the owner;
 - the prototype gate is passed with the grill (no prototype step);
-- verify is unchanged: the implementor's critic-decide, one critic per head;
-- the merge gate: no review page; the dispatcher records approved:merge itself once the head is verified (critic-decide small for this
-  head, or the critic verified this patch) and its checks are green, and merges. A red or pending check, or a head nobody verified, waits.
-  A Must-Fix that needs a human goes back through verify-failed, and the rework cap still stops the task for the owner.
+- verify is unchanged: the Opus reviewer's GitHub review, at most 3 rounds (ADR 0046);
+- the merge gate: no review page; the dispatcher records approved:merge itself once the head is reviewed (approved, or the last round
+  reached) and its checks are green, and merges. A red or pending check, or a head nobody reviewed, waits.
 
 Every other repo keeps the owner's gates unchanged. Plain code, no model call."""
 from __future__ import annotations
@@ -22,12 +21,9 @@ def factory(repo: str) -> bool:
 
 
 def verified(task) -> bool:
-    """The PR head was judged once: critic-decide small for this head, the critic verified this patch, or a conflict fix of a verified PR."""
-    if task.critic == 'small':
-        return True
-    if task.patch and task.artifacts.get('verified-patch') == task.patch:
-        return True
-    return bool(task.artifacts.get('conflict-fix') and task.artifacts.get('verified-patch'))
+    """The PR head passed review (approved, or the last round reached; ADR 0046), or it is a conflict fix of a reviewed PR."""
+    from . import steps as stepmod
+    return stepmod.reviewed(task) or bool(task.artifacts.get('conflict-fix') and task.artifacts.get('review-verdict'))
 
 
 def merge_blocker(task, checks_green: bool) -> Optional[str]:
@@ -35,7 +31,7 @@ def merge_blocker(task, checks_green: bool) -> Optional[str]:
     if not task.artifacts.get('pr') or not task.head:
         return 'no PR head read yet'
     if not verified(task):
-        return f'head {task.head[:8]} is not verified (critic-decide small for this head, or the critic\'s verify of this patch)'
+        return f'head {task.head[:8]} is not reviewed yet (the reviewer\'s approval, or its last round)'
     if not checks_green:
         return f'PR #{task.artifacts["pr"]} has a failing or pending check at head {task.head[:8]}'
     return None
@@ -75,8 +71,8 @@ GRILL_BRIEF = ('This is software-factory work (owner, 8 Dec 2026: it never waits
                'unless the answer is not on this machine.\n')
 
 BUILD_BRIEF = ('This is software-factory work (owner, 8 Dec 2026): build no review page; run `bin/dispatch worker-done <task> --role build '
-               '--pr <n>` without --review-page. critic-decide still runs once per head; the dispatcher merges on green checks at the '
-               'verified head, with no owner page.\n')
+               '--pr <n>`. The Opus reviewer still reviews the PR; the dispatcher merges on green checks at the '
+               'reviewed head, with no owner page.\n')
 
 
 def brief(task, role: str) -> str:

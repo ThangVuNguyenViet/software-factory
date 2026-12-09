@@ -2,7 +2,7 @@
  "Lifecycle.cfg": {
   "MergeNeedsOwner": "red/MergeNeedsOwner.cfg",
   "ScreensNeedPrototype": "red/ScreensNeedPrototype.cfg",
-  "BigPRVerified": "red/BigPRVerified.cfg",
+  "ReviewedBeforeMerge": "red/ReviewedBeforeMerge.cfg",
   "StackMergesBottomUp": "red/StackMergesBottomUp.cfg",
   "ReworkCapped": "red/ReworkCapped.cfg",
   "FixMergedByItsOwnMerge": "red/FixMergedByItsOwnMerge.cfg",

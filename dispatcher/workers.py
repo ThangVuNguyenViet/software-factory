@@ -123,12 +123,9 @@ PRIMARY_BRIEF = ('You are this idea\'s design session (ADR 0024, 0026): you gril
 IMPLEMENTOR_BRIEF = ('You are this ticket\'s one implementor (ADR 0024), started fresh at build. Everything you know comes from the issue: '
                      'the spec, the design doc it links, the state comments (the owner\'s decisions in his words) and, later, the PR. '
                      'Every later message for this ticket comes to you, warm or cold: fixes, Send backs, CI failures, folded scope, '
-                     'verify. The independent critic is the pi-subagents reviewer on the frozen head, your fresh child (critic-decide decides; one round). You build the review page, '
-                     'then the merge gate opens it for the owner. The owner may open this session any time.\n'
-                     'Before critic-decide, check two things the critic\'s rubric makes Must-Fix (ADR 0034): a change that stops writing a '
-                     'file format or stops starting a process ships a fixture of the old on-disk files and a tick test over them; a change '
-                     'that adds or moves a path a message takes between actors (a click, an answer, a reply) has one test from the sender '
-                     'to what the owner sees.\n'
+                     'review. Once you report the PR, the dispatcher starts a fresh Opus reviewer worker on its head (ADR 0046); its '
+                     'request-changes review comes back to you as a message, at most 3 rounds. You do not review your own work and start no '
+                     'reviewer; the reviewer builds the review page. The owner may open this session any time.\n'
                      'Constraints (ADR 0040): before you build a limit, filter, cap, expiry, redaction or staff-managed control the issue '
                      'does not mark with the owner\'s words (a `proposed` line, or one you would add), raise all of them in one batched '
                      '`bin/dispatch ask` of yes/no lines, once per task, and build the rest meanwhile.\n'
@@ -229,14 +226,6 @@ def cold_brief(task: Task, step: str) -> str:
             'Git: check out the PR branch and read git log and git status before you change anything.\n')
 
 
-VERIFY_BRIEF = ('When verify fails, run `bin/dispatch verify-failed <task> --why "<what failed>"` before you report, so the dispatcher counts '
-                'the round and sends the task back to build (after the cap it asks the owner).\n')
-
-
-def verifier_line(role: str) -> str:
-    return VERIFY_BRIEF if role == 'verifier' else ''
-
-
 DESIGN_BRIEF = ('Screens: when the PR changes UI files (ship.json ui.globs, else the default globs in dispatcher/ui.py; the dispatcher reads '
                 'the PR, not a label), load the repo\'s DESIGN.md when it has one and the impeccable skill, prove the screens with the '
                 'design-os-designer skill (build.mjs, validate.mjs = the ui gate, look.mjs at 375, 768 and 1440 px), then run '
@@ -262,7 +251,7 @@ def metrics_line(task: Task, role: str) -> str:
 
 METRICS_BRIEF = ('Metric work (this issue counts, sums, compares or reports something; sf#628, the critic\'s Must-Fix findings on recsys#18): '
                  'before the first push write one test per invariant that applies, and list them under Invariants in the PR description '
-                 'for the critic:\n'
+                 'for the reviewer:\n'
                  '1. Count each event once: dedupe per event, and per capability or source when the same order can reach several.\n'
                  '2. Namespace ids per source: an id you mint never equals a tenant\'s or another source\'s id.\n'
                  '3. Empty groups still count: an arm, side or period with zero rows is reported as zero, never dropped.\n'
@@ -276,27 +265,20 @@ BENCH_BRIEF = ('When the PR changes dispatcher.yaml, a brief (dispatcher/workers
                'broke and fixed (#661). Put its line in the PR body and the state comment; a case it broke is yours to fix or explain.\n')
 
 
-REVIEW_PAGE_BRIEF = ('The review page is always built (the review-artifact skill, `bin/ship review-page review`) for a PR that is not '
-                     'docs-only; `bin/dispatch worker-done` refuses a build without it. "Review: none" means no critic, never no page.\n')
-
-
-def review_page_line(task: Task) -> str:
-    return '' if selfrun.factory(task.repo) else REVIEW_PAGE_BRIEF
-
-
 def stepmod_self_grill() -> str:
     from . import steps as stepmod
     return stepmod.SELF_GRILL
 
 
-def with_task_id(task: Task, text: str) -> str:
+def with_task_id(task: Task, text: str, role: str = 'build') -> str:
     """Every `bin/dispatch` command in a brief names this task. A worker given `<task>` twice ran worker-done with the PR number
     as the task (#2 for issue #1) and its report was lost (acceptance test, 4 Dec 2026)."""
     for slot in ('<owner/repo>#<n>', '<owner/repo#n>', '<task>'):
         text = text.replace(slot, task.id)
-    page = '' if selfrun.factory(task.repo) else ' --review-page <page path>'      # software-factory work builds no review page (8 Dec 2026)
+    if role == 'review':
+        return text + f'The task id for every `bin/dispatch` command is {task.id} (the issue, never the PR number).\n'
     return text + (f'The task id for every `bin/dispatch` command is {task.id} (the issue, never the PR number). When the PR is up: '
-                   f'`bin/dispatch worker-done {task.id} --role build --pr <PR number>{page}`.\n')
+                   f'`bin/dispatch worker-done {task.id} --role build --pr <PR number>`.\n')
 
 
 RESEARCH_BRIEF = ('Research and scouting run as Antigravity sessions on the Mac (owner, 6 Dec 2026), never separate tasks: for each question '
@@ -340,7 +322,7 @@ ANIMATION_BRIEF = ('Code-heavy animation (2D/2.5D rigs, bones, procedural motion
                    'its files, judge it against its outside judges, and own the result. When it fails, retry it once with the judges\' findings; '
                    'if that fails too, build it yourself and say so in the state comment. A refused start (no model, quota, account) skips the retry.\n')
 ANIMATION_FALLBACK = ('pi', 'anthropic/claude-fable-5-2')
-ANIMATION_ROLES = ('grill', 'prototype', 'build')     # the design session and the implementor; never the verifier or the retro
+ANIMATION_ROLES = ('grill', 'prototype', 'build')     # the design session and the implementor; never the reviewer or the retro
 
 
 def animation_line(config=None) -> str:
@@ -360,11 +342,13 @@ def brief(task: Task, role: str, step: str, answers: str = '', cold: bool = Fals
         return retro_brief(task, answers)
     if role == 'judge':
         return judge_brief(task, answers)
+    if role == 'review':
+        return reviewer_brief(task, step)
     role_brief = PRIMARY_BRIEF.replace('{research}', research_line(machine=machine)) + (FIX_BRIEF if task.fix else '') if role in ('grill', 'prototype') else IMPLEMENTOR_BRIEF.format(n=task.number, repo=task.repo) \
-        if role in ('build', 'verifier') else ''
+        if role == 'build' else ''
     role_brief += signal_line(task, role)
     return with_skill_paths(with_task_id(task, f'{role_brief + cold_brief(task, step) if cold else ""}'
-            f'{selfrun.brief(task, role)}{STATE_BRIEF}{ASK_BRIEF}{WAIT_BRIEF}{EVIDENCE_BRIEF if role == "build" else ""}{review_page_line(task) if role == "build" else ""}{bench_line(task, role)}{DESIGN_BRIEF if role in ("build", "grill") else ""}{metrics_line(task, role)}{verifier_line(role)}'
+            f'{selfrun.brief(task, role)}{STATE_BRIEF}{ASK_BRIEF}{WAIT_BRIEF}{EVIDENCE_BRIEF if role == "build" else ""}{bench_line(task, role)}{DESIGN_BRIEF if role in ("build", "grill") else ""}{metrics_line(task, role)}'
             f'{animation_line() if role in ANIMATION_ROLES else ""}'
             f'Task {task.id}: {task.title}\nStep: {step}. Role: {role}.\n'
             f'Read the issue first: gh issue view {task.number} -R {task.repo}\n'
@@ -390,7 +374,7 @@ EVIDENCE_BRIEF = ('Build this one ticket the way /implement-spec\'s implementer 
                   '(1) confirm your branch is based on the base (main, or the stack base) before you start; (2) for a ticket that affects a rendered UI or '
                   'user flow follow /implement\'s ui-checks before editing; (3) merge the base tip into your branch before worker_done; (4) for every behaviour '
                   'change choose the evidence and declare it in the PR body. First ask, in this order, and stop at the first yes: is it prompt text, UI copy, '
-                  'config values, styling or layout (kind d: "No test: <which>", the critic judges it); is it a bug fix or logic with an independent oracle (a '
+                  'config values, styling or layout (kind d: "No test: <which>", the reviewer judges it); is it a bug fix or logic with an independent oracle (a '
                   'spec, a worked example, a boundary: kind a, a unit test at a public seam, or an integration test with the real collaborator when the risk is '
                   'at a boundary); does it only exist when assembled, a user flow (kind b: a verification run with the repo\'s verify skill, created once with '
                   '/create-verification-skill when the repo has none, kept current with /maintain-verification-skill; the design doc may name it); is a bug '
@@ -398,7 +382,7 @@ EVIDENCE_BRIEF = ('Build this one ticket the way /implement-spec\'s implementer 
                   '/create-formal-verification-skill, as the design doc names; when the PR changes a modelled flow (a models/ spec, or the design doc\'s model), '
                   'update the model and run what the statechart skill\'s "Tie the model to the code" says: handlers, path replays, the trace; a rule that breaks is a Must-Fix, '
                   'and the review page shows the chart before and after with the rules and bounds); else write nothing. Prefer no new test over a bad test: a test that restates '
-                  'the code, text-matches a prompt or doc, mocks the system under test, needs a test-only seam, sleeps, or asserts nothing is a Must-Fix for the critic. '
+                  'the code, text-matches a prompt or doc, mocks the system under test, needs a test-only seam, sleeps, or asserts nothing is a Must-Fix for the reviewer. '
                   'A time budget the ticket states ("a 4-bar window under 50 ms") is built as a perf-tagged measurement run alone after the other suites, never as '
                   'an assertion in the default test tier; a bound of 10 s or more used only to catch a hang is fine anywhere (sf#747). '
                   'Kind a is /tdd (pstack\'s scope: bug fixes and independent-oracle logic), one slice at a time: commit the test first with a stub so it fails on its '
@@ -424,23 +408,35 @@ PROTOTYPE_MSG = ('The task has screens and no approved prototype, so the prototy
                  'step comes to you after Go.\n')
 
 
-CRITIC_NUDGE = ('Verify waits on your critic decision and none is recorded for your PR. Judge your own diff by size and risk, then run '
-                '~/Workspace/software-factory/bin/critic-decide --pr {repo}#{pr} --decision big|small --why "<size and risk>".\n')
+REVIEWER_BRIEF = ('You are the Opus reviewer of PR #{pr} in {repo} (ADR 0046), a worker of your own: never the implementor or its child, and you '
+                  'never edit code or push. ~/Workspace/software-factory/sdlc/roles/review.md is your rubric and your loop; read it first. '
+                  'Check out the PR here (`gh pr checkout {pr} -R {repo}`), read the spec (`gh issue view {n} -R {repo} --comments`, the '
+                  'design doc it links) and the diff, run the tests, and check every flow the change touches (UI: drive it, screenshots in '
+                  '~/review-staging/{name}-pr-{pr}/evidence/). Post the GitHub review with `gh pr review {pr} -R {repo} --request-changes|--approve '
+                  '--body-file <file>` (on a PR of your own account GitHub allows only `--comment`: start the body with `Verdict: request changes` or '
+                  '`Verdict: approve`), then end your turn. On approve, or on your third request changes, first record the review page: `bin/dispatch worker-done '
+                  '{task} --role review --pr {pr} --review-page ~/review-staging/{name}-pr-{pr}`.\n')
 
-CRITIC_CHILD = ('Your critic decision was big, so the PR gets one independent review, and you run it (ADR 0024: one implementor per '
-                'ticket; no separate verify session). Use the pi-subagents reviewer on the frozen head of PR {repo}#{pr}: a fresh child '
-                'with no history of this work (its model is pinned in ~/.pi/agent/settings.json), never an Orca worker. When the `subagent` tool is '
-                'not in your session, run `~/Workspace/software-factory/bin/critic-decide --pr {repo}#{pr} --decision big --why "<size and risk>" '
-                '--no-subagent-tool` (and add `--no-subagent-tool` to a later `--fix-of` call) and wait for the queued critic it starts; never improvise a critic with `pi -p` or `claude -p`. Run `bin/dispatch test-evidence {repo}#{n} '
-                '--pr {pr}` first and give the critic the Tests section of ~/Workspace/software-factory/sdlc/roles/review.md as its rubric, with '
-                'the test-evidence.json it wrote (red check, static flags, mutation facts); the code-review skill on both axes (standards, spec) plus that rubric. Fix every Must-Fix it finds in this same session '
-                'and push, then run `~/Workspace/software-factory/bin/critic-decide --pr {repo}#{pr} --fix-of <the head the critic read>`: when '
-                'the fix touches a screen, tenant access or money it says SECOND, and you run one second and last critic the same way on the fix '
-                'diff only (owner, 6 Dec 2026), fix its Must-Fix and push with no third; else no second critic. Record its Should-Fix list with '
-                '`bin/dispatch should-fix {repo}#{n} --pr {pr} --manifest <its review-manifest.json>` (or one `--item "P2 | what | where"` each); '
-                'the dispatcher files each as an issue when the PR merges (#664). Then rebuild the review page and '
-                'run `bin/dispatch worker-done {repo}#{n} --role verifier`. When the critic finds a '
-                'problem you cannot fix, run `bin/dispatch verify-failed {repo}#{n} --why "<what failed>"`.\n')
+REVIEW_AGAIN = ('PR #{pr} has a new head {head} after your request changes. Review it again the way your first message says: what '
+                'changed since your last review and whether each Must-Fix is fixed. This is round {round} of at most 3.\n')
+
+REVIEW_SENT_BACK = ('The reviewer requested changes on PR #{pr}. Read its review (`gh pr view {pr} -R {repo} '
+                    '--comments`, or `gh api repos/{repo}/pulls/{pr}/reviews`), fix every Must-Fix on the same PR, push, run `bin/dispatch '
+                    'test-evidence` for the new head, then run `bin/dispatch worker-done {task} --role build --pr {pr}`. The reviewer gets '
+                    'the new head from the dispatcher.\n')
+
+
+def review_round(task: Task) -> int:
+    from . import steps as stepmod
+    return stepmod.rounds(task) + 1
+
+
+def reviewer_brief(task: Task, step: str) -> str:
+    pr = task.artifacts.get('pr', '<n>')
+    text = REVIEWER_BRIEF.format(pr=pr, repo=task.repo, task=task.id, n=task.number, name=task.repo.split('/')[1])
+    return with_skill_paths(with_task_id(task, text + f'This is round {review_round(task)} of at most 3.\n'
+                                         f'Task {task.id}: {task.title}\nStep: {step}. Role: review.\n', 'review'))
+
 
 ASK_BRIEF = ('A question for the owner is never an Orca ask or a Needs-you card: run `bin/dispatch ask <task> --question "<one line ending in ?>" '
              '--option "<recommended> (recommended) | <what it leads to>" --option "<choice> | <what it leads to>" --context "<what is being decided and why now, what you found>" [--visual <html file>] --worker <your dispatch id>` (2 to 4 --option flags, recommended first). Conflicts, rebases, lockfiles, CI flakes and docs-only merges are never his: handle them yourself. Write the question and context for the owner in product words (what is being decided and what each choice does to the product); file, function and command names go only on a last Refs line, and only the context of this task goes on the page. Never ask without context; show it as a picture (a prototype, an archify graph) when one fits, else in words. It opens a page '
@@ -450,12 +446,10 @@ ASK_BRIEF = ('A question for the owner is never an Orca ask or a Needs-you card:
 def changed(task: Task, step: str) -> str:
     """The one thing that changed, named for a warm thread (owner, 5 Dec 2026: a wake-up carries only what changed)."""
     pr = task.artifacts.get('pr')
-    if step == 'critic-decide':
-        return f'PR #{pr} is up at head {(getattr(task, "head", None) or "?")[:8]} and no critic decision is recorded for it'
     if step == stepmod_self_grill():
         return 'software-factory work never waits on the owner (owner, 8 Dec 2026), so no grill page opens for him'
-    if step.startswith('verify:'):
-        return f'PR #{pr} head is {(getattr(task, "head", None) or "?")[:8]} (patch {step[7:]}), not verified yet, and your critic decision was big'
+    if step.startswith('review:'):
+        return f'PR #{pr} has a new head {step[7:15]} to review'
     move = getattr(task, 'last_move', ())
     src, to, note = (tuple(move) + ('', '', ''))[:3] if move else ('', '', '')
     if to == step and src in ('verify',) and note:
@@ -480,7 +474,7 @@ def changed(task: Task, step: str) -> str:
 
 
 STEP_TODO = {
-    'build': 'Build the approved spec into one PR on this thread with `/implement` and the evidence rule (the first message has it: Red tests with `bin/dispatch test-evidence`, a verification run, a formal check or a named exception), then run critic-decide and build the review page.',
+    'build': 'Build the approved spec into one PR on this thread with `/implement` and the evidence rule (the first message has it: Red tests with `bin/dispatch test-evidence`, a verification run, a formal check or a named exception), then report the PR with worker-done; a fresh Opus reviewer reviews it and builds the review page.',
     'prototype': None,
 }
 
@@ -491,7 +485,7 @@ CONFLICT_MSG = ('PR #{pr} conflicts with main: {why}\n'
                 'joint test that runs your change and that PR\'s together (red first when you can) and push it with the fix; worker-done refuses a '
                 'conflict fix in code whose new commits add or change no test (owner, 8 Dec 2026). Then run `bin/dispatch worker-done {repo}#{n} '
                 '--role build --pr {pr} --review-page <the review page already recorded> --repo-dir <the PR branch checkout>`. A conflict fix is '
-                'no change otherwise (owner, 7 Dec 2026): no critic, no critic-decide, no test evidence, no new review page. The owner\'s open page, which says "Updating with main" with Merge off, gets Merge back for '
+                'no change otherwise (owner, 7 Dec 2026): no new review, no test evidence, no new review page. The owner\'s open page, which says "Updating with main" with Merge off, gets Merge back for '
                 'the new head; his Merge, if he gave it, stands and the new head merges with no new owner page. Conflicts are never the owner\'s: '
                 'do not ask him.\n')
 
@@ -511,16 +505,22 @@ def _message(task: Task, step: str, role: str) -> str:
     head = f'Task {task.id}: {changed(task, step)}.\n'
     if step == 'build' and conflict_message(task):
         return head + conflict_message(task)
-    if step == 'critic-decide':
-        return with_skill_paths(head + CRITIC_NUDGE.format(repo=task.repo, pr=task.artifacts.get('pr', '<n>')))
+    if step.startswith('review:'):
+        return with_skill_paths(head + REVIEW_AGAIN.format(pr=task.artifacts.get('pr', '<n>'), head=step[7:15], round=review_round(task)))
+    if step == 'build' and _review_return(task):
+        return head + REVIEW_SENT_BACK.format(pr=task.artifacts.get('pr', '<n>'), repo=task.repo, task=task.id)
     if step == 'prototype':
         return with_skill_paths(head + PROTOTYPE_MSG)
     if step == stepmod_self_grill():
         return with_skill_paths(head + selfrun.GRILL_BRIEF)
-    if step.startswith('verify:'):
-        return with_skill_paths(head + CRITIC_CHILD.format(repo=task.repo, pr=task.artifacts.get('pr', '<n>'), n=task.number))
     todo = STEP_TODO.get(step) or f'Do the {role} step; the owner\'s answers are on the issue (gh issue view {task.number} -R {task.repo}).'
-    return head + todo + '\n' + signal_line(task, role) + (selfrun.brief(task, role) + EVIDENCE_BRIEF + review_page_line(task) + bench_line(task, role) + DESIGN_BRIEF + metrics_line(task, role) if role == 'build' and 'build' not in _told(task) else '') + verifier_line(role)
+    return head + todo + '\n' + signal_line(task, role) + (selfrun.brief(task, role) + EVIDENCE_BRIEF + bench_line(task, role) + DESIGN_BRIEF + metrics_line(task, role) if role == 'build' and 'build' not in _told(task) else '')
+
+
+def _review_return(task: Task) -> bool:
+    from . import steps as stepmod
+    move = tuple(getattr(task, 'last_move', ()) or ())
+    return len(move) == 3 and move[0] == 'verify' and move[1] == 'build' and move[2].startswith(stepmod.REVIEW_NOTE)
 
 
 def _told(task: Task) -> tuple:
@@ -528,7 +528,7 @@ def _told(task: Task) -> tuple:
 
 
 def message(task: Task, step: str, role: str) -> str:
-    return with_task_id(task, _message(task, step, role))
+    return with_task_id(task, _message(task, step, role), role)
 
 
 NEEDS_CALLER = {'send', 'worker-start', 'run-use', 'reply'}

@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-LINE_BUDGET = 13560    # lower it with each delete PR; target 3,500. Durable requests (+60) paid for by deleting outcome.py, the post-merge outcome check (an accepted loss, ADR 0046 round 1 decision 6)
+LINE_BUDGET = 13558    # lower it with each delete PR; target 3,500. The review loop (ADR 0046, 9 Dec 2026) replaced critic-decide: bin/critic-decide (646 lines), the critic ledger and the critic briefs went, net -2 in the core
 
 # modules that write a file of their own today (task state, pages, caches, logs): each goes or moves its state to the issue
 WRITERS_ALLOWED = {

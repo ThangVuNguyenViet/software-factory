@@ -86,7 +86,7 @@ class Replay(Dispatch):
     def start(self):
         self.seed(issue(step='verify', labels=['approved:grill'], comments=[block([worker('build', 'build')], {'pr': '12', 'review-page': '/tmp/page'})]),
                   prs={'12': pr()})
-        self.critic_decided()           # small: verify passes on the critic decision (the model's Verified)
+        self.reviewed()           # the reviewer approved: verify passes (the model's Verified)
         self.heads, self.seen = 0, False
 
     def set_pr(self, **fields):

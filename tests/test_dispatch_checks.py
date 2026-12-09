@@ -56,7 +56,7 @@ class ScopeBleedRefusal(Dispatch):
         db = self.db()
         db['all_prs'] = [{'number': 12, 'headRefName': 'top', 'headRefOid': r.head()}]
         self.state_file.write_text(json.dumps(db))
-        self.critic_decided()
+        self.reviewed()
         self.evidenced()
         return r
 
@@ -77,49 +77,43 @@ class ScopeBleedRefusal(Dispatch):
 
 
 class ReviewPageCheck(Dispatch):
-    def build_issue(self):
-        return issue(step='build', labels=['approved:grill'], comments=[block([worker('build', 'build')])])
+    """ADR 0046: the reviewer builds the review page after its approve or its third round; worker-done refuses its report without one."""
+    def verify_issue(self):
+        return issue(step='verify', labels=['approved:grill'], comments=[block([worker('build', 'build'), worker('review', 'verify')], {'pr': '12'})])
+
+    def review_done(self, *page):
+        return self.run_cli('worker-done', f'{REPO}#7', '--role', 'review', '--pr', '12', *(('--review-page', str(page[0])) if page else ()))
 
     def test_a_readme_saying_review_none_is_refused_for_a_non_docs_pr(self):
-        self.seed(self.build_issue(), prs={'12': pr()})
+        self.seed(self.verify_issue(), prs={'12': pr()})
         page = self.root / 'page'
         page.mkdir()
         (page / 'index.html').write_text('<html><body>Review: none</body></html>')
-        self.critic_decided()
-        self.evidenced()
-        done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', str(page))
+        done = self.review_done(page)
         self.assertEqual(done.returncode, 2)
         self.assertIn('Review: none', done.stderr)
-        self.assertIn('never no page', done.stderr)
-        self.assertNotIn('"pr"', json.dumps(self.db()['issues'][0]['comments'][-1]))
+        self.assertNotIn('review-page', json.dumps(self.db()['issues'][0]['comments'][-1]))
 
     def test_a_missing_page_is_refused(self):
-        self.seed(self.build_issue(), prs={'12': pr()})
-        self.critic_decided()
-        self.assertEqual(self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12').returncode, 2)
-        self.critic_decided()
-        self.assertEqual(self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', str(self.root / 'nope')).returncode, 2)
+        self.seed(self.verify_issue(), prs={'12': pr()})
+        self.assertEqual(self.review_done().returncode, 2)
+        self.assertEqual(self.review_done(self.root / 'nope').returncode, 2)
 
     def test_a_page_built_by_ship_review_page_is_accepted(self):
-        self.seed(self.build_issue(), prs={'12': pr()})
-        page = built_page(self.root / 'page')
-        self.critic_decided()
-        self.evidenced()
-        done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', str(page))
+        self.seed(self.verify_issue(), prs={'12': pr()})
+        done = self.review_done(built_page(self.root / 'page'))
         self.assertEqual(done.returncode, 0, done.stderr)
 
-    def test_a_build_without_critic_decide_is_refused(self):
-        self.seed(self.build_issue(), prs={'12': pr()})
-        page = built_page(self.root / 'page')
+    def test_the_implementor_reports_its_pr_without_a_page(self):
+        self.seed(issue(step='build', labels=['approved:grill'], comments=[block([worker('build', 'build')])]), prs={'12': pr()})
         self.evidenced()
-        done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', str(page))
-        self.assertEqual(done.returncode, 2)
-        self.assertIn('critic-decide', done.stderr)
+        done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('step:verify', self.labels())
 
     def test_a_docs_only_pr_needs_no_page(self):
-        self.seed(self.build_issue(), prs={'12': pr(files=('docs/a.md', 'README.md'))})
-        self.critic_decided()
-        done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12')
+        self.seed(self.verify_issue(), prs={'12': pr(files=('docs/a.md', 'README.md'))})
+        done = self.review_done()
         self.assertEqual(done.returncode, 0, done.stderr)
 
 class GrillReadyCheck(Dispatch):
@@ -198,7 +192,6 @@ class TickAtOnce(Dispatch):
         self.seed(issue(step='build', labels=['approved:grill'], comments=[block([worker('build', 'build')])]), prs={'12': pr()})
         beat(self.home)
         page = built_page(self.root / 'page')
-        self.critic_decided(decision='big')
         self.evidenced()
         done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', str(page))
         self.assertEqual(done.returncode, 0, done.stderr)

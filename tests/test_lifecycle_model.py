@@ -62,20 +62,21 @@ def task_of(v):
                               finished=('prototype',) if step == 'prototype' and v['built'] else ())
     workers = (design,)
     if step in ('build', 'verify', 'merge-gate', 'done'):
-        workers += (ledger.WorkerRef('ctx_build', None, 'local', 'build', 'build', sent=('build', 'critic-decide', 'verify:p1'),
+        workers += (ledger.WorkerRef('ctx_build', None, 'local', 'build', 'build', sent=('build',),
                                      finished=('build',) if step == 'build' and v['built'] else ()),)
     artifacts = {'grill-page': 'yes', 'preview-link': 'https://x/preview', 'review-page': '/tmp/page'}
     if v['pr']:
         artifacts['pr'] = '12'
-    if v['verified']:
-        artifacts['verified-patch'] = 'p1'
     if v['shown']:
         artifacts['prototype-shown'] = 'v1'
     if v['stacked'] and not v['baseMerged']:
         artifacts['stack-on'] = 'o/r#6'
+    # the PR's GitHub reviews: a request changes at an earlier head for each round before this one, and the verdict at the head p1
+    reviews = tuple((f'h{i}', 'changes') for i in range(v['rounds'] - (v['verdict'] == 'changes')))
+    reviews += ((('p1', v['verdict']),) if v['verdict'] != 'none' else ())
     return ledger.Task(id='o/r#7', repo='o/r', number=7, title='t', body='the spec', step=step, ui=v['ui'],
                        approvals=frozenset(v['approvals']), workers=workers, artifacts=artifacts, step_labels=(step,),
-                       critic=None if v['critic'] == 'none' else v['critic'], patch='p1' if v['pr'] else None, docs_only=v['docs'],
+                       reviews=reviews, head='p1' if v['pr'] else None, patch='p1' if v['pr'] else None, docs_only=v['docs'],
                        returns=tuple(f'return {n}' for n in range(v['returns'])), stopped=v['stopped'], signal=v['signal'])
 
 
@@ -97,13 +98,13 @@ class LifecycleModel(unittest.TestCase):
 
     def test_the_owners_rules_hold_on_the_whole_model(self):
         self.assertIn('## Rules that hold', self.printed)
-        for rule in ('MergeNeedsOwner', 'ScreensNeedPrototype', 'BigPRVerified', 'StackMergesBottomUp', 'ReworkCapped', 'NoDeadlock'):
+        for rule in ('MergeNeedsOwner', 'ScreensNeedPrototype', 'ReviewedBeforeMerge', 'StackMergesBottomUp', 'ReworkCapped', 'NoDeadlock'):
             self.assertIn(rule, self.printed.split('## Rules that hold')[1])
         self.assertTrue(self.model['complete'], 'model.json holds every state, so the checks below see all of it')
 
     def test_a_every_function_that_moves_a_task_is_in_the_model(self):
         done = subprocess.run([str(STATECHART), 'handlers', str(self.out / 'model.json'), '--root', str(ROOT), '--writes', WRITES,
-                               'bin/dispatch', 'bin/critic-decide', 'dispatcher'], capture_output=True, text=True, timeout=120)
+                               'bin/dispatch', 'dispatcher'], capture_output=True, text=True, timeout=120)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
     def expected(self, sid):
@@ -114,7 +115,7 @@ class LifecycleModel(unittest.TestCase):
         kinds = {s['action'] for s in out}
         self.assertEqual(len(kinds), 1, f'the model decides one thing per state: {kinds}')
         s = out[0]
-        return {'TickMove': ('move', self.model['states'][s['to']]['step']), 'TickMerge': ('merge',), 'TickStop': ('stop',)}[s['action']]
+        return {'TickMove': ('move', self.model['states'][s['to']]['step']), 'TickBack': ('move', 'build'), 'TickMerge': ('merge',), 'TickStop': ('stop',)}[s['action']]
 
     def decided(self, act):
         if isinstance(act, steps.Move):
@@ -140,12 +141,12 @@ class LifecycleModel(unittest.TestCase):
 
     def replay(self, cfg, action, v, w):
         """One model step through the real code: next_action for the dispatcher's steps, the ledger's writes for the owner's and the
-        guards' (gh stubbed). Worker reports, the critic and the base merge write artifacts the model abstracts; they have no replay."""
+        guards' (gh stubbed). Worker reports, the reviewer's GitHub reviews and the base merge write artifacts the model abstracts; they have no replay."""
         task = task_of(v)
         if action.startswith('Tick'):
-            want = ('move', w['step']) if action == 'TickMove' else ('merge',) if action == 'TickMerge' else ('stop',)
+            want = ('move', w['step']) if action in ('TickMove', 'TickBack') else ('merge',) if action == 'TickMerge' else ('stop',)
             self.assertEqual(self.decided(steps.next_action(task, cfg)), want)
-            if action == 'TickMove':
+            if action in ('TickMove', 'TickBack'):
                 self.assertEqual(ledger.move(task, w['step'], 'tick', cfg).step, w['step'])
         elif action in ('ApproveGrill', 'ApprovePrototype', 'ApproveMerge'):
             got = ledger.record_approval(task, GATE[v['step']], 'yes', 'owner', cfg)

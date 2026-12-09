@@ -49,7 +49,7 @@ class WorkerDoneNeedsEvidence(Dispatch):
         super().setUp()
         self.seed(issue(step='build', labels=['approved:grill'], comments=[block([worker('build', 'build')])]),
                   prs={'12': {**pr(), 'body': '## Summary\nx\n\nNo test: UI copy\n'}})
-        self.critic_decided()
+        self.reviewed()
         self.repo = Path(tempfile.mkdtemp(dir=self.root))
         subprocess.run(['git', '-C', str(self.repo), 'init', '-q', '-b', 'main'], check=True, env=ENV)
 

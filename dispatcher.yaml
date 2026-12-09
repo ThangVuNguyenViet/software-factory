@@ -23,14 +23,16 @@ machines:
   local:      { run: run_9846c507a3d5, home: /Users/vietthangvunguyen, wt_cap: ["~/Workspace/software-factory", "~/Workspace/baron", "~/Workspace/braise", "~/Workspace/carehub", "~/Workspace/kfc", "~/Workspace/recsys", "~/Workspace/paino", "~/Workspace/nestle-vn", "~/Workspace/braise-ai"] }
   brother-vm: { run: run_9846c507a3d5, host: khampha, home: /home/azuraith, wt_cap: ["~/Workspace/software-factory", "~/Workspace/baron", "~/Workspace/braise", "~/Workspace/carehub", "~/Workspace/kfc", "~/Workspace/recsys", "~/Workspace/paino", "~/Workspace/nestle-vn", "~/Workspace/braise-ai"] }
   my-pc:      { run: run_9846c507a3d5, host: Admin, home: /home/thang, wt_cap: ["~/Workspace/software-factory", "~/Workspace/baron", "~/Workspace/braise", "~/Workspace/carehub", "~/Workspace/kfc", "~/Workspace/recsys", "~/Workspace/paino", "~/Workspace/nestle-vn", "~/Workspace/braise-ai"] }
-# Workers are Pi in Orca. The design session and the implementor run on Opus 5.5 at medium effort (owner, 5 Dec 2026: one-shot builds);
-# a role may override agent, model, effort or machine. Research and scouting are Antigravity Orca
-# workers (roles.research); the implementor's critic is the pi-subagents reviewer, pinned to Opus in ~/.pi/agent/settings.json (bin/sf-install).
+# Workers are Pi in Orca. The design session and the prototype run on Opus 5.5 at medium effort; a role may override agent, model,
+# effort or machine. ADR 0046 (owner, 9 Dec 2026): the implementor of a specced ticket is Sonnet at high effort, and every PR gets a
+# fresh Opus reviewer worker (verify), at most 3 rounds. Research and scouting are Antigravity Orca workers (roles.research).
 worker:
   agent: pi
   model: anthropic/claude-opus-5-5
   effort: medium
   roles:
+    build: { agent: pi, model: anthropic/claude-sonnet-5-5, effort: high }     # owner, 9 Dec 2026: "implementor is Sonnet"; "Sonnet at high please"
+    review: { agent: pi, model: anthropic/claude-opus-5-5, effort: medium }    # "Opus review is a must, max 3 rounds"; never Sonnet
     # research and scouting (owner, 6 Dec 2026): Antigravity sessions the design session starts; agy is on the Mac only
     research: { agent: antigravity, model: gemini-4-hydrogen-high, effort: null, machine: local }
     # code-heavy animation (owner, 6 Dec 2026, sf#648): the Fable worker a design session or implementor starts; dispatcher/workers.py animation_line
@@ -42,16 +44,14 @@ steps:
   - { name: prototype,      kind: worker, role: prototype, when: ui, requires: [issue-spec], next: prototype-gate }
   - { name: prototype-gate, kind: owner-gate, gate: prototype,  when: ui, requires: [preview-link], next: build, rework: prototype }
   - { name: build,          kind: worker, role: build, requires: [issue-spec], next: verify }
-  - { name: verify,         kind: worker, role: verifier, requires: [pr], on_fail: build, max_rounds: 3, escalate_to: merge-gate, next: merge-gate }
+  # verify is the review loop (ADR 0046): request changes -> build, approve or round 3 -> merge-gate; max_rounds counts the rounds
+  - { name: verify,         kind: worker, role: review, requires: [pr], on_fail: build, max_rounds: 3, escalate_to: merge-gate, next: merge-gate }
   - { name: merge-gate,     kind: owner-gate, gate: merge, requires: [pr, review-page], next: done, rework: build }
-critic:   # the size guide: bin/critic-decide notes --decision small at or over this size or on a risky path, and records it (rule audit, owner 6 Dec 2026)
-  small_max_lines: 150       # additions + deletions
-  small_max_files: 4         # changed files
-  risky: ['**/migrations/**', '**/migration/**', '**/*.sql', '**/schema.*', '**/*schema*.{json,yaml,yml,prisma,graphql,dart,ts,py}', '**/*.prisma',
-          '**/auth/**', '**/*auth*.{py,ts,tsx,js,dart,go}', '**/*oauth*', '**/payment*/**', '**/*payment*', '**/billing/**', '**/*billing*',
-          '.github/workflows/**', 'infra/**', '**/terraform/**', '**/*.tf', '**/Dockerfile', '**/docker-compose*.yml', '**/k8s/**',
-          '**/openapi*.{json,yaml,yml}', '**/*.proto', '**/*.graphql', '**/api-contract*/**']
-  # second: {tenant: [globs], money: [globs]}   # optional: what a Must-Fix push must touch, besides screens, to get a second critic (critic-decide --fix-of; a repo's ship.json critic.tenant/money wins)
+# the PR paths earned autonomy never skips the review page for (dispatcher/trust.py, bin/dispatch change_kind)
+risky: ['**/migrations/**', '**/migration/**', '**/*.sql', '**/schema.*', '**/*schema*.{json,yaml,yml,prisma,graphql,dart,ts,py}', '**/*.prisma',
+        '**/auth/**', '**/*auth*.{py,ts,tsx,js,dart,go}', '**/*oauth*', '**/payment*/**', '**/*payment*', '**/billing/**', '**/*billing*',
+        '.github/workflows/**', 'infra/**', '**/terraform/**', '**/*.tf', '**/Dockerfile', '**/docker-compose*.yml', '**/k8s/**',
+        '**/openapi*.{json,yaml,yml}', '**/*.proto', '**/*.graphql', '**/api-contract*/**']
 max_rework: 3   # returns to a step (failed verify, Send back) before the task stops with needs:owner and a card (#559)
 max_spend_usd: 60   # #652: USD a task's sessions may spend (their Spend lines) since the owner's last reset before it stops for him with needs:owner; 0 = no cap
 resume: { warm_minutes: 60, small_context_tokens: 50000 }   # ADR 0014, for non-primary workers; the primary thread always resumes (ADR 0019)

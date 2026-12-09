@@ -1,11 +1,10 @@
-"""What the dispatcher reads about a PR: head, files, patch-id (ADR 0005) and the implementor's critic-decide record. Reads only."""
+"""What the dispatcher reads about a PR: head, files, patch-id (ADR 0005) and its review verdicts. Reads only."""
 from __future__ import annotations
 
 import functools
 import json
-import os
+import re
 import subprocess
-from pathlib import Path
 from typing import Optional
 
 from .ledger import gh
@@ -88,36 +87,22 @@ def patch_id(repo: str, number) -> Optional[str]:
     return done.stdout.split()[0] if done.stdout.split() else None
 
 
-def critic_ledger() -> Path:
-    state = os.environ.get('GOD_STATE_DIR') or Path(os.environ.get('GOD_HOME') or Path.home() / '.orca/bots/god') / 'state'
-    return Path(state) / 'critic-decisions.json'
+VERDICT_LINE = re.compile(r'^\W*verdict:\s*(approve|request changes)\b', re.I)
 
 
-def _remote_ledger(machine: str) -> dict:
-    """bin/critic-decide writes the ledger on the machine the implementor ran on; a VM worker's record is read over ssh
-    (acceptance test, 4 Dec 2026: verify waited for ever on a decision that lived only on brother-vm)."""
-    import subprocess
+def verdicts(repo: str, number) -> tuple:
+    """The PR's review verdicts, oldest first: (commit it was made at, 'approve' | 'changes') (ADR 0046, owner 9 Dec 2026: Opus reviews
+    every PR in GitHub's own reviews). GitHub refuses approve and request changes on a PR by the same account, so a COMMENTED review whose
+    first line is "Verdict: approve" or "Verdict: request changes" counts the same. () when GitHub cannot say: the next tick reads again."""
     try:
-        done = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', machine,
-                               'cat ~/.orca/bots/god/state/critic-decisions.json'],
-                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30, check=False)
-        return json.loads(done.stdout) if done.returncode == 0 else {}
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return {}
-
-
-def decision(task_id: str, head: Optional[str], machine: Optional[str] = None) -> Optional[str]:
-    """'big' or 'small' from bin/critic-decide for this PR: the entry for this head, else the newest one for the PR (a rebase moves the head).
-    The Mac's ledger and, for a task placed on another machine, that machine's ledger."""
-    try:
-        data = json.loads(critic_ledger().read_text())
-    except (OSError, ValueError):
-        data = {}
-    if machine and machine != 'local':
-        data = {**data, **_remote_ledger(machine)}
-    if not isinstance(data, dict):
-        return None
-    mine = [e for e in data.values() if isinstance(e, dict) and e.get('pr') == task_id]
-    exact = [e for e in mine if e.get('head') == head]
-    pick = (exact or sorted(mine, key=lambda e: e.get('decidedAt', '')))[-1:] 
-    return pick[0].get('decision') if pick else None
+        got = json.loads(gh('api', f'repos/{repo}/pulls/{number}/reviews', '--paginate') or '[]')
+    except Exception:       # noqa: BLE001
+        return ()
+    out = []
+    for r in got if isinstance(got, list) else ():
+        state, said = r.get('state'), VERDICT_LINE.match((r.get('body') or '').strip())
+        verdict = {'APPROVED': 'approve', 'CHANGES_REQUESTED': 'changes'}.get(state) \
+            or (('approve' if said.group(1).lower() == 'approve' else 'changes') if said and state == 'COMMENTED' else None)
+        if verdict and r.get('commit_id'):
+            out.append((r['commit_id'], verdict))
+    return tuple(out)
