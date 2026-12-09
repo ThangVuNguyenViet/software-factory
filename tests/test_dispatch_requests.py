@@ -78,6 +78,20 @@ class CheckAll(unittest.TestCase):
         out = self.run_check([issue(comments=c + self.said)], st(state='succeeded'))
         self.assertEqual((self.told, out[0]['action']), ([], 'none'))
 
+    def test_one_requests_error_is_its_own_row_and_the_next_request_is_still_restarted(self):
+        # 9 Dec 2026, loop.log: a fenced tell to sf#970's worker raised out of the pass every tick, so no request after it was checked
+        def tell(req):
+            raise RuntimeError('consumer_fenced: send needs the coordinator bound to the Run')
+        told = issue(n=5, comments=[requests.marker('ctx_aaaaaaaaa001')])
+        lost = issue(n=6, comments=[requests.marker('ctx_aaaaaaaaa002')])
+        said = []
+        out = requests.check_all([('o/r', told), ('o/r', lost)],
+                                 lambda req: st(state='succeeded') if req.number == 5 else st(state='failed'),
+                                 lambda req, why: ('ctx_00000000new2', 'local'), tell, lambda req, text: said.append((req.number, text)), now=NOW)
+        self.assertEqual([(o['request'], o['action']) for o in out], [('o/r#5', 'error'), ('o/r#6', 'restart')])
+        self.assertIn('consumer_fenced', out[0]['why'])
+        self.assertEqual([n for n, _ in said], [6])       # #5 is not marked told, so the next tick tells it again
+
     def test_after_the_restarts_it_stays_open_with_one_comment(self):
         c = [requests.marker(f'ctx_aaaaaaaaa00{i}') for i in range(requests.RESTARTS + 1)]
         out = self.run_check([issue(comments=c)], st(state='failed'))
@@ -204,6 +218,27 @@ class GodWork(Dispatch):
         self.assertTrue(binds)
         for call in [*binds, *self.starts()]:
             self.assertNotIn('--from', call)
+
+
+class Tell(Dispatch):
+    """A request worker that reported with its issue open is told through its own Run, on its own machine."""
+
+    def test_a_reported_worker_on_another_machine_is_told_through_its_run_never_send_environment(self):
+        # 9 Dec 2026, loop.log: 'orca orchestration send --environment my-pc --to dispatch:ctx_ae8e378e2d29 ... consumer_fenced' every tick
+        self.seed()
+        self.state_file.write_text(json.dumps({**self.db(), 'orca': {'bound': {}, 'screens': {}, 'workers': {}}}))
+        got = json.loads(self.run_cli('request', 'proof run', '--repo', REPO).stdout.strip().splitlines()[-1])
+        db = self.db()
+        db['issues'][0]['comments'][-1]['body'] = requests.marker(got['dispatchId'], 'my-pc') + ' Worker is on it.'
+        db['orca']['workers'][got['dispatchId']].update(state='succeeded', runId='run_mypcworker1')
+        self.state_file.write_text(json.dumps(db))
+        tick = self.run_cli('tick')
+        self.assertIn('request-tell', tick.stdout, tick.stderr)
+        self.assertNotIn('owner requests:', tick.stderr)
+        send = [c for c in self.calls('orca') if c[2] == 'send' and f'dispatch:{got["dispatchId"]}' in c][-1]
+        self.assertNotIn('--environment', send)
+        self.assertEqual((send[send.index('--on') + 1], send[send.index('--run') + 1]), ('my-pc', 'run_mypcworker1'))
+        self.assertIn(requests.TOLD, self.db()['issues'][0]['comments'][-1]['body'])
 
 
 if __name__ == '__main__':

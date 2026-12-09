@@ -136,3 +136,33 @@ The owner asked whether reusing a warm worker had backfired. The cache lasts abo
 - Reuse a running worker only for a follow-up on its own job, best while it is still active. Anything else gets a fresh worker.
 - The minute check records turns and dollars per request (cost-ledger), so the kinds of job that use the most can be seen and cut.
 - Small changes get fewer reviewer and critic rounds.
+
+## Sonnet builds, Opus reviews every PR, at most 3 rounds (owner, 9 Dec 2026)
+The owner: "having a worker from already ticket splitted & spec written for Opus is unnecessary. 1. implementor is Sonnet 2. Opus review is a must, max 3 rounds. Opus reviewer is still reviewing all, from UI flow to any non-UI flows. This should feel close to any other SF configurations out there. no more inventing new patterns".
+- The build step's worker is Sonnet at high effort (`roles.build` in dispatcher.yaml; owner, 9 Dec 2026: "Sonnet at high please"). Design sessions, prototypes and diagnosis stay Opus.
+- Every PR gets a review by a fresh Opus worker, never the implementor's own child. It reads the PR diff against the spec and checks the flows the change touches: for UI, the screens and the user flow, driven in a browser or the app with screenshots; for anything else, the workflow and data flow. Its findings are a normal GitHub PR review: "request changes" lists the Must-Fix items, "approve" means none are left.
+- Request changes sends the PR back to the Sonnet implementor, and the same reviewer reviews the new head. After 3 rounds the merge gate opens anyway, and the review page shows what is still open.
+- This is the usual writer and reviewer loop, kept in GitHub's own PR reviews. It replaces critic-decide (the implementor judging big or small), the optional critic, and the "second critic only for tenant, money or screens" rule.
+
+## Replacing a dead worker (owner, 9 Dec 2026)
+After two workspaces appeared for carehub-1179-prototype, the owner said "MUST BE FIXED", then: "if fail continuously, then remove the dead one and spawn new one".
+1. A dead worker is retried in its own workspace with Orca's `worker-start --task <t> --retry-of <old dispatch>`.
+2. If the retry fails again (stop after the second failed retry): save the dead workspace's uncommitted and unpushed work to the task branch, pushed. Then remove the dead workspace and stop the dead dispatch. Then start one new worker on the same branch, on the least-loaded machine.
+3. A task and step never has two workspaces at once. If the save fails, nothing is removed, and the task goes to Needs you with the error.
+4. Every start for one issue and step goes through one Orca task, so Orca's own one-dispatch rules act as the lock.
+
+## Back to the 5-minute prompt cache (owner, 9 Dec 2026: "switch")
+On 4 Dec (item 179) every Pi session on the Mac and brother-vm was set to the 1-hour cache (`~/.pi/agent/extensions/cache-retention-long.ts`), because workers waited minutes to hours. The owner remembered that 1-hour cache writes cost more. They are priced at 2x the input price, against 1.25x for the 5-minute cache.
+
+Measured on 9 Dec over the Mac's sessions:
+- 54.9M tokens were written to the cache.
+- 26.3M tokens were read after more than 5 minutes idle. Only the 1-hour cache keeps those warm.
+- In base-input units that is 259M with the 1-hour cache and 248M with the 5-minute cache, so the 1-hour cache cost about 4% more.
+
+The case for it also ends here: workers are nudged within a minute of stopping (Orca's alert), one job per worker, and no session stays open.
+
+The extension is moved to `~/.pi/agent/extensions-disabled/` on both machines. Sessions started from now use 5 minutes. Correction to "Cutting Claude use": the earlier "the cache lasts about 5 minutes" was wrong while the 1-hour setting was on. Measured on the Mac on 9 Dec, the cache was warm after 5 to 15 minutes idle in 87% of turns, after 15 to 60 minutes in 61%, and after 60 minutes in none.
+
+The owner then decided against splitting by session kind (9 Dec 2026: "no split. KISS: 5m"). Every session on every machine uses the 5-minute cache, including his own chats. The 8 Dec study found the 1-hour cache cheaper only there (`~/tmp/god-cache-retro/results.md`).
+
+After the session audit of 9 Dec 2026 (181 sessions: 122 finished, 28 waiting on the owner with only 3 in Needs you, 4 stuck with nobody nudging them), the owner said "agree" to two things. GOD is the coordinator of every worker, and its extension relays in code, so no worker sits in a Run that nobody reads. The minute check is built next, and it must sort that audit (`~/tmp/session-audit/all.json`) the same way.

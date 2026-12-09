@@ -565,7 +565,34 @@ def _revived_lately(session: Path, now: float) -> bool:
         return False
 
 
-def reap(state: Path, keep: set, now: Optional[float] = None) -> list:
+def linked_ports() -> set:
+    """Ports of the local pages any open Orca item of GOD or Factory links (owner, 9 Dec 2026: "making sure that there is no one sweeping
+    an on going in progress server"). Orca cannot say: every page counts as linked, so nothing is stopped this tick."""
+    import re
+    import subprocess
+    ports = set()
+    for bot in ('GOD', 'Factory'):
+        try:
+            got = subprocess.run(['orca', 'bot', 'item', 'list', '--bot', bot, '--json'], capture_output=True, text=True, timeout=30, check=False)
+            items = json.loads(got.stdout)['result']['items']
+        except Exception:  # noqa: BLE001 -- unknown: keep everything
+            return {'*'}
+        for item in items:
+            if item.get('status') in ('done', 'cancelled'):
+                continue
+            text = ' '.join(str(item.get(k) or '') for k in ('question', 'description'))
+            ports |= {int(m) for m in re.findall(r'(?:localhost|127\.0\.0\.1):(\d+)', text)}
+    return ports
+
+
+def _port(session: Path):
+    try:
+        return int(json.loads((session / 'server.json').read_text()).get('url', '').rsplit(':', 1)[1].split('/')[0])
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def reap(state: Path, keep: set, now: Optional[float] = None, linked=frozenset()) -> list:
     """Stop the page servers no one needs (the tick): a session under review-sessions/ or ask-sessions/ that is not in `keep`, once its
     answer is over GRACE_SECONDS old. A session in `keep` stays up even when answered: a review page whose task is still at the merge gate
     (an approved merge waiting its turn) stays the owner's page until the task leaves the gate (carehub#1267, 8 Dec 2026: the page died
@@ -576,7 +603,7 @@ def reap(state: Path, keep: set, now: Optional[float] = None) -> list:
         for session in sorted((Path(state) / parent).glob('*')):
             if not (session / 'server.json').exists() or _answered_lately(session, now) or busy(session) or _revived_lately(session, now):
                 continue
-            if str(session) in keep:
+            if str(session) in keep or '*' in linked or _port(session) in linked:
                 continue
             pid = serves(session)
             if pid:
