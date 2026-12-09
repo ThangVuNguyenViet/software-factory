@@ -156,3 +156,36 @@ test('the sync links the item to the task session and PR, and relinks a replaced
   assert.deepEqual(orcas.filter((a) => a[2] === 'link'), [['bot', 'item', 'link', '9', 'dispatch:ctx_b', 'pr:a/b#12'], ['bot', 'item', 'link', '5', 'dispatch:ctx_fresh']])
   assert.deepEqual(results.map((r) => [r.op, r.item, r.ok, r.linked]), [['open', '9', true, ['dispatch:ctx_b', 'pr:a/b#12']], ['link', '5', true, ['dispatch:ctx_fresh']]])
 })
+// owner, 9 Dec 2026 (items 373 and 374): every Pi chat in GOD's folder runs the watch, so two chats synced the same new page at once and
+// each added an item. The sync holds a lock in GOD's state from plan to --applied: a second process finds it held and does nothing.
+test('two processes syncing at once open one item for a new page', async () => {
+  const { mkdtempSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const lock = join(mkdtempSync(join(tmpdir(), 'god-lock-')), 'needs-you.lock')
+  let recorded = false
+  const adds = []
+  const run = async (args) => ({ code: 0, stdout: args[1] === '--plan'
+    ? JSON.stringify(recorded ? [] : [{ op: 'open', key: 'page:x', title: 'X', line: 'Waiting on you', url: 'u', item: null, item_key: 'page:x' }])
+    : (recorded = true, '{}') })
+  const orca = async (args) => {
+    if (args[2] === 'add') { adds.push(args); await new Promise((r) => setTimeout(r, 50)); return { code: 0, stdout: `{"result":{"number":${372 + adds.length}}}` } }
+    return { code: 0, stdout: '' }
+  }
+  const { syncNeedsYou } = await import('../god/router/core.mjs')
+  const [a, b] = await Promise.all([syncNeedsYou(run, orca, { lock }), syncNeedsYou(run, orca, { lock })])
+  assert.equal(adds.length, 1, 'one item, not one per process')
+  assert.deepEqual([a, b].map((r) => r === null), [false, true], 'the second process finds the sync busy')
+  assert.equal((await syncNeedsYou(run, orca, { lock })).length, 0, 'the lock is released: the next sync runs and finds nothing to do')
+})
+test('a lock left by a process that died does not stop the sync', async () => {
+  const { mkdtempSync, writeFileSync, existsSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const lock = join(mkdtempSync(join(tmpdir(), 'god-lock-')), 'needs-you.lock')
+  writeFileSync(lock, '999999')        // no such process
+  const run = async () => ({ code: 0, stdout: '[]' })
+  const { syncNeedsYou } = await import('../god/router/core.mjs')
+  assert.deepEqual(await syncNeedsYou(run, async () => ({ code: 0, stdout: '' }), { lock }), [])
+  assert.equal(existsSync(lock), false)
+})
