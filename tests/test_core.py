@@ -187,5 +187,13 @@ class Rules(unittest.TestCase):
         self.assertEqual(core.decide(t, {'kind': 'merge-ready'}), [('merge', 5, 'h2')])
 
 
+    def test_a_merge_that_closes_the_issue_is_done_not_stopped(self):
+        """Proof run, 9 Dec 2026: the merge's "Closes #5" closed the issue, and the closed issue was read first, so a merged task stopped."""
+        t = Task(repo='o/app', number=5, state='waiting-merge', pr=10, head='h1', open=False)
+        ev = core.events_of(t, 0, pr=lambda repo, n: {'mergedAt': '2026-12-09T04:13:06Z'}, worker=None)
+        self.assertEqual(ev[0]['kind'], 'merged')
+        self.assertEqual(core.decide(t, ev[0])[0], ('label', 'done'))
+
+
 if __name__ == '__main__':
     unittest.main()

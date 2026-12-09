@@ -343,12 +343,12 @@ def worker_facts(lease: Lease) -> dict:
 def events_of(task: Task, now: float, pr: Callable = pr_facts, worker: Callable = worker_facts) -> list:
     """The events a tick sees for a task, in order: the issue closed or the PR merged, the records after the last move, the PR's head
     and checks, the merge step's turn, and the lease's worker."""
+    facts = pr(task.repo, task.pr) if task.pr else {}
+    if facts.get('mergedAt'):       # before the closed issue: the merge's "Closes #n" closes it too
+        return [{'kind': 'merged', 'hand': True}]
     if not task.open and task.state not in ('done', 'stopped'):
         return [{'kind': 'closed'}]
     out = []
-    facts = pr(task.repo, task.pr) if task.pr else {}
-    if facts.get('mergedAt'):
-        return [{'kind': 'merged', 'hand': True}]
     for r in task.events:
         out.append({**r, 'kind': 'worker-done'} if r['kind'] == 'done' else r)
     head = facts.get('headRefOid') or ''

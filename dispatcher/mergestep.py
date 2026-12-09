@@ -55,7 +55,7 @@ def merge(repo: str, pr: int, head: str) -> str:
     try:
         _gh('pr', 'merge', str(pr), '-R', repo, '--merge', '--match-head-commit', head)
     except RuntimeError as err:
-        if 'conflict' in str(err).lower():
+        if 'conflict' in str(err).lower() or 'not mergeable' in str(err).lower():
             return 'conflict'
         raise
     deploy = config(repo).get('deploy')
