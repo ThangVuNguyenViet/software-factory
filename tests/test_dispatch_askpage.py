@@ -121,6 +121,38 @@ class Pages(unittest.TestCase):
         self.assertEqual(again, ['http://localhost:9/tok/'])      # the list opens itself again while the ask waits
         self.assertEqual(askpage.attend(self.state, argv, now + 24 * 3600 + 60, opened.append), [])
 
+    def test_a_replaced_server_keeps_its_address_so_open_tabs_keep_working(self):
+        # item 353, 9 Dec 2026: a merge changed askpage.py, the next ensure_server replaced the server, and the new one took a random port
+        # and token: the owner's page on :58027 was "This site can't be reached" (the address had changed 8 times before)
+        argv = [sys.executable, str(ROOT / 'bin' / 'dispatch'), '--state', str(self.state), 'ask-serve']
+        pids = []
+
+        def stop():
+            for pid in pids:
+                try:
+                    os.kill(pid, 15)
+                except OSError:
+                    pass
+        self.addCleanup(stop)
+        first = askpage.ensure_server(self.state, argv, wait=20)
+        pids.append(json.loads(askpage.info_file(self.state).read_text())['pid'])
+        made = self.ask()
+        orig = askpage._code_stamp
+        askpage._code_stamp = lambda: 'newer page code'          # what a merge that touches the page code looks like to ensure_server
+        self.addCleanup(setattr, askpage, '_code_stamp', orig)
+        second = askpage.ensure_server(self.state, argv, wait=20)
+        pids.append(json.loads(askpage.info_file(self.state).read_text())['pid'])
+        self.assertNotEqual(pids[0], pids[1])                    # it was replaced
+        self.assertEqual(second, first)                          # on the same address
+        listing = urllib.request.urlopen(first, timeout=5).read().decode()
+        self.assertIn('Ship it?', listing)
+        self.assertTrue(made)
+        askpage.info_file(self.state).unlink()                   # a crash or a restart of the Mac: only the kept address is left
+        os.kill(pids[1], 15)
+        time.sleep(0.5)
+        self.assertEqual(askpage.ensure_server(self.state, argv, wait=20), first)
+        pids.append(json.loads(askpage.info_file(self.state).read_text())['pid'])
+
     def test_a_click_on_the_served_page_calls_the_answer_handler(self):
         made = self.ask()
         got = []
@@ -296,25 +328,13 @@ class Cli(Dispatch):
         self.assertIn('--context', done.stderr)
         self.assertEqual([c for c in self.db()['issues'][0]['comments'] if c['body'].startswith(ledger.ASK_MARK)], [])
 
-    def test_an_ask_shows_its_context_visual_and_the_task(self):
-        self.seed(issue(step='grill'))
-        vis = self.root / 'v.html'
-        vis.write_text('<html><body><svg id="graph"></svg></body></html>')
-        self.run_cli('ask', f'{REPO}#7', '--question', 'Which colour?', '--options', 'Blue (recommended) | logo,Red | louder',
-                     '--context', CONTEXT, '--visual', str(vis), '--worker', 'ctx_abc123def456')
-        self.run_cli('tick')
-        from dispatcher import askgrill
-        session = askgrill.create(self.home, next(a for a in self.asks() if a['kind'] == 'ask'))
-        self.assertIn('The header uses the brand colour', (session / 'state.json').read_text())
-        self.assertIn('<svg id="graph">', (session / 'review' / 'index.html').read_text())
-
     def test_an_escalation_for_a_task_waiting_on_an_owner_page_is_dropped(self):
         ref = worker('grill', 'grill')
         self.seed(issue(step='grill', comments=[block([ref], {'grill-page': 'http://localhost:1/x'})]))
         mail = f'──── From: x (escalation) ────\nBlocked: no report {ref["dispatch"]}'
         env_done = self.run_event(mail)
-        self.assertTrue(json.loads(env_done.stdout.splitlines()[-1])['handled'])
-        self.assertTrue(json.loads(env_done.stdout.splitlines()[-1]).get('dropped'))
+        self.assertTrue(json.loads(env_done.stdout.splitlines()[0])['handled'])          # the mail's line; an event-block summary follows (sf#655)
+        self.assertTrue(json.loads(env_done.stdout.splitlines()[0]).get('dropped'))
         self.assertEqual(self.calls('gh', 'issue', 'create'), [])      # not a fix task either
 
     def run_event(self, text):

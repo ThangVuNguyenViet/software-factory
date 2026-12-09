@@ -44,7 +44,9 @@ def tunnel(state: Path, task, url: str, host: str = VM_HOST) -> bool:
     if sock.exists():
         return False
     cmd = ['ssh', '-f', '-N', '-M', '-S', str(sock), '-o', 'ExitOnForwardFailure=yes', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10',
-           '-o', 'ServerAliveInterval=30', '-L', f'{port.group(1)}:localhost:{port.group(1)}', host]
+    # The far end is 127.0.0.1, never `localhost`: grill-with-ui listens on 127.0.0.1 only, and on my-pc sshd runs on Windows, where
+    # `localhost` resolves to ::1, which WSL does not forward, so every page there answered "This page isn't working" (9 Dec 2026).
+           '-o', 'ServerAliveInterval=30', '-L', f'{port.group(1)}:127.0.0.1:{port.group(1)}', host]
     # ssh -f keeps running in the background with whatever stdout/stderr it was given: captured pipes never reach EOF and the tick
     # hangs (19 minutes on 4 Dec 2026, acceptance test). So no pipes: stderr goes to a file read after ssh's foreground part exits.
     import tempfile
@@ -103,6 +105,15 @@ def open_in_chrome(url: str) -> None:
         _run([str(one_tab), url] if one_tab.exists() else ['open', '-g', '-a', 'Google Chrome', url])
     except FocusError:
         _run(['open', '-g', url])
+
+
+def opened_url(state: Path, task, kind: str) -> Optional[str]:
+    """The url this page was last opened at for this kind, or None."""
+    mark = Path(state) / 'opened' / f'{_slug(task)}-{kind}'
+    try:
+        return mark.read_text() or None
+    except OSError:
+        return None
 
 
 def focus(state: Path, task, kind: str, url: str, remote: Optional[str] = None) -> Optional[str]:

@@ -1,6 +1,7 @@
 """What the dispatcher reads about a PR: head, files, patch-id (ADR 0005) and the implementor's critic-decide record. Reads only."""
 from __future__ import annotations
 
+import functools
 import json
 import os
 import subprocess
@@ -14,6 +15,59 @@ DOC_PREFIXES = ('docs/', 'plans/')
 
 def facts(repo: str, number) -> dict:
     return json.loads(gh('pr', 'view', str(number), '-R', repo, '--json', 'headRefOid,files') or '{}')
+
+
+def merged(repo: str, number) -> Optional[dict]:
+    """{'at', 'by', 'base', 'head'} when the PR is merged (by anyone: the dispatcher, a worker, the owner), else None (owner, 7 Dec 2026).
+    'base' is the branch it merged into: callers treat one other than the default branch as merged elsewhere, not done (sf#873)."""
+    try:
+        got = json.loads(gh('pr', 'view', str(number), '-R', repo, '--json', 'state,mergedAt,mergedBy,baseRefName,headRefOid') or '{}')
+    except Exception:       # noqa: BLE001 - unreadable now: the next tick looks again
+        return None
+    if got.get('state') != 'MERGED':
+        return None
+    return {'at': got.get('mergedAt'), 'by': (got.get('mergedBy') or {}).get('login'), 'base': got.get('baseRefName'),
+            'head': got.get('headRefOid')}
+
+
+def landed(repo: str, number, default_branch: str = 'main') -> Optional[dict]:
+    """merged() plus 'on_main': the change is on the default branch (merged into it, or merged into another branch whose head then
+    reached it). A merged PR that is not on main is not its task's merge (sf#873, ADR 0044); None when the PR is not merged."""
+    done = merged(repo, number)
+    if done is None:
+        return None
+    default_branch = default_of(repo) or default_branch       # nestle-vn's is master: a merge into it is not merged elsewhere
+    into = done.get('base') or default_branch
+    return {**done, 'on_main': into == default_branch or on_branch(repo, done.get('head'), default_branch)}
+
+
+@functools.lru_cache(maxsize=None)
+def default_of(repo: str) -> Optional[str]:
+    try:
+        return gh('api', f'repos/{repo}', '-q', '.default_branch').strip() or None
+    except Exception:       # noqa: BLE001 - unreadable: the caller's default stands
+        return None
+
+
+def on_branch(repo: str, sha: Optional[str], branch: str = 'main') -> bool:
+    """`sha` is in `branch` (GitHub's compare: the branch is level with it or ahead). False when unreadable: the next tick looks again."""
+    if not sha:
+        return False
+    try:
+        got = json.loads(gh('api', f'repos/{repo}/compare/{branch}...{sha}') or '{}')
+    except Exception:       # noqa: BLE001
+        return False
+    return got.get('status') in ('behind', 'identical')
+
+
+def pr_of_branch(repo: str, branch: str) -> Optional[int]:
+    """The PR whose head is `branch` (open first), for the line that says where a change merged."""
+    try:
+        got = json.loads(gh('pr', 'list', '-R', repo, '--state', 'all', '--limit', '200', '--json', 'number,headRefName,state') or '[]')
+    except Exception:       # noqa: BLE001
+        return None
+    got = sorted((p for p in got if p.get('headRefName') == branch), key=lambda p: p.get('state') != 'OPEN')
+    return got[0].get('number') if got else None
 
 
 def info(repo: str, number) -> dict:

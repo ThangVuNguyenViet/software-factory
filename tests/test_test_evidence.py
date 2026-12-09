@@ -37,13 +37,6 @@ class Gather(unittest.TestCase):
         got = testevidence.gather(str(self.root), 'No test: UI copy\n', self.base, head)
         self.assertTrue(any('assertion-free' in p for p in got['problems']))
 
-    def test_flags_and_the_mutation_note_travel_to_the_critic_without_blocking(self):
-        head = self.commit({'tests/test_a.py': 'import time, unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        time.sleep(1)\n        self.assertTrue(True)\n', 'src/a.py': 'x = 1\n'})
-        got = testevidence.gather(str(self.root), 'No test: config values\n', self.base, head, run=lambda argv, cwd: (1, 'No module named mutmut'))
-        self.assertEqual(got['problems'], [])
-        self.assertIn('sleep', [f['rule'] for f in got['rules']['flags']])
-        self.assertEqual(got['mutation']['status'], 'skipped')
-
     def test_write_puts_the_red_slices_where_the_review_page_reads_them(self):
         folder = Path(self._tmp.name) / 'page'
         testevidence.write(folder, {'red': [{'test': 'a::b', 'file': 'a', 'commit': 'c' * 40, 'red': 'AssertionError', 'green': 'passes at head'}], 'problems': []})

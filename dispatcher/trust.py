@@ -1,5 +1,5 @@
 """Earned autonomy (owner, 5 Dec 2026). Code keeps a trust record per repo and kind of change, the kind read from the PR's files. A merge
-with no Send back and a good outcome (dispatcher/outcome.py) counts; a Send back or a bad outcome sets that kind back to 0 and revokes a
+with no Send back counts; a Send back or a bad outcome sets that kind back to 0 and revokes a
 skip. At 10 clean merges in a row the dispatcher asks once, on an ask page with the record: skip the review page for that kind? Only
 the owner's "Skip it" turns it on. A skipped kind merges after CI and a passing critic decision, and each such merge stays on the waiting
 list for a day as "merged without review" with Revert. Never skipped: UI, the critic size guide's risky paths, auth, payments, migrations,
@@ -103,15 +103,6 @@ def skips(state, repo: str, kind: str) -> bool:
 
 def offer_question(repo: str, kind: str) -> str:
     return f'Skip the review page for {repo} {kind} PRs and merge after CI?'
-
-
-def offer_context(repo: str, kind: str, r: dict) -> str:
-    lines = '\n'.join(f'- {time.strftime("%Y-%m-%d", time.localtime(h["at"]))} {h["task"]}: {"clean" if h["good"] else "not clean: " + h["why"]}'
-                      for h in r['history'][-r['clean']:])
-    return (f'The last {r["clean"]} {kind} PRs in {repo} merged with no Send back and a good outcome after a day and a week '
-            f'(CI on main, no revert, no later fix). With Skip it, a {kind} PR merges after CI and a passing critic decision; each one '
-            f'stays on the waiting list for a day as "merged without review" with Revert, and any bad outcome sets the kind back to review.'
-            f'\n\nThe record:\n{lines}')
 
 
 OPTIONS = ['Skip it (recommended) | the next ' + '{kind} PRs merge after CI; each is listed for a day with Revert',

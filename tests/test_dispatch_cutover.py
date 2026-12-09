@@ -107,7 +107,9 @@ class WtCap(Dispatch):
         ssh = self.calls('ssh', 'brother-vm')
         self.assertEqual(len(ssh), self.checkouts())
         self.assertIn('libexec/wt-cap --repo', ssh[0][2])
-        self.assertTrue(all(c[2].startswith('~/Workspace/software-factory/libexec/wt-cap ') for c in ssh), ssh)
+        self.assertTrue(all(' ~/Workspace/software-factory/libexec/wt-cap ' in c[2] for c in ssh), ssh)
+        # ssh's non-login shell lacks ~/.local/bin, where my-pc keeps gh: without it every task read 'state unknown' (9 Dec 2026)
+        self.assertTrue(all(c[2].startswith('PATH="$HOME/.local/bin:$PATH" ') for c in ssh), ssh)
         self.assertIn('--orca', local[0])                       # worktree and Orca session go together, with no grace period
         self.assertIn('--orca', ssh[0][2])
 
@@ -124,6 +126,21 @@ class WtCap(Dispatch):
         self.assertEqual(done.returncode, 0)
         self.assertEqual(done.stderr.count('brother-vm offline: ssh refused'), 1)     # one line, no wt-cap or sync tried against it
         self.assertEqual(len(self.calls('wt-cap')), self.checkouts())
+
+
+class Housekeeping(Dispatch):
+    """Joint (sf#796 with sf#790): one housekeeping round caps every worker's scopes (libexec/contain) and hands each machine the sweep's
+    holds (ADR 0035); neither replaces the other, on the Mac or over ssh."""
+
+    def test_a_tick_caps_the_workers_and_pushes_the_sweeps_holds_on_every_machine(self):
+        self.seed(issue(step='build', labels=['approved:grill']))
+        self.assertEqual(self.run_cli('tick').returncode, 0)
+        self.assertTrue(self.calls('contain', 'cap'), self.db()['calls'][-10:])             # the Mac caps its own workers
+        ssh = [c[-1] for c in self.calls('ssh', 'brother-vm')] + [c[-1] for c in self.calls('ssh') if 'brother-vm' in c]
+        self.assertTrue([c for c in ssh if 'libexec/contain' in c and ' cap' in c], ssh)   # and the VM's
+        self.assertTrue([c for c in ssh if 'reap-holds.json' in c], ssh)                     # the VM gets the sweep's holds
+        pushed = json.loads((self.home / 'reap-holds.json').read_text())                     # the Mac's own sweep reads it too
+        self.assertIn(f'{REPO}#7', pushed['tasks'])
 
 
 ITEM = {'number': 187, 'title': 'Export the table as CSV', 'status': 'needs-you', 'description': 'Add an Export button to the table.',

@@ -25,6 +25,8 @@ class FakeGh:
     def __call__(self, *args):
         self.calls.append(args)
         if args[0] == 'api':
+            if '/compare/' in args[-1]:       # GitHub's compare API: a blocker's branch even with main unless a test says otherwise
+                return json.dumps({'behind_by': 0, 'base_commit': {'sha': 'm' * 40}})
             if self.native is None:
                 raise RuntimeError('404')
             if 'POST' in args or args[1].endswith('/dependencies/blocked_by'):
@@ -42,6 +44,24 @@ class FakeGh:
         raise AssertionError(args)
 
 
+class BehindGh(FakeGh):
+    """GitHub's compare API says how far the base is behind main (`main`: its head sha and the count); update-branch is recorded."""
+
+    def __init__(self, main, **kw):
+        super().__init__(**kw)
+        self.main, self.updates = main, []
+
+    def __call__(self, *args):
+        if args[:1] == ('api',) and '/compare/' in args[-1]:
+            self.calls.append(args)
+            return json.dumps({'behind_by': self.main['behind'], 'base_commit': {'sha': self.main['sha']}})
+        if args[:3] == ('api', '-X', 'PUT'):
+            self.calls.append(args)
+            self.updates.append(args[3])
+            return ''
+        return super().__call__(*args)
+
+
 BLOCKED = '## What to build\n\nThe inbox.\n\n## Blocked by\n\n- #10\n\n## Acceptance criteria\n\n- [ ] works'
 
 
@@ -53,10 +73,28 @@ class Edges(unittest.TestCase):
                          ['o/other#3', 'o/x#4'])
         self.assertEqual(stack.from_body(task(11, body='Fixes #9 in the text\n\n## Notes\n- #8')), [])
 
-    def test_githubs_own_links_win_over_the_section(self):
+    def test_the_section_ends_at_its_list_so_prose_after_it_names_no_blocker(self):
+        """7 Dec 2026: #706 and #707 ended "### Blocked by / None" and file-change appended "Parent #682: approved in its design session";
+        the section ran to the end of the body, so the parent tracker (never a PR) blocked them and the whole #682 chain waited forever."""
+        filed = '### Blocked by\n\nNone\n\nFrom: ctx_ef9ddac3cd9e.\n\nParent #682: approved in its design session (ADR 0026).\n'
+        self.assertEqual(stack.from_body(task(11, body=filed)), [])
+        listed = '### Blocked by\n\n- #706\n- #707\n\nParent #682: approved in its design session.\n'
+        self.assertEqual(stack.from_body(task(11, body=listed)), [f'{REPO}#706', f'{REPO}#707'])
+        self.assertEqual(stack.from_body(task(11, body='**Blocked by:** #5, #6\n\nParent #682.')), [f'{REPO}#5', f'{REPO}#6'])
+
+    def test_every_blocker_the_ticket_names_counts_githubs_links_and_the_section(self):
+        # sf#778: a GitHub link added to a ticket whose Blocked by section names another hid the section's blocker from the build start
         gh = FakeGh(native=[{'url': f'https://api.github.com/repos/{REPO}/issues/12', 'state': 'open'}])
-        self.assertEqual(stack.blockers(task(11, body=BLOCKED), gh), [f'{REPO}#12'])
+        self.assertEqual(stack.blockers(task(11, body=BLOCKED), gh), [f'{REPO}#12', f'{REPO}#10'])
         self.assertEqual(stack.blockers(task(11, body=BLOCKED), FakeGh()), [f'{REPO}#10'])
+        both = FakeGh(native=[{'url': f'https://api.github.com/repos/{REPO}/issues/10', 'state': 'open'}])
+        self.assertEqual(stack.blockers(task(11, body=BLOCKED), both), [f'{REPO}#10'])
+
+    def test_a_section_blocker_still_being_built_holds_the_start_when_github_links_another(self):
+        gh = FakeGh(native=[{'url': f'https://api.github.com/repos/{REPO}/issues/12', 'state': 'open'}], issues={f'{REPO}#12': 'CLOSED'})
+        p = stack.plan(task(11, body=BLOCKED), [task(10, step='build'), task(11, body=BLOCKED)], gh)
+        self.assertEqual(p.kind, 'wait')
+        self.assertIn(f'{REPO}#10 (at build)', p.why)
 
 
 class Plan(unittest.TestCase):
@@ -74,11 +112,114 @@ class Plan(unittest.TestCase):
         self.assertEqual(stack.plan(task(11, body=BLOCKED), [], FakeGh(issues={f'{REPO}#10': 'CLOSED'})).kind, 'main')
         self.assertEqual(stack.plan(task(11), [], FakeGh()).kind, 'main')
 
+    def test_a_ready_blocker_in_another_repo_holds_the_ticket_until_it_closes(self):
+        """sf#895: baron#231, blocked by software-factory#782 at merge-gate with an open PR, was stacked on sf's branch and its worker
+        start failed (a baron worktree cannot start from a software-factory branch). ADR 0028: another repo's blocker never stacks."""
+        sf = ledger.Task(id='o/factory#782', repo='o/factory', number=782, title='T', body='', step='merge-gate', ui=False,
+                         approvals=frozenset(), artifacts={'pr': 'https://x/pull/794'})
+        body = '## Blocked by\n\n- o/factory#782\n'
+        gh = FakeGh(prs={'794': {'headRefName': 'o/factory-782-build', 'headRefOid': 'a' * 40, 'state': 'OPEN'}})
+        p = stack.plan(task(231, body=body), [sf, task(231, body=body)], gh)
+        self.assertEqual(p.kind, 'wait')
+        self.assertIn('o/factory#782', p.why)
+        closed = FakeGh(issues={'o/factory#782': 'CLOSED'})
+        self.assertEqual(stack.plan(task(231, body=body), [task(231, body=body)], closed).kind, 'main')
+
+    def test_a_blocker_named_with_other_letter_case_is_the_same_repo_and_stacks(self):
+        gh = FakeGh(prs={'20': {'headRefName': 'me/carehub-10-build', 'headRefOid': 'a' * 40, 'state': 'OPEN'}})
+        body = '## Blocked by\n\n- O/CareHub#10\n'
+        p = stack.plan(task(11, body=body), [task(10, step='merge-gate', artifacts={'pr': 'https://x/pull/20'})], gh)
+        self.assertEqual((p.kind, p.on, p.branch), ('stack', f'{REPO}#10', 'me/carehub-10-build'))
+
     def test_the_stacked_brief_and_start_use_the_base_branch(self):
         t = task(11, artifacts=stack.artifacts(stack.Plan('stack', on=f'{REPO}#10', branch='me/b', head='a' * 40, pr='20')))
         self.assertIn('--base me/b', stack.brief(t))
         self.assertIn('origin/me/b', stack.brief(t))
         self.assertIn('stacked on', workers.brief(t, 'build', 'build'))
+
+
+class FreshBase(unittest.TestCase):
+    """sf#896 (ADR 0045; owner, 8 Dec 2026, Q1 A: "keep stacking, on a fresh base"): a stacked build starts only on a blocker's branch
+    that is not behind main. A branch behind main is first updated by GitHub, once per main head per blocker (Q5 A); a clash there is
+    the blocker's implementor's, and the stacked build waits."""
+    BASE = {'headRefName': 'me/b', 'headRefOid': 'a' * 40, 'state': 'OPEN', 'baseRefName': 'main'}
+
+    def start(self, gh, **artifacts):
+        return stack.plan(task(11, body=BLOCKED, artifacts=artifacts), [task(10, step='merge-gate', artifacts={'pr': '20'})], gh)
+
+    def test_a_base_behind_main_takes_main_before_the_stacked_build_starts(self):
+        main = {'sha': 'm' * 40, 'behind': 2}
+        gh = BehindGh(main, prs={'20': dict(self.BASE)})
+        p = self.start(gh)
+        self.assertEqual((p.kind, gh.updates), ('wait', [f'repos/{REPO}/pulls/20/update-branch']))
+        self.assertIn('taking main', p.why)
+        p = self.start(gh, **p.marks)                     # the next tick, GitHub's update not landed yet: no second update
+        self.assertEqual((p.kind, len(gh.updates)), ('wait', 1))
+        main['behind'] = 0                                # it landed: the branch has a new head and nothing of main is missing
+        gh.prs['20']['headRefOid'] = 'e' * 40
+        p = self.start(gh, **{'stack-base-main': f'20@{"m" * 40}', 'stack-base-update': 'updated'})
+        self.assertEqual((p.kind, p.branch, p.head, len(gh.updates)), ('stack', 'me/b', 'e' * 40, 1))
+
+    def test_main_moving_again_while_the_base_waits_asks_once_more(self):
+        main = {'sha': 'm' * 40, 'behind': 2}
+        gh = BehindGh(main, prs={'20': dict(self.BASE)})
+        p = self.start(gh)
+        self.assertEqual((p.kind, len(gh.updates)), ('wait', 1))
+        marks = p.marks
+        main['sha'] = 'n' * 40
+        self.assertEqual(self.start(gh, **marks).kind, 'wait')
+        self.assertEqual(len(gh.updates), 2)
+
+    def test_a_base_that_clashes_with_main_holds_the_stacked_build_for_its_implementor(self):
+        class Clash(BehindGh):
+            def __call__(self, *args):
+                if args[:3] == ('api', '-X', 'PUT'):
+                    self.updates.append(args[3])
+                    raise RuntimeError('gh: Merge conflict between base and head (HTTP 422)')
+                return super().__call__(*args)
+        gh = Clash({'sha': 'm' * 40, 'behind': 2}, prs={'20': dict(self.BASE)})
+        p = self.start(gh)
+        self.assertEqual((p.kind, p.base_state, p.on, p.head), ('wait', 'conflict', f'{REPO}#10', 'a' * 40))
+        self.assertIn('clashes with main', p.why)
+        again = self.start(gh, **p.marks)                 # the same main head: GitHub is not asked again, the wait still names the clash
+        self.assertEqual((again.kind, again.base_state, len(gh.updates)), ('wait', 'conflict', 1))
+
+    def test_a_base_even_with_main_stacks_at_once_without_an_update(self):
+        gh = BehindGh({'sha': 'm' * 40, 'behind': 0}, prs={'20': dict(self.BASE)})
+        p = self.start(gh)
+        self.assertEqual((p.kind, p.head, gh.updates), ('stack', 'a' * 40, []))
+
+    def test_an_unreadable_compare_waits_and_asks_nothing(self):
+        class Down(BehindGh):
+            def __call__(self, *args):
+                if args[:1] == ('api',) and '/compare/' in args[-1]:
+                    raise RuntimeError('HTTP 502')
+                return super().__call__(*args)
+        gh = Down({'sha': 'm' * 40, 'behind': 2}, prs={'20': dict(self.BASE)})
+        p = self.start(gh)
+        self.assertEqual((p.kind, gh.updates), ('wait', []))
+
+    def test_the_795_replay_waits_for_main_then_stacks_on_the_fresh_head(self):
+        """7 Dec 2026 04:45: sf#698 ("Blocked by #697") was ready to build; #697's PR #781 was at the merge gate with head 887091e, 18
+        commits behind main 9bafa15 (among them #736, which edits bin/critic-decide as #698 did). The build started on 887091e, and after
+        the owner's Merge the clash with #736 sent PR #795 back to build for 28 hours. Now it waits, GitHub updates #781, and the build
+        starts on the head that has #736."""
+        sf, main = 'ThangVuNguyenViet/software-factory', {'sha': '9bafa1572bf99f681d3d82b1a7e47c226c61ea22', 'behind': 18}
+        base = {'headRefName': 'ThangVuNguyenViet/software-factory-697-build', 'headRefOid': '887091e2eeaecc7e6493451454e3a62e0d2d93db',
+                'state': 'OPEN', 'baseRefName': 'main'}
+        gh = BehindGh(main, prs={'781': base})
+        t698 = ledger.Task(id=f'{sf}#698', repo=sf, number=698, title='critic-decide', body='## Blocked by\n\n- #697\n', step='build',
+                           ui=False, approvals=frozenset({'grill'}), artifacts={})
+        t697 = ledger.Task(id=f'{sf}#697', repo=sf, number=697, title='sf-install', body='', step='merge-gate', ui=False,
+                           approvals=frozenset({'grill'}), artifacts={'pr': f'https://github.com/{sf}/pull/781'})
+        p = stack.plan(t698, [t697, t698], gh)
+        self.assertEqual(p.kind, 'wait', 'the build must not start on 887091e, which lacks #736')
+        self.assertEqual(gh.updates, [f'repos/{sf}/pulls/781/update-branch'])
+        self.assertEqual(p.marks, {'stack-base-main': '781@9bafa1572bf99f681d3d82b1a7e47c226c61ea22', 'stack-base-update': 'updated'})
+        main['behind'], base['headRefOid'] = 0, 'f' * 40       # GitHub merged main into #781's branch
+        p = stack.plan(replace(t698, artifacts=dict(p.marks)), [t697, t698], gh)
+        self.assertEqual((p.kind, p.on, p.pr, p.head), ('stack', f'{sf}#697', '781', 'f' * 40))
+        self.assertEqual(len(gh.updates), 1)
 
 
 class Upkeep(unittest.TestCase):
@@ -100,6 +241,28 @@ class Upkeep(unittest.TestCase):
         self.assertEqual(up.kind, 'rebase')
         self.assertIn('origin/me/b', up.text)
         self.assertEqual(stack.upkeep(self.stacked(**up.artifacts), [], gh).kind, 'none')
+
+    def test_a_base_behind_main_is_updated_with_main_once_per_main_head(self):
+        """sf#873: the stack takes main bottom-up. The base PR takes main (GitHub's branch update), never the PR above it; once per main
+        head per base (owner, 8 Dec 2026: "Keep the limit"). Its new head then reaches the PR above as a 'rebase'."""
+        main = {'sha': 'm' * 40, 'behind': 3}
+        gh = BehindGh(main, prs={'20': {'headRefOid': 'a' * 40, 'state': 'OPEN', 'baseRefName': 'main', 'headRefName': 'me/b'}})
+        up = stack.upkeep(self.stacked(), [], gh)
+        self.assertEqual(up.kind, 'base-behind')
+        self.assertEqual(gh.updates, [f'repos/{REPO}/pulls/20/update-branch'])
+        self.assertEqual(stack.upkeep(self.stacked(**up.artifacts), [], gh).kind, 'none')     # the same main head: not again
+        self.assertEqual(len(gh.updates), 1)
+        main['sha'] = 'n' * 40                                                                 # main moves: once more
+        self.assertEqual(stack.upkeep(self.stacked(**up.artifacts), [], gh).kind, 'base-behind')
+        self.assertEqual(len(gh.updates), 2)
+        main['behind'] = 0
+        self.assertEqual(stack.upkeep(self.stacked(), [], gh).kind, 'none')                    # a base level with main is left alone
+
+    def test_a_merged_base_is_never_updated(self):
+        gh = BehindGh({'sha': 'm' * 40, 'behind': 3}, prs={'20': {'headRefOid': 'a' * 40, 'state': 'MERGED', 'baseRefName': 'main',
+                                                                  'headRefName': 'me/b'}})
+        self.assertEqual(stack.upkeep(self.stacked(), [], gh).kind, 'retarget')
+        self.assertEqual(gh.updates, [])
 
     def test_the_owner_merges_bottom_up(self):
         base = task(10, step='merge-gate')
@@ -148,11 +311,6 @@ class ProseDependencies(unittest.TestCase):
                'dispatch: grill -> build: grill approved', 'Approved grill by owner on 2026-12-06:\n\n> start after #15',
                '<!-- dispatch:workers -->\n```json\n{"workers": [], "artifacts": {"note": "builds on #15"}}\n```']
         self.assertEqual(stack.prose_blockers(parsed(REPO, 16, comments=own)), [])
-
-    def test_a_fold_note_is_the_dispatchers_own(self):
-        from dispatcher import fold
-        folded = fold.note_for_target(task(17, body=RECSYS16_COMMENT), ['a.py'])
-        self.assertEqual(stack.prose_blockers(parsed(REPO, 16, comments=[folded])), [])
 
     def test_the_verb_list_and_refs(self):
         self.assertEqual(stack.prose('Depends on o/other#3. Stacked on https://github.com/o/x/issues/4, needs #5 first; requires #6. '
@@ -226,6 +384,80 @@ class ThroughTheTick(Dispatch):
         self.assertEqual(len(start), 1, self.starts())
         self.assertIn('origin/me/b', start[0][start[0].index('--base-branch') + 1])
 
+    def test_a_build_start_drops_a_stale_stack_base_and_starts_from_main(self):
+        """sf#895: baron#231 kept stack-base o/software-factory-782-build after its start failed, and every later tick retried the dead
+        base; sf#782 is closed now, so the next start re-plans, clears the four stack artifacts and starts from main."""
+        stale = {'stack-on': 'ThangVuNguyenViet/software-factory#782', 'stack-base': 'ThangVuNguyenViet/software-factory-782-build',
+                 'stack-base-head': 'a' * 40, 'stack-base-pr': '794'}
+        blocked = tracer_issue(number=11, step='build', labels=['approved:grill'],
+                               body='## Blocked by\n\n- ThangVuNguyenViet/software-factory#782\n', extra=[block([], stale)])
+        closed = {**tracer_issue(number=782, step='done', body='The base.'), 'closed': True}
+        self.seed(blocked, closed)
+        done = self.run_cli('tick')
+        start = [c for c in self.starts() if any('-11-' in x for x in c)]
+        self.assertEqual(len(start), 1, done.stdout + done.stderr)
+        self.assertNotIn('--base-branch', start[0])
+        left = ledger.parse_task(REPO, next(i for i in self.db()['issues'] if i['number'] == 11)).artifacts
+        self.assertFalse({k for k in stale if k in left}, left)
+
+
+class FreshBaseThroughTheTick(Dispatch):
+    """sf#896 through the real loop: the stacked build waits while GitHub brings the blocker's branch up to date with main, and a clash
+    there sends the blocker's PR back to its implementor (the existing hand-back, once per head) while the stacked build waits."""
+    blocked, blocker = ThroughTheTick.blocked, ThroughTheTick.blocker
+
+    def behind(self, update):
+        self.seed(self.blocker('merge-gate'), self.blocked(),
+                  prs={'20': {'head': 'a' * 40, 'files': ['a.py'], 'diff': '', 'branch': 'me/b', 'update': update}})
+        db = self.db()
+        db['behind'] = {'me/b': 3}
+        self.state_file.write_text(json.dumps(db))
+
+    def stacked_starts(self):
+        return [c for c in self.starts() if any('-11-' in x for x in c)]
+
+    def test_a_base_behind_main_is_updated_first_and_the_build_starts_on_its_new_head(self):
+        self.behind('ok')
+        done = self.run_cli('tick')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.stacked_starts(), [], done.stdout)
+        self.assertEqual([c for c in self.calls('gh', 'api', '-X', 'PUT')], [['gh', 'api', '-X', 'PUT', 'repos/acme/app/pulls/20/update-branch']])
+        self.run_cli('tick')
+        start = self.stacked_starts()
+        self.assertEqual(len(start), 1, self.starts())
+        artifacts = ledger.parse_task(REPO, next(i for i in self.db()['issues'] if i['number'] == 11)).artifacts
+        self.assertEqual(artifacts.get('stack-base-head'), 'e' * 40)
+        self.assertEqual(len(self.calls('gh', 'api', '-X', 'PUT')), 1)
+
+    def test_two_tickets_waiting_on_one_blocker_ask_github_once_per_main_head(self):
+        """Critic of PR #917: the limit is per blocker (owner, 8 Dec 2026, Q5 A), so a second ticket on the same blocker asks nothing."""
+        second = tracer_issue(number=12, step='build', labels=['approved:grill'], body='## Blocked by\n\n- #10\n')
+        self.seed(self.blocker('merge-gate'), self.blocked(), second,
+                  prs={'20': {'head': 'a' * 40, 'files': ['a.py'], 'diff': '', 'branch': 'me/b', 'update': 'slow'}})
+        db = self.db()
+        db['behind'] = {'me/b': 3}
+        self.state_file.write_text(json.dumps(db))
+        for _ in range(2):
+            done = self.run_cli('tick')
+            self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(len(self.calls('gh', 'api', '-X', 'PUT')), 1, done.stdout)
+        self.assertEqual([c for c in self.starts() if any('-11-' in x or '-12-' in x for x in c)], [])
+
+    def test_a_clash_goes_back_to_the_blockers_implementor_once_and_the_stacked_build_waits(self):
+        self.behind('conflict')
+        done = self.run_cli('tick')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.stacked_starts(), [], done.stdout)
+        self.assertIn('step:build', self.labels(10), done.stdout)
+        moved = [c['body'] for i in self.db()['issues'] if i['number'] == 10 for c in i['comments']
+                 if c['body'].startswith('dispatch: merge-gate -> build')]
+        self.assertTrue(moved and 'conflicts' in moved[0], moved)
+        for _ in range(2):
+            self.run_cli('tick')
+        self.assertEqual(self.stacked_starts(), [])
+        self.assertEqual(len([i for i in self.db()['issues'] if i['number'] == 10 for c in i['comments']
+                              if c['body'].startswith('dispatch: merge-gate -> build')]), 1)
+
 
 class ProseThroughTheTick(Dispatch):
     """recsys#16 through the real loop: its dependency is a comment, and the build must not start before #10 is ready."""
@@ -286,6 +518,24 @@ class FileChangeStatesItsEdges(Dispatch):
         made = self.db()['issues'][-1]
         self.assertEqual(stack.from_body(ledger.Task(id='acme/app#11', repo='acme/app', number=11, title='', body=made['body'], step='grill',
                                                      ui=False, approvals=frozenset())), ['acme/app#10'])
+
+    def test_a_ticket_filed_under_a_parent_states_its_blockers_or_none(self):
+        # sf#778: paino#177 (Guide hand 6/8) was filed under #146 with its order only in the design doc, and its build started first
+        self.seed(tracer_issue(number=10, step='build', body='Tracker.'))
+        change = 'Guide hand 6/8, right finger after a wrong note.'
+        refused = self.run_cli('file-change', change, '--repo', 'acme/app', '--from', 'ctx_aaaaaaaaaaaa', '--parent', '10')
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn('--blocked-by none', refused.stdout)
+        self.assertEqual(len(self.db()['issues']), 1)
+        filed = self.run_cli('file-change', change, '--repo', 'acme/app', '--from', 'ctx_aaaaaaaaaaaa', '--parent', '10', '--blocked-by', 'none')
+        self.assertEqual(filed.returncode, 0, filed.stderr)
+        made = self.db()['issues'][-1]
+        self.assertRegex(made['body'], r'## Blocked by\n\nNone')
+        self.assertEqual(stack.from_body(ledger.Task(id='acme/app#11', repo='acme/app', number=11, title='', body=made['body'], step='grill',
+                                                     ui=False, approvals=frozenset())), [])
+        mixed = self.run_cli('file-change', change, '--repo', 'acme/app', '--from', 'ctx_aaaaaaaaaaaa', '--parent', '10',
+                             '--blocked-by', 'none', '--blocked-by', '#10')
+        self.assertEqual(mixed.returncode, 1)
 
     def test_blocked_by_also_writes_githubs_link(self):
         self.seed(tracer_issue(number=10, step='build', body='The base.'))

@@ -1,5 +1,5 @@
 // GOD's front desk (ADR 0006, #594), installed into ~/.orca/bots/god/.pi/extensions by libexec/god-install.
-// 1. The input hook: worker mail, nudges and the owner's quick replies go to bin/dispatch with no model turn: the Pi `input`
+// 1. The input hook: worker mail, nudges and the owner's words on a task's item (sf#818) go to bin/dispatch with no model turn: the Pi `input`
 //    event returns "handled" (docs/research/orca-dispatcher-facts-261204.md, question a). Only what needs GOD's judgement
 //    (an ask, an escalation, the owner's own words) continues to the model.
 // 3. The Needs-you sync (owner, 6 Dec 2026: no messages in GOD's chat to trigger code): a watch of the waiting list (waiting.json,
@@ -13,7 +13,7 @@ import { appendFileSync, existsSync, mkdirSync, watch } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { route, syncNeedsYou } from "../router/core.mjs"
+import { postReplies, route, syncNeedsYou } from "../router/core.mjs"
 import { FRONT_DESK_TOOLS, createTools } from "../router/tools.mjs"
 
 // <home>/.pi/extensions/god-router.ts -> <home>
@@ -37,7 +37,10 @@ const orcaAsync = (args: string[]) => runAsync("orca", args)
 const SAFETY_MS = 60_000     // a change the watch misses (a grill session finishing in its own folder) is synced within a minute
 const SETTLE_MS = 1_500      // writes come in bursts (the tick rewrites waiting.json): sync once they settle
 
-export function watchNeedsYou(log: (line: string) => void, sync = () => syncNeedsYou(dispatchAsync, orcaAsync)) {
+// one sync at a time across every Pi process in GOD's folder (owner, 9 Dec 2026: items 373 and 374 for one page, see core.mjs)
+const LOCK = join(HOME, "needs-you.lock")
+
+export function watchNeedsYou(log: (line: string) => void, sync = () => syncNeedsYou(dispatchAsync, orcaAsync, { lock: LOCK })) {
   let timer: ReturnType<typeof setTimeout> | null = null
   let running = false
   let again = false
@@ -47,7 +50,8 @@ export function watchNeedsYou(log: (line: string) => void, sync = () => syncNeed
     running = true
     try {
       const results = await sync()
-      if (results.length) log(JSON.stringify({ action: "needs-you-sync", via: "watch", ops: results.length, failed: results.filter((r: any) => !r.ok).length }) + "\n")
+      if (results === null) again = true      // another process holds the sync: try again once it settles
+      else if (results.length) log(JSON.stringify({ action: "needs-you-sync", via: "watch", pid: process.pid, ops: results.length, failed: results.filter((r: any) => !r.ok).length }) + "\n")
     } catch (e) {
       log(JSON.stringify({ action: "needs-you-sync-failed", why: String(e).slice(0, 300) }) + "\n")
     } finally {
@@ -56,7 +60,7 @@ export function watchNeedsYou(log: (line: string) => void, sync = () => syncNeed
     }
   }
   const soon = () => { if (!timer) { timer = setTimeout(go, SETTLE_MS); timer.unref?.() } }   // never keeps a process alive on its own
-  const WATCHED = new Set(["waiting.json", "owner-pages.json"])
+  const WATCHED = new Set(["waiting.json", "owner-pages.json", "task-links.json", "task-events.json"])   // task-links: sf#786; task-events: sf#818
   const watchers = []
   try { watchers.push(watch(HOME, (_e, name) => { if (name && WATCHED.has(String(name))) soon() })) } catch {}
   const asks = join(HOME, "asks")
@@ -66,6 +70,49 @@ export function watchNeedsYou(log: (line: string) => void, sync = () => syncNeed
   safety.unref?.()
   soon()
   return () => { clearInterval(safety); if (timer) clearTimeout(timer); for (const w of watchers) w.close() }
+}
+
+// A worker_done that succeeded closes every In-progress item of GOD's linked to that worker (god work opens one item per owner
+// request). Plain code, no model turn, so a finished request never sits open (owner, 9 Dec 2026: requests were started and forgotten).
+export function closeItemsOnDone(text: string, log: (line: string) => void, orca = orcaAsync) {
+  // one input can carry Orca's notes first and several mails: look at every "──── From: ... (worker_done) ────" block (sf, 9 Dec 2026:
+  // the first version read only the first 600 characters and missed a done that came after two Orca notes)
+  for (const block of text.split("──── From:").slice(1)) {
+    if (!/^[^\n]*\(worker_done\) ────/.test(block)) continue
+    const pay = block.match(/\[Payload: (\{.*?\})\]/s)
+    let p: any = {}
+    try { p = pay ? JSON.parse(pay[1]) : {} } catch { continue }
+    if (!p.dispatchId || p.outcome !== "succeeded") continue
+    const subject = (block.match(/\nSubject: ([^\n]*)/)?.[1] ?? "Worker reported done").slice(0, 200)
+    closeLinked(p, subject, log, orca)
+  }
+}
+
+function closeLinked(p: any, subject: string, log: (line: string) => void, orca: typeof orcaAsync) {
+  void (async () => {
+    const listed = await orca(["bot", "item", "list", "--bot", "GOD", "--link", `dispatch:${p.dispatchId}`, "--json"])
+    let items: any[] = []
+    try { items = JSON.parse(listed.stdout)?.result?.items ?? [] } catch {}
+    for (const it of items.filter((i) => i.status === "in_progress")) {
+      const r = await orca(["bot", "item", "done", String(it.number), "--note", `${subject} (${p.dispatchId})`])
+      log(JSON.stringify({ action: "item-done-on-worker-done", item: it.number, dispatch: p.dispatchId, ok: r.code === 0 }) + "\n")
+    }
+  })().catch((e) => log(JSON.stringify({ action: "item-done-failed", why: String(e).slice(0, 200) }) + "\n"))
+}
+
+// What counts as doing the work. Coordinating stays allowed: orca, gh reads and comments, git reads, god, curl, ps, ls, cat.
+export function workReason(tool: string, input: any, n: number): string {
+  if (tool === "edit" || tool === "write") return "Changing files is doing the work."
+  if (tool !== "bash") return n > 12 ? "That is a lot of looking for one message." : ""       // read, wiki
+  const c = String(input.command ?? "")
+  if (/(^|[\s;&|(\/])god\s+(work|idea|sweep|status)\b/.test(c)) return ""
+  const acts = /^\s*orca\s+(orchestration\s+(send|reply|worker-start|worker-stop|worker-release)|bot\s+item\s+(add|set|done|comment|link|cancel|reassign))\b/.test(c)
+  if (n > 12 && !acts) return "That is a lot of looking for one message."
+  if (/\bgit\s+(commit|push|merge|rebase|reset|checkout|switch|cherry-pick|am|apply|stash|revert|clean|worktree\s+add)\b/.test(c)) return "Changing a repo is doing the work."
+  if (/\bgh\s+pr\s+(merge|create|checkout|edit)\b|\bgh\s+(repo\s+(create|delete)|release\s+create)\b/.test(c)) return "Merging or opening PRs is doing the work."
+  if (/\b(npm|pnpm|yarn|bun|npx|pytest|vitest|jest|flutter|dart|cargo|make|tsc|eslint|xcodebuild|gradle|pip3?\s+install|brew\s+install)\b/.test(c)) return "Building or testing is doing the work."
+  if (/\bsed\s+-i|\bperl\s+-i|(^|[^>2&])>{1,2}\s*(~\/Workspace|\/Users\/[^/]+\/Workspace)|\brm\s+-r/.test(c)) return "Changing files is doing the work."
+  return ""
 }
 
 // pi.exec takes no stdin; this runs a command with stdin without blocking Pi's event loop (dispatch event runs a tick)
@@ -86,19 +133,19 @@ const obj = (properties: Record<string, unknown>, required: string[] = []) => ({
 const args = (what: string) => ({ type: "array", items: { type: "string" }, description: what })
 
 const SCHEMAS: Record<string, [string, unknown]> = {
-  orca: ["Run the Orca CLI with an argument list: bot items, orchestration (worker-start for a quick fix in your Run, send, check, worker-show, worker-read), terminal read/send, agent read, worktree ps, repo and host list... Multiline text: pass files [{flag:'--text-file', content}]. Not available: computer, worktree create (a worker's --worktree new-child makes one), automations create/run/edit.",
+  orca: ["Run the Orca CLI with an argument list: bot items, orchestration (send, check, worker-show, worker-read; workers start only through `god work` or `god idea`), terminal read/send, agent read, worktree ps, repo and host list... Multiline text: pass files [{flag:'--text-file', content}]. Not available: computer, worktree create (a worker's --worktree new-child makes one), automations create/run/edit.",
     obj({ args: args("Arguments after `orca`"), files: { type: "array", items: obj({ flag: { type: "string" }, content: { type: "string" } }, ["flag", "content"]) } }, ["args"])],
-  gh: ["Run the GitHub CLI with an argument list (no shell): issue, pr, run verbs. File a request as `issue create --label step:grill`. gh api is not available.",
+  gh: ["Run the GitHub CLI with an argument list (no shell): issue, pr, run verbs, to read. A product idea is `god idea` (shell), never an issue you file here. gh api is not available.",
     obj({ args: args("Arguments after `gh`") }, ["args"])],
-  dispatch: ["Run the dispatcher (bin/dispatch, plain code) on GOD's state: status, sessions --open, route, file-change, session, state, doctor, needs-you, pages, stats, adopt, event (text in stdin) and the rest. Not available: approve, review-answer, tick, loop, launchd; --state and --config are fixed.",
+  dispatch: ["Run the dispatcher (bin/dispatch, plain code) on GOD's state: status, sessions --open, route, file-change, state, doctor, pages, adopt, event (text in stdin) and the rest. Not available: approve, review-answer, tick, loop, launchd; --state and --config are fixed.",
     obj({ args: args("Verb and its arguments, e.g. [\"status\"]"), stdin: str("Text for `event` (one mail)") }, ["args"])],
-  shell: ["Run a bash command on the Mac to check or fix something quickly: curl a page, ps, logs, git status/log, ssh brother-vm, restart a dead page. Look before you answer; never say you cannot check. Not available: merges, git push, the owner's gates, the dispatcher's tick or loop, rm -r.",
+  shell: ["Run `~/.orca/bots/god/bin/god work|idea|status ...` (SOUL.md). Anything that needs looking into (logs, code, PRs, pages) is `god work`, not your own commands. Not available: merges, git push, the owner's gates, the dispatcher's tick or loop, rm -r.",
     obj({ command: str("The bash command") }, ["command"])],
-  relay_report: ["Post a worker's last report or question to the owner BYTE FOR BYTE (never re-type, summarise or shorten it). You choose only the dispatch and where it goes: item:<n> (item comment), reply (the thread or chat that woke you), or ask:<n> (Needs you: the worker's question as an ask line with quick-reply options, the recommended one first). A question with no options comes back needs_options and is not posted.",
-    obj({ dispatch: str("ctx_... of the worker that reported"), target: str("item:<n>, reply, or ask:<n>"), message_id: str("msg_... of the exact mail, if you have it") }, ["dispatch", "target"])],
+  relay_report: ["Post a worker's last report or question to the owner BYTE FOR BYTE (never re-type, summarise or shorten it). You choose only the dispatch and where it goes: item:<n> (item comment) or reply (the thread or chat that woke you). A question for the owner is never posted as options on an item: it goes to `god work` as 'build a one-question page for the owner: <question>' (owner, 4 Dec 2026; ADR 0046 round 2.4).",
+    obj({ dispatch: str("ctx_... of the worker that reported"), target: str("item:<n> or reply"), message_id: str("msg_... of the exact mail, if you have it") }, ["dispatch", "target"])],
   wiki: ["GOD's memory, a dated wiki (~/.orca/bots/god/wiki). read: index.md (default) or a page by name; read index first. add: one dated claim to a page (supersedes eNN when it replaces an older claim). Never write MEMORY.md.",
     obj({ action: { type: "string", enum: ["read", "add"] }, page: str("Page name without .md, default index"), text: str("add: the claim"), supersedes: str("add: the id it replaces, e.g. e012") })],
-  router_log: ["The last lines of router.log: what the router did with mail it handled without you (worker_done, nudges, card answers).",
+  router_log: ["The last lines of router.log: what the router did with mail it handled without you (worker_done, nudges, page Sends).",
     obj({ lines: { type: "number", description: "How many lines, default 40" } })],
 }
 
@@ -118,7 +165,7 @@ export default function (pi: any) {
       },
     })
   }
-  const pin = () => pi.setActiveTools([...FRONT_DESK_TOOLS])
+  const pin = () => pi.setActiveTools(["read", "bash", ...FRONT_DESK_TOOLS])     // Pi's own read and bash, minus edit and write (owner, 9 Dec 2026)
   const logLine = (line: string) => { mkdirSync(HOME, { recursive: true }); appendFileSync(join(HOME, "router.log"), `${new Date().toISOString()} ${line}`) }
   let stopWatch: (() => void) | null = null
   pi.on("session_start", async () => {
@@ -128,8 +175,32 @@ export default function (pi: any) {
   pi.on("session_shutdown", async () => { stopWatch?.(); stopWatch = null })
   pi.on("before_agent_start", async () => { pin() })
 
+
+  // The one limit on an otherwise out-of-the-box Orca bot (owner, 9 Dec 2026: "remove Just the thing so prevent it from doing the
+  // actual work, leading to the context pollution ... don't remove too much"). GOD coordinates with orca, gh, git reads and its
+  // own commands; doing the work (changing code or files, building, testing, merging, long digging) goes to a worker.
+  let calls = 0
+  pi.on("before_agent_start", async () => { calls = 0 })
+  pi.on("tool_call", async (event: any) => {
+    const why = workReason(event.toolName, event.input ?? {}, ++calls)
+    if (why) return { block: true, reason: `${why} That is a worker's job: hand it over with \`god work "<his words>"\` (one job) or \`god sweep "<his words>"\` (many projects or machines).` }
+    if (event.toolName === "read" && !(event.input?.limit > 0 && event.input.limit <= 200)) event.input.limit = 200
+  })
+  pi.on("tool_result", async (event: any) => {
+    const text = (event.content ?? []).map((c: any) => c.text ?? "").join("\n")
+    if (text.length > 6000) return { content: [{ type: "text", text: text.slice(0, 6000) + `\n[... ${text.length - 6000} more characters cut: a deeper look is a worker's job]` }] }
+  })
+
   pi.on("input", async (event: { text: string }) => {
+    closeItemsOnDone(event.text ?? "", logLine)       // owner, 9 Dec 2026: a request's item closes when its worker reports done, in code
     const result = route(event.text ?? "", dispatchSync)
+    if (result.replies?.length) await postReplies(result.replies, orcaAsync)    // sf#818: a task with no live worker hears which step holds it
+    if (!result.handled && result.text) {
+      // sf#655: the model gets only the mails the dispatcher left; the whole delivery's lines stay in router.log for "what happened"
+      mkdirSync(HOME, { recursive: true })
+      appendFileSync(join(HOME, "router.log"), `${new Date().toISOString()} ${result.log}`)
+      return { action: "transform", text: result.text }
+    }
     if (!result.handled) return { action: "continue" }
     // a handled mail leaves no model note: GOD answers "what happened" from this file (router_log)
     mkdirSync(HOME, { recursive: true })

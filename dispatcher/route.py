@@ -32,7 +32,7 @@ def open_sessions(tasks, repo: Optional[str] = None, status: Callable = None, pr
     for t in tasks:
         if (repo and t.repo != repo) or not is_open(t, trackers):
             continue
-        st = status(t.design) if status else None
+        st, down = _look(status, t.design)
         last = getattr(st, 'finished_at', None)
         live = bool(getattr(st, 'live', False))
         kids = [c for c in tasks if c.repo == t.repo and ledger.parent_of(c) == t.number]
@@ -45,8 +45,21 @@ def open_sessions(tasks, repo: Optional[str] = None, status: Callable = None, pr
                          'files': sorted(pr_files(c))[:20] if pr_files and c.artifacts.get('pr') else []} for c in kids],
             'last_activity': time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(last)) if last else None,
             'warm': live and (last is None or now - last < warm_minutes * 60),
+            'machine_down': down,
         })
     return rows
+
+
+def _look(status: Optional[Callable], ref):
+    """(status, machine_down): a session whose machine's Orca does not answer this tick (workers.MachineDown, sf#731) is a fact for the
+    router, never an exception: the tick, `route` and `sessions` go on with the machines that answer (8 Dec 2026: every tick raised)."""
+    from .workers import MachineDown
+    if not status:
+        return None, False
+    try:
+        return status(ref), False
+    except MachineDown:
+        return None, True
 
 
 def log_path(state: Path) -> Path:
@@ -70,25 +83,27 @@ def record(state: Path, idea: str, repo: str, to, why: str, origin: str, redirec
 
 
 def load(state: Path, folds: bool = False) -> list:
-    """The routing decisions; with folds, the fold guesses kept beside them too (sf#686)."""
+    """The routing decisions; with folds, the fold guesses and same-cause checks kept beside them too (sf#686, sf#920)."""
     try:
         rows = [json.loads(x) for x in log_path(state).read_text().splitlines() if x.strip()]
     except (OSError, ValueError):
         return []
-    return rows if folds else [r for r in rows if r.get('kind') != 'fold']
+    return rows if folds else [r for r in rows if r.get('kind') not in ('fold', 'same-cause')]
 
 
 def stats(state: Path, since: float = 0) -> dict:
     rows = [r for r in load(state) if time.mktime(time.strptime(r['at'], '%Y-%m-%dT%H:%M:%S')) >= since]
-    return {'routed_to_open_session': sum(1 for r in rows if r['to'] != 'new'), 'new_session': sum(1 for r in rows if r['to'] == 'new'),
-            'redirected_by_owner': sum(1 for r in rows if r.get('redirect_of'))}
+    return {'routed_to_open_session': sum(1 for r in rows if r['to'] not in ('new', 'adhoc')),
+            'new_session': sum(1 for r in rows if r['to'] == 'new'),
+            'redirected_by_owner': sum(1 for r in rows if r.get('redirect_of')),
+            'adhoc': sum(1 for r in rows if r['to'] == 'adhoc')}      # owner, 7 Dec 2026: work no ticket fits, done by GOD or one worker
 
 
 def round_message(into, idea: str, why: str, origin: str) -> str:
     return (f'Task {into.id}: a new idea for this design, sent by GOD (ADR 0026; why here: {why}). From: {origin}.\n\n> '
             + idea.replace('\n', '\n> ') +
             f'\n\nAdd it to your grill page as a new round and grill it like the rest. When the owner approves it, file it with '
-            f'`bin/dispatch file-change "<the ticket>" --repo {into.repo} --from <your dispatch id> --parent {into.number} [--blocked-by <#N>]`, with its '
+            f'`bin/dispatch file-change "<the ticket>" --repo {into.repo} --from <your dispatch id> --parent {into.number} --blocked-by <#N|none>`, with its '
             f'state comment and the design doc link. If it is not about this design, say so on the page; the owner decides.\n')
 
 
@@ -124,6 +139,7 @@ def needs_intake(task, tasks=()) -> bool:
     # (sf#631, #632 on 6 Dec 2026)
     return (not task.workers and task.step == 'grill' and not task.stopped and not task.approvals and 'intake' not in task.artifacts
             and not getattr(task, 'fix', False)
+            and not getattr(task, 'signal', False)      # a signal ticket is a settled bug of its own (sf#830, carehub ADR-0020)
             and ROUTE_MARK not in (task.body or '') and parent_of(task) is None
             # the owner's label and a design issue's planned children are never routed: they run as their own task (sf#686, ADR 0030)
             and not task.separate and not planned_child(task, tasks))
@@ -166,14 +182,14 @@ def open_deep_dives(state: Path, repo: Optional[str] = None, status: Callable = 
     for row in started.values():
         if repo and row.get('repo') != repo:
             continue
-        st = status(WorkerRef(row['dispatch'], row.get('run'), row.get('machine', 'local'), 'session', 'session')) if status else None
+        st, down = _look(status, WorkerRef(row['dispatch'], row.get('run'), row.get('machine', 'local'), 'session', 'session'))
         if st is not None and not st.live:
             continue
         last = getattr(st, 'finished_at', None)
         out.append({'kind': 'deep dive', 'session': row['dispatch'], 'id': row['id'], 'repo': row.get('repo'), 'topic': row['request'][:200],
                     'machine': row.get('machine', 'local'), 'page': row.get('page'), 'started': row.get('at'),
                     'last_activity': time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(last)) if last else None,
-                    'warm': last is None or now - last < warm_minutes * 60,
+                    'warm': not down and (last is None or now - last < warm_minutes * 60), 'machine_down': down,
                     'resume': f'orca orchestration send --to dispatch:{row["dispatch"]} --subject "<the request>" --body "<his words>"'})
     return out
 
@@ -192,6 +208,12 @@ def fold_prompt_for(row: dict) -> str:
     return fold_prompt(SimpleNamespace(number=number, title=title, body=body), [SimpleNamespace(**f) for f in row['facts']])
 
 
+def same_cause_prompt_for(row: dict) -> str:
+    """The same-cause question a recorded file-change check (sf#920; origin 'file-change from <where>') is asked again with."""
+    from .classify import same_cause_prompt
+    return same_cause_prompt(row['idea'], row.get('from', '')[len('file-change from '):], row['facts'])
+
+
 def replay(state: Path, ask: Callable[[str], dict]) -> dict:
     """The replay judge for routing (owner, 6 Dec 2026): each recorded decision is asked again with the facts it saw and the current
     guidance. The right answer is the owner's redirect when he made one, else the recorded decision. Per decision type (to an open
@@ -207,6 +229,9 @@ def replay(state: Path, ask: Callable[[str], dict]) -> dict:
         if r.get('kind') == 'fold':      # the fold guess (sf#686), asked again with the open tasks it saw
             kind = 'fold'
             got = str((ask(fold_prompt_for(r)) or {}).get('task') or 'new').lstrip('#')
+        elif r.get('kind') == 'same-cause':     # file-change's check (sf#920), asked again with the open issues it saw
+            kind = 'same-cause'
+            got = str((ask(same_cause_prompt_for(r)) or {}).get('issue') or 'new').lstrip('#')
         else:
             kind = 'new' if right == 'new' else 'open session'
             got = str((ask(prompt(title, body, r['facts'])) or {}).get('to') or 'new').lstrip('#')

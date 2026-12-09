@@ -23,3 +23,15 @@ test('a write to waiting.json syncs within seconds, once per burst', async () =>
   assert.equal(syncs, 2, 'five writes in a burst give one sync')
   assert.match(lines.join(''), /"via":"watch"/)
 })
+
+test('a sync another process holds is tried again, not dropped (items 373 and 374)', async () => {
+  process.env.DISPATCH_STATE = mkdtempSync(join(tmpdir(), 'god-watch-'))
+  const { watchNeedsYou } = await import(`../god/extensions/god-router.ts?busy${Date.now()}`)
+  const got = []
+  const keep = setInterval(() => {}, 1000)
+  const stop = watchNeedsYou(() => {}, async () => { got.push(got.length ? 'ran' : 'busy'); return got.length === 1 ? null : [] })
+  await new Promise((r) => setTimeout(r, 4000))
+  stop()
+  clearInterval(keep)
+  assert.deepEqual(got, ['busy', 'ran'])
+})

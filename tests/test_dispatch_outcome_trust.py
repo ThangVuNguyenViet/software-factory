@@ -1,8 +1,7 @@
-"""Outcome check after merge and earned autonomy (owner, 5 Dec 2026). Plain code: a day and a week after a merge, CI on main, a revert,
-a later fix and the deploy's health decide good or bad; a bad outcome is friction (a retro). Trust per repo and kind of change: 10 clean
-merges in a row offer, once, to skip the review page; any bad outcome revokes it; UI and risky kinds are never offered."""
+"""Earned autonomy (owner, 5 Dec 2026). Trust per repo and kind of change: 10 clean merges in a row offer, once, to skip the review page;
+a Send back or a bad verdict revokes it; UI and risky kinds are never offered. The post-merge outcome check is gone (an accepted loss,
+ADR 0046 round 1 decision 6)."""
 
-import json
 import sys
 import tempfile
 import unittest
@@ -10,53 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from dispatcher import outcome, trust  # noqa: E402
-
-DAY = 24 * 3600
-
-
-def fake_gh(runs=(), commits=(), prs=()):
-    def gh(*args):
-        if args[:2] == ('pr', 'view'):
-            return json.dumps({'mergeCommit': {'oid': 'abc1234def'}})
-        if args[0] == 'api' and 'check-runs' in args[1]:
-            return json.dumps(list(runs))
-        if args[0] == 'api' and 'commits?' in args[1]:
-            return json.dumps(list(commits))
-        if args[:2] == ('pr', 'list'):
-            return json.dumps(list(prs))
-        raise AssertionError(args)
-    return gh
-
-
-class Outcome(unittest.TestCase):
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.state = Path(tmp.name)
-        outcome.note_merge(self.state, 'a/b#7', 'a/b', '12', ['src/x.py'], 'backend', False, now=1000)
-        self.said, self.bad = [], []
-
-    def run_at(self, when, **gh):
-        return outcome.run(self.state, {}, lambda t, text: self.said.append(text), lambda t, row, why: self.bad.append(why),
-                           now=when, gh=fake_gh(**gh))
-
-    def test_nothing_before_a_day_then_good_at_one_day_and_at_seven(self):
-        self.assertEqual(self.run_at(1000 + DAY - 1), [])
-        self.assertEqual(self.run_at(1000 + DAY, runs=[{'name': 'ci', 'conclusion': 'success'}]), [('a/b#7', '1d', 'good')])
-        self.assertEqual(self.run_at(1000 + 2 * DAY), [])
-        self.assertEqual(self.run_at(1000 + 7 * DAY), [('a/b#7', '7d', 'good')])
-        self.assertEqual(self.said[0], 'outcome: good (the 1d check after the merge)')
-        self.assertEqual(outcome.per_repo(self.state), {'a/b': {'good': 1}})
-
-    def test_failed_ci_a_revert_or_a_later_fix_is_bad_and_starts_the_retro_once(self):
-        got = self.run_at(1000 + DAY, runs=[{'name': 'test', 'conclusion': 'failure'}])
-        self.assertTrue(got[0][2].startswith('bad (CI failed on main at abc1234de: test'))
-        self.run_at(1000 + 7 * DAY, commits=['Revert "x" This reverts commit abc1234def.'])
-        self.assertEqual(len(self.bad), 1)                         # bad stays bad; one retro
-        self.assertIn('reverted', outcome.reverted('a/b', 'abc1234def', 0, fake_gh(commits=['This reverts commit abc1234def.'])))
-        self.assertIn('PR #20', outcome.later_fix('a/b', 7, '12', ['src/x.py'], 0, fake_gh(prs=[{'number': 20, 'title': 'fix x', 'files': [{'path': 'src/x.py'}]}])))
-        self.assertIsNone(outcome.later_fix('a/b', 7, '12', ['src/x.py'], 0, fake_gh(prs=[{'number': 21, 'title': 'fix y', 'files': [{'path': 'y.py'}]}])))
+from dispatcher import trust  # noqa: E402
 
 
 class Trust(unittest.TestCase):

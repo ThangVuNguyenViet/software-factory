@@ -44,27 +44,40 @@ def from_manifest(path) -> list:
     return [item(x.get('priority', ''), x.get('what', ''), x.get('where', '')) for x in data.get('shouldFix') or []]
 
 
+def must_fix_count(path) -> int:
+    """How many Must-Fix the critic's review-manifest.json names (its mustFix list)."""
+    with open(path) as f:
+        return len(json.load(f).get('mustFix') or [])
+
+
 def digest(items: list) -> str:
     return hashlib.sha256(json.dumps(items, sort_keys=True).encode()).hexdigest()[:16]
 
 
-def comment(pr: str, head: Optional[str], items: list) -> str:
-    data = json.dumps({'sha': digest(items), 'pr': str(pr), 'head': head, 'items': items}).replace('--', '-\\u002d')
+def comment(pr: str, head: Optional[str], items: list, must_fix: int = 0) -> str:
+    data = json.dumps({'sha': digest(items), 'pr': str(pr), 'head': head, 'items': items, 'must_fix': must_fix}).replace('--', '-\\u002d')
     lines = [f'- {x["priority"]}' + (f' `{x["where"]}`' if x['where'] else '') + f': {x["what"]}' for x in items]
     return (f'{MARK}{data} -->\nShould-Fix from the critic on PR #{pr}' + (f' (head {head[:8]})' if head else '') +
             ', filed as issues by the dispatcher after the merge:\n' + '\n'.join(lines))
 
 
-def parse(comments) -> Optional[dict]:
-    """The newest recorded list on the issue, else None."""
-    for c in reversed(list(comments or [])):
+def parse_all(comments) -> list:
+    """Every recorded list on the issue, oldest first."""
+    out = []
+    for c in comments or []:
         body = c.get('body') or ''
         if body.startswith(MARK):
             try:
-                return json.loads(body[len(MARK):body.index(' -->')])
+                out.append(json.loads(body[len(MARK):body.index(' -->')]))
             except ValueError:
                 continue
-    return None
+    return out
+
+
+def parse(comments) -> Optional[dict]:
+    """The newest recorded list on the issue, else None."""
+    got = parse_all(comments)
+    return got[-1] if got else None
 
 
 def title(x: dict) -> str:
@@ -81,28 +94,13 @@ def body(task, recorded: dict, x: dict) -> str:
             f'{x["what"]}\n\nFrom: {task.id}.\n')
 
 
-def record(task, pr: str, head: Optional[str], items: list) -> bool:
-    """Put the list on the task's issue. False when the same list is already there."""
+def record(task, pr: str, head: Optional[str], items: list, must_fix: int = 0) -> bool:
+    """Put the list, and the critic's Must-Fix count (the retro's friction, sf#918), on the task's issue. False when the same list and
+    count are already there."""
     from . import ledger
     got = task.should_fix
-    if got and got.get('sha') == digest(items):
+    if got and got.get('sha') == digest(items) and int(got.get('must_fix') or 0) == must_fix:
         return False
-    ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', comment(pr, head, items))
+    ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', comment(pr, head, items, must_fix))
     return True
 
-
-def file_all(task) -> list:
-    """After the merge: file every recorded Should-Fix not filed yet; returns the new issue urls."""
-    from . import ledger
-    got = task.should_fix
-    if not got or not got.get('items'):
-        return []
-    sha, _, done = str(task.artifacts.get(DONE_KEY) or '').partition(':')
-    count = int(done) if sha == got['sha'] and done.isdigit() else 0
-    urls = []
-    for i, x in enumerate(got['items'][count:], start=count):
-        ledger.ensure_label(task.repo, x['priority'])
-        out = ledger.gh('issue', 'create', '-R', task.repo, '--title', title(x), '--body', body(task, got, x), '--label', x['priority'])
-        urls.append(out.strip().splitlines()[-1] if out.strip() else '')
-        task = ledger.record_artifacts(task, {DONE_KEY: f'{got["sha"]}:{i + 1}'})
-    return urls

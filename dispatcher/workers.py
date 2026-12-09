@@ -8,13 +8,13 @@ import os
 import re
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-from . import feedback  # noqa: E402
+from . import contain, feedback, selfrun  # noqa: E402
 from typing import Optional
 
 from .ledger import CONFLICT_NOTE, Task, WorkerRef
@@ -24,7 +24,16 @@ class OrcaError(Exception):
     pass
 
 
+class MachineDown(OrcaError):
+    """The machine's Orca runtime does not answer the Mac (sf#731, ADR 0034): raised by _orca for a call with --environment <machine>."""
+
+    def __init__(self, machine: str, message: str):
+        super().__init__(message)
+        self.machine = machine
+
+
 LOG_STATE = None        # the dispatcher's state dir (bin/dispatch sets it): every wake-up is logged there (dispatcher/gate.py)
+CONFIG = None           # the dispatcher's loaded config (bin/dispatch sets it): dispatcher_run reads its machines (ADR 0045)
 
 
 def _wake(kind: str, task_id, **row) -> None:
@@ -67,6 +76,11 @@ SKILLS_BRIEF = ('Each part of the design runs through its skill: start an issue 
                 'the issue belongs to a wayfinder map (a `wayfinder:` label, or a parent issue labelled `wayfinder:map`: '
                 '`gh api repos/<repo>/issues/<n>/parent`), read the map first (Destination, Notes, Decisions so far) and treat it as the '
                 'plan: a wayfinder decision ticket ends in a decision on the map, per the `wayfinder` skill.\n')
+SIGNAL_BRIEF = ('This is a signal ticket (carehub ADR-0020): the night watch filed it for a production error, and it is a settled bug: '
+                'nobody grills it and the owner is asked only at Merge (a real product choice still goes to `bin/dispatch ask`). Diagnose '
+                'it with the `diagnosing-bugs` skill from the bundle on the issue (the tier, key, counts, release and stack; it has no '
+                'customer text), reproduce it in a failing test first, then fix it. The PR and its commits say `Refs #{n}`, never `Fixes`, '
+                '`Closes` or `Resolves #{n}`: only the loop closes a signal ticket, once the error stopped on production.\n')
 FIX_BRIEF = ('This is a failure issue: diagnose it with the `diagnosing-bugs` skill (reproduce, minimise, hypothesise, instrument, fix, '
              'regression test) before you propose a fix.\n')
 
@@ -75,8 +89,8 @@ PRIMARY_BRIEF = ('You are this idea\'s design session (ADR 0024, 0026): you gril
                  '/to-tickets. File the approved issue (or each ticket) with its state comment: the spec, the design doc link and the '
                  'owner\'s decisions in his words. Then stay open: the idea keeps evolving, the owner may chat with you directly and the '
                  'dispatcher sends you related ideas as new rounds. File each later approved addition as a new child ticket with '
-                 '`bin/dispatch file-change "<the ticket>" --repo <repo> --from <your dispatch id> --parent <this issue> [--blocked-by <#N>]`, with its state '
-                 'comment and the design doc link (a ticket that must wait for another names it with --blocked-by, never only in words: ADR 0030); it arrives approved (no second grill) and its implementor starts. You end when the owner closes you or every ticket is merged or closed. You never build: '
+                 '`bin/dispatch file-change "<the ticket>" --repo <repo> --from <your dispatch id> --parent <this issue> --blocked-by <#N|none>`, with its state '
+                 'comment and the design doc link (a ticket that must wait for another names it with --blocked-by, never only in words or in the design doc\'s order; one that waits for none says --blocked-by none: ADR 0030, sf#778); it arrives approved (no second grill) and its implementor starts. You end when the owner closes you or every ticket is merged or closed. You never build: '
                  'the build starts each ticket\'s implementor, a fresh session briefed only from its issue.\n'
                  + SKILLS_BRIEF +
                  'The design session is batch-grill-me\'s browser mode (ADR 0020, 0021, 0022): grill on a grill-with-ui page in wait '
@@ -85,16 +99,25 @@ PRIMARY_BRIEF = ('You are this idea\'s design session (ADR 0024, 0026): you gril
                  '(a prototype in the real app for UI, a graph or a checked statechart otherwise); when the topic moves between states (a user flow, a lifecycle, retries, a queue, a sync), model it with /statechart from round 1: Today is the current flow, checked, the proposed flow follows the settled answers, a rule that breaks (a red state) becomes a grill question, and the checked chart is the picture (beside the prototype for a UI flow); then a last round that shows the design doc and asks Approve '
                  'spec / Change / Hold. Every task is grilled (ADR 0013): a small one is one round, and you never ask whether to skip the grill. '
                  'As soon as round 1 is on the page, run `bin/dispatch grill-ready <task> --url <url> --session <the grill-with-ui session folder>`: '
-                 'that opens the page in the owner\'s Chrome (through a tunnel from brother-vm). Never wait for the last round to call him. '
+                 'that opens the page in the owner\'s Chrome, served by the one Mac page server at localhost:8765 (ADR 0046: the design session runs on the Mac; no tunnels). Never wait for the last round to call him. '
                  'When the owner approves the spec on the last round, run `bin/dispatch approve <task> grill --answer "Approve spec"`; it is '
                  'refused until that round is on the page, and it records the grill, prototype and spec approvals at once.\n'
+                 'Constraints (ADR 0040): the design doc and every ticket body carry a `## Constraints` section, one line per limit, '
+                 'filter, cap, expiry, redaction or staff-managed control the spec adds, each marked with the owner\'s words that decided '
+                 'it or `proposed`, or `None` when there are none. The Approve spec round shows each proposed line as its own yes/no '
+                 'question; a no is removed before filing. What counts as a constraint is your judgement; approve refuses a design doc '
+                 'without the section.\n'
                  'Ask the owner on the page, never by mail: nobody reads the loop terminal\'s mail, and a question sent there reaches the owner late as a card.\n'
                  '{research}'
                  'The prototype step and its Change answers arrive here as messages from the dispatcher.\n'
                  'For each ticket decide, with judgement (no rule), whether it needs a user-level verification run (when it changes a flow the user sees: '
                  'the repo\'s verify skill, or /create-verification-skill when the repo has none) or a formal model (state machines, concurrency, retries, '
                  'parsers, where a bug is costly: /create-formal-verification-skill or /statechart), and write which and why in the design doc; the '
-                 'implementor runs what the doc names and the review page shows it.\n')
+                 'implementor runs what the doc names and the review page shows it.\n'
+                 'For metric work (a ticket that counts, sums, compares or reports something: orders, money, uplift, holdouts, rates, '
+                 'reports, stats), the design doc\'s test plan lists each metrics invariant that applies and the test that proves it: each '
+                 'event counted once, ids namespaced per source, empty groups reported as zero, dates and periods validated, the answer '
+                 'naming each side (sf#628). An empty arm or a one-sided answer is a design call for the owner on the grill page.\n')
 
 
 IMPLEMENTOR_BRIEF = ('You are this ticket\'s one implementor (ADR 0024), started fresh at build. Everything you know comes from the issue: '
@@ -102,6 +125,13 @@ IMPLEMENTOR_BRIEF = ('You are this ticket\'s one implementor (ADR 0024), started
                      'Every later message for this ticket comes to you, warm or cold: fixes, Send backs, CI failures, folded scope, '
                      'verify. The independent critic is the pi-subagents reviewer on the frozen head, your fresh child (critic-decide decides; one round). You build the review page, '
                      'then the merge gate opens it for the owner. The owner may open this session any time.\n'
+                     'Before critic-decide, check two things the critic\'s rubric makes Must-Fix (ADR 0034): a change that stops writing a '
+                     'file format or stops starting a process ships a fixture of the old on-disk files and a tick test over them; a change '
+                     'that adds or moves a path a message takes between actors (a click, an answer, a reply) has one test from the sender '
+                     'to what the owner sees.\n'
+                     'Constraints (ADR 0040): before you build a limit, filter, cap, expiry, redaction or staff-managed control the issue '
+                     'does not mark with the owner\'s words (a `proposed` line, or one you would add), raise all of them in one batched '
+                     '`bin/dispatch ask` of yes/no lines, once per task, and build the rest meanwhile.\n'
                      'Read first: gh issue view {n} -R {repo} --comments\n')
 
 
@@ -214,7 +244,33 @@ DESIGN_BRIEF = ('Screens: when the PR changes UI files (ship.json ui.globs, else
                 'with no approved prototype goes back to the prototype step.\n')
 
 
-BENCH_BRIEF = ('When the PR changes dispatcher.yaml, a brief (dispatcher/workers.py, classify.py, route.py, fold.py, sdlc/roles/) or GOD\'s '
+METRIC_WORDS = ('count', 'orders', 'money', 'revenue', 'uplift', 'holdout', 'experiment', 'a/b', 'rate', 'conversion',
+                'report', 'stats', 'metric')     # each also matches with a plural s
+
+
+def is_metric_work(task: Task) -> bool:
+    """True when the issue's title or body names metric work (sf#628): one of METRIC_WORDS as a whole word, any case."""
+    return bool(_METRIC_RX.search(f'{task.title}\n{task.body or ""}'))
+
+
+_METRIC_RX = re.compile(r'(?<![\w/])(?:' + '|'.join(re.escape(w) for w in METRIC_WORDS) + r')s?(?![\w/])', re.IGNORECASE)
+
+
+def metrics_line(task: Task, role: str) -> str:
+    return METRICS_BRIEF if role == 'build' and is_metric_work(task) else ''
+
+
+METRICS_BRIEF = ('Metric work (this issue counts, sums, compares or reports something; sf#628, the critic\'s Must-Fix findings on recsys#18): '
+                 'before the first push write one test per invariant that applies, and list them under Invariants in the PR description '
+                 'for the critic:\n'
+                 '1. Count each event once: dedupe per event, and per capability or source when the same order can reach several.\n'
+                 '2. Namespace ids per source: an id you mint never equals a tenant\'s or another source\'s id.\n'
+                 '3. Empty groups still count: an arm, side or period with zero rows is reported as zero, never dropped.\n'
+                 '4. Validate dates and periods: impossible dates refused, a period read from its own first day.\n'
+                 '5. The answer names each side: "no data" only when every side is empty.\n')
+
+
+BENCH_BRIEF = ('When the PR changes dispatcher.yaml, a brief (dispatcher/workers.py, classify.py, route.py, sdlc/roles/) or GOD\'s '
                'SOUL, settings or system prompt, run `bin/dispatch bench compare --task <task>` in the PR checkout before worker_done: it '
                'asks the fixed past decisions in benchmarks/replay.jsonl again at origin/main and at your head and names what the change '
                'broke and fixed (#661). Put its line in the PR body and the state comment; a case it broke is yours to fix or explain.\n')
@@ -224,13 +280,23 @@ REVIEW_PAGE_BRIEF = ('The review page is always built (the review-artifact skill
                      'docs-only; `bin/dispatch worker-done` refuses a build without it. "Review: none" means no critic, never no page.\n')
 
 
+def review_page_line(task: Task) -> str:
+    return '' if selfrun.factory(task.repo) else REVIEW_PAGE_BRIEF
+
+
+def stepmod_self_grill() -> str:
+    from . import steps as stepmod
+    return stepmod.SELF_GRILL
+
+
 def with_task_id(task: Task, text: str) -> str:
     """Every `bin/dispatch` command in a brief names this task. A worker given `<task>` twice ran worker-done with the PR number
     as the task (#2 for issue #1) and its report was lost (acceptance test, 4 Dec 2026)."""
     for slot in ('<owner/repo>#<n>', '<owner/repo#n>', '<task>'):
         text = text.replace(slot, task.id)
+    page = '' if selfrun.factory(task.repo) else ' --review-page <page path>'      # software-factory work builds no review page (8 Dec 2026)
     return text + (f'The task id for every `bin/dispatch` command is {task.id} (the issue, never the PR number). When the PR is up: '
-                   f'`bin/dispatch worker-done {task.id} --role build --pr <PR number> --review-page <page path>`.\n')
+                   f'`bin/dispatch worker-done {task.id} --role build --pr <PR number>{page}`.\n')
 
 
 RESEARCH_BRIEF = ('Research and scouting run as Antigravity sessions on the Mac (owner, 6 Dec 2026), never separate tasks: for each question '
@@ -296,14 +362,19 @@ def brief(task: Task, role: str, step: str, answers: str = '', cold: bool = Fals
         return judge_brief(task, answers)
     role_brief = PRIMARY_BRIEF.replace('{research}', research_line(machine=machine)) + (FIX_BRIEF if task.fix else '') if role in ('grill', 'prototype') else IMPLEMENTOR_BRIEF.format(n=task.number, repo=task.repo) \
         if role in ('build', 'verifier') else ''
+    role_brief += signal_line(task, role)
     return with_skill_paths(with_task_id(task, f'{role_brief + cold_brief(task, step) if cold else ""}'
-            f'{STATE_BRIEF}{ASK_BRIEF}{WAIT_BRIEF}{EVIDENCE_BRIEF if role == "build" else ""}{REVIEW_PAGE_BRIEF if role == "build" else ""}{bench_line(task, role)}{DESIGN_BRIEF if role in ("build", "grill") else ""}{verifier_line(role)}'
+            f'{selfrun.brief(task, role)}{STATE_BRIEF}{ASK_BRIEF}{WAIT_BRIEF}{EVIDENCE_BRIEF if role == "build" else ""}{review_page_line(task) if role == "build" else ""}{bench_line(task, role)}{DESIGN_BRIEF if role in ("build", "grill") else ""}{metrics_line(task, role)}{verifier_line(role)}'
             f'{animation_line() if role in ANIMATION_ROLES else ""}'
             f'Task {task.id}: {task.title}\nStep: {step}. Role: {role}.\n'
             f'Read the issue first: gh issue view {task.number} -R {task.repo}\n'
             f'Owner approvals so far: {", ".join(sorted(task.approvals)) or "none"}.\n'
             f'{role_brief if not cold else ""}{stack_line(task, role)}{conflict_message(task) if role == "build" else ""}'
             f'{feedback.pointers(task.repo)}{answers}'))
+
+
+def signal_line(task: Task, role: str) -> str:
+    return SIGNAL_BRIEF.format(n=task.number) if role == 'build' and getattr(task, 'signal', False) else ''
 
 
 def bench_line(task: Task, role: str) -> str:
@@ -338,9 +409,8 @@ EVIDENCE_BRIEF = ('Build this one ticket the way /implement-spec\'s implementer 
                   'the head) and writes red.json for the review page, which also shows a verification or formal run when there is one. When it fails, fix and run it again.\n')
 
 
-WAIT_BRIEF = ('Before you end a turn to wait on a long run (a test suite or build in bg_run), send one status first: `orca orchestration send '
-              '--type status --subject "Waiting: <what runs>" --body "<what you do when it ends>"`; then end your turn. Without it the '
-              'dispatcher reads the ended turn as a stopped worker.\n')
+# The Waiting rule, one text for task briefs and for the workers GOD starts (god/router/tools.mjs appends it to theirs; sf#877)
+WAIT_BRIEF = (ROOT / 'god' / 'router' / 'wait-rule.md').read_text()
 
 
 STATE_BRIEF = ('At every owner gate and at worker_done, write the state comment on the issue (ADR 0023): `bin/dispatch state <task> --at '
@@ -359,7 +429,9 @@ CRITIC_NUDGE = ('Verify waits on your critic decision and none is recorded for y
 
 CRITIC_CHILD = ('Your critic decision was big, so the PR gets one independent review, and you run it (ADR 0024: one implementor per '
                 'ticket; no separate verify session). Use the pi-subagents reviewer on the frozen head of PR {repo}#{pr}: a fresh child '
-                'with no history of this work (its model is pinned in ~/.pi/agent/settings.json), never an Orca worker. Run `bin/dispatch test-evidence {repo}#{n} '
+                'with no history of this work (its model is pinned in ~/.pi/agent/settings.json), never an Orca worker. When the `subagent` tool is '
+                'not in your session, run `~/Workspace/software-factory/bin/critic-decide --pr {repo}#{pr} --decision big --why "<size and risk>" '
+                '--no-subagent-tool` (and add `--no-subagent-tool` to a later `--fix-of` call) and wait for the queued critic it starts; never improvise a critic with `pi -p` or `claude -p`. Run `bin/dispatch test-evidence {repo}#{n} '
                 '--pr {pr}` first and give the critic the Tests section of ~/Workspace/software-factory/sdlc/roles/review.md as its rubric, with '
                 'the test-evidence.json it wrote (red check, static flags, mutation facts); the code-review skill on both axes (standards, spec) plus that rubric. Fix every Must-Fix it finds in this same session '
                 'and push, then run `~/Workspace/software-factory/bin/critic-decide --pr {repo}#{pr} --fix-of <the head the critic read>`: when '
@@ -380,6 +452,8 @@ def changed(task: Task, step: str) -> str:
     pr = task.artifacts.get('pr')
     if step == 'critic-decide':
         return f'PR #{pr} is up at head {(getattr(task, "head", None) or "?")[:8]} and no critic decision is recorded for it'
+    if step == stepmod_self_grill():
+        return 'software-factory work never waits on the owner (owner, 8 Dec 2026), so no grill page opens for him'
     if step.startswith('verify:'):
         return f'PR #{pr} head is {(getattr(task, "head", None) or "?")[:8]} (patch {step[7:]}), not verified yet, and your critic decision was big'
     move = getattr(task, 'last_move', ())
@@ -394,6 +468,9 @@ def changed(task: Task, step: str) -> str:
         return f'the owner sent it back from the review page: {note or "see the issue"}'
     if to == step and note.startswith('the PR changes UI files'):
         return note
+    if to == step == 'build' and src == 'done' and getattr(task, 'signal', False):
+        prs = str(task.artifacts.get('signal-prs') or '').split(',')[-1]
+        return f'the night watch says the error is still firing on production after PR #{prs} merged; build one more fix on this ticket (a new PR)'
     if step == 'build':
         got = [g for g in ('grill', 'prototype') if g in task.approvals]
         return f'the owner approved the {" and the ".join("spec" if g == "grill" else g for g in got) or "spec"}'
@@ -410,9 +487,11 @@ STEP_TODO = {
 
 CONFLICT_MSG = ('PR #{pr} conflicts with main: {why}\n'
                 'Check out the PR branch, merge origin/main, resolve the conflicts (keep both sides\' intent; regenerate generated files such as '
-                'migration snapshots and journals), run the tests and push. Then run `bin/dispatch worker-done {repo}#{n} --role build --pr {pr} '
-                '--review-page <the review page already recorded>`. A conflict fix is no change (owner, 7 Dec 2026): no critic, no critic-decide, '
-                'no test evidence, no new review page. The owner\'s open page, which says "Updating with main" with Merge off, gets Merge back for '
+                'migration snapshots and journals), run the tests and push. Where the conflict is in code, your change meets another PR\'s: write a '
+                'joint test that runs your change and that PR\'s together (red first when you can) and push it with the fix; worker-done refuses a '
+                'conflict fix in code whose new commits add or change no test (owner, 8 Dec 2026). Then run `bin/dispatch worker-done {repo}#{n} '
+                '--role build --pr {pr} --review-page <the review page already recorded> --repo-dir <the PR branch checkout>`. A conflict fix is '
+                'no change otherwise (owner, 7 Dec 2026): no critic, no critic-decide, no test evidence, no new review page. The owner\'s open page, which says "Updating with main" with Merge off, gets Merge back for '
                 'the new head; his Merge, if he gave it, stands and the new head merges with no new owner page. Conflicts are never the owner\'s: '
                 'do not ask him.\n')
 
@@ -422,7 +501,9 @@ def conflict_message(task: Task) -> str:
     move = tuple(getattr(task, 'last_move', ()) or ())
     if len(move) != 3 or move[1] != 'build' or not move[2].startswith(CONFLICT_NOTE):
         return ''
-    return CONFLICT_MSG.format(repo=task.repo, n=task.number, pr=task.artifacts.get('pr', '<n>'), why=move[2][len(CONFLICT_NOTE):].lstrip(': '))
+    met = (task.artifacts.get('conflict-joins') or '').splitlines()
+    return (CONFLICT_MSG.format(repo=task.repo, n=task.number, pr=task.artifacts.get('pr', '<n>'), why=move[2][len(CONFLICT_NOTE):].lstrip(': '))
+            + (f'Your change meets main here: {"; ".join(met)}. The joint test runs your change and that PR\'s together.\n' if met else ''))
 
 
 def _message(task: Task, step: str, role: str) -> str:
@@ -434,10 +515,12 @@ def _message(task: Task, step: str, role: str) -> str:
         return with_skill_paths(head + CRITIC_NUDGE.format(repo=task.repo, pr=task.artifacts.get('pr', '<n>')))
     if step == 'prototype':
         return with_skill_paths(head + PROTOTYPE_MSG)
+    if step == stepmod_self_grill():
+        return with_skill_paths(head + selfrun.GRILL_BRIEF)
     if step.startswith('verify:'):
         return with_skill_paths(head + CRITIC_CHILD.format(repo=task.repo, pr=task.artifacts.get('pr', '<n>'), n=task.number))
     todo = STEP_TODO.get(step) or f'Do the {role} step; the owner\'s answers are on the issue (gh issue view {task.number} -R {task.repo}).'
-    return head + todo + '\n' + (EVIDENCE_BRIEF + REVIEW_PAGE_BRIEF + bench_line(task, role) + DESIGN_BRIEF if role == 'build' and 'build' not in _told(task) else '') + verifier_line(role)
+    return head + todo + '\n' + signal_line(task, role) + (selfrun.brief(task, role) + EVIDENCE_BRIEF + review_page_line(task) + bench_line(task, role) + DESIGN_BRIEF + metrics_line(task, role) if role == 'build' and 'build' not in _told(task) else '') + verifier_line(role)
 
 
 def _told(task: Task) -> tuple:
@@ -462,11 +545,26 @@ def _caller(cmd) -> list:
     return ['--from', os.environ.get('DISPATCH_ORCA_FROM', 'bot:GOD')]
 
 
+# A machine's Orca runtime that does not answer the Mac (sf#731, ADR 0034): Orca's error codes, never the machine's name
+OUTAGE = re.compile(r'remote_runtime_unavailable|runtime_timeout|Could not connect to the remote Orca runtime|'
+                    r'Remote Orca runtime closed the connection', re.I)
+
+
 def _orca(cmd, machine: str = 'local') -> str:
+    """One Orca call. A call with --environment <m> to a machine already down this tick is not made; one that fails with an outage
+    error marks the machine down (reach.mark_down) and raises MachineDown. The Mac's own Orca failing stays an OrcaError."""
+    from . import reach
+    target = cmd[cmd.index('--environment') + 1] if '--environment' in cmd[:-1] else None
+    if target and target != 'local' and target in reach._down:
+        raise MachineDown(target, f'{target}: its Orca did not answer earlier this tick: {reach._down[target]}')
     full = ['orca', *cmd, *_caller(cmd)]
     done = subprocess.run(full, capture_output=True, text=True, check=False)
     if done.returncode:
-        raise OrcaError(f'{" ".join(full)}: {(done.stderr or done.stdout).strip()}')
+        message = f'{" ".join(full)}: {(done.stderr or done.stdout).strip()}'
+        if target and target != 'local' and OUTAGE.search(message):
+            reach.mark_down(target, (done.stderr or done.stdout).strip(), LOG_STATE)
+            raise MachineDown(target, message)
+        raise OrcaError(message)
     return done.stdout
 
 
@@ -483,6 +581,22 @@ OWN_RUN = re.compile(r'worker_cannot_coordinate_own_run')
 def own_run_refusal(err) -> bool:
     """True when an Orca error is the own-Run refusal: a worker's command reached a step only the dispatcher may run (sf#703)."""
     return bool(OWN_RUN.search(str(err)))
+
+
+NO_TERMINAL = re.compile(r'stable_pane_required|no_active_sender_terminal')
+
+
+def cannot_coordinate(err) -> bool:
+    """True when Orca refused because this process may not coordinate the Run: a worker's own Run (sf#703), or a caller with no live
+    Orca terminal (sf#807: the page server's tick sent --from bot:GOD). Never a fault in the task: the loop does the step next."""
+    return own_run_refusal(err) or bool(NO_TERMINAL.search(str(err)))
+
+
+WORKSPACE_REMOVED = re.compile(r"workspace Dispatch ctx_[0-9a-f]+'s worker ran in was removed")
+
+
+class WorkspaceGone(OrcaError):
+    """Orca refused a message: the worker's workspace was removed (sf#832). The task needs a fresh worker, not a fix issue."""
 
 
 def may_coordinate(run: str) -> bool:
@@ -514,13 +628,86 @@ def _fenced_retry(cmd: list, run) -> str:
     return _orca(cmd)
 
 
-def _send(machine: str, run, args: list) -> None:
+def dispatcher_run(config=None, machine: str = 'local') -> Optional[str]:
+    """The dispatcher Run for a machine: dispatcher.yaml machines.<machine>.run (ADR 0045). The only Run start, resume, send and settle
+    record or bind; never a Run number another machine's Orca reports. None when the config names none or cannot load."""
+    from . import steps as stepmod
+    try:
+        machines = (config or CONFIG or stepmod.load_config()).machines
+    except (stepmod.ConfigError, OSError):
+        return None
+    m = machines.get(machine)
+    return m.run if m else None
+
+
+def this_machine(config=None) -> Optional[str]:
+    """The machine this command runs on: the dispatcher.yaml entry whose host is this host's short name; else local on a Mac (the only
+    Mac is the dispatcher's); None when unknown, so a VM never records itself as local (sf#897: carehub#1279 to #1285)."""
+    import socket
+    from . import steps as stepmod
+    try:
+        machines = (config or CONFIG or stepmod.load_config()).machines
+    except (stepmod.ConfigError, OSError):
+        machines = {}
+    here = socket.gethostname().split('.')[0].lower()
+    for name, m in machines.items():
+        if m.host and m.host.split('.')[0].lower() == here:
+            return name
+    return 'local' if sys.platform == 'darwin' else None
+
+
+@dataclass(frozen=True)
+class MacRecord:
+    """The Mac's own Orca record of a worker (worker-show without --environment)."""
+    run: Optional[str]      # its runId: the Run the Mac knows the worker under
+    machine: str            # its 'server', else 'local'
+
+
+NO_DISPATCH = re.compile(r'dispatch_not_found|worker not found|Worker Dispatch \S+ was not found', re.I)
+RUN_NOT_FOUND = re.compile(r'run_not_found')
+
+
+def mac_record(dispatch: str) -> Optional[MacRecord]:
+    """`orca orchestration worker-show --dispatch <d> --json` on the Mac, never --environment, following handedOnTo. None when the Mac's
+    Orca does not know the worker (a gone worker, ADR 0041); any other Orca error raises."""
+    try:
+        st = status(WorkerRef(dispatch=dispatch, run=None, machine='local', role='', step=''), raw=True)
+    except OrcaError as err:
+        if NO_DISPATCH.search(str(err)) and not isinstance(err, MachineDown):
+            return None
+        raise
+    return MacRecord(run=st.get('runId') or None, machine=st.get('server') or 'local')
+
+
+def _send(machine: str, run, args: list, ref: Optional[WorkerRef] = None) -> Optional[WorkerRef]:
     """Bind the Run on the Mac, then send (ADR 0004), on every machine (sf#625). A VM worker is reached with `send --on <machine>`:
-    send --environment is refused as agent_server_route_refused (acceptance test, 4 Dec 2026), so the Run goes with --run."""
+    send --environment is refused as agent_server_route_refused (acceptance test, 4 Dec 2026), so the Run goes with --run.
+    A bind refused for want of an Orca terminal (stable_pane_required: the review and ask page servers, 8 Dec 2026) is skipped and the
+    send made with --run, which Orca takes: before, every owner comment from a page went "Not sent".
+    A run_not_found on the bind is a wrong record first (ADR 0045, sf#897): the worker is read again from the Mac's own Orca and, when
+    the Mac knows it, its Run (else the dispatcher Run of its machine) is bound and the message goes there; the corrected ref is
+    returned for the caller to record. Once per bind (owner, 8 Dec 2026: "Keep the line"): a second refusal raises. A worker the Mac
+    does not know raises the first error, which the gone-worker rule reads (ADR 0041)."""
+    healed = None
     if run:
-        _bind(run)
+        try:
+            _bind(run)
+        except OrcaError as err:
+            if NO_TERMINAL.search(str(err)) and not isinstance(err, MachineDown):
+                pass        # outside Orca: the send's --run names the Run
+            elif ref is None or isinstance(err, MachineDown) or not RUN_NOT_FOUND.search(str(err)):
+                raise
+            else:
+                mac = mac_record(ref.dispatch)
+                fixed = mac and (mac.run or dispatcher_run(None, mac.machine))
+                if not fixed:
+                    raise
+                _bind(fixed)
+                healed = replace(ref, run=fixed, machine=mac.machine)
+                machine, run = healed.machine, fixed
     on = [] if machine == 'local' else ['--on', machine]
     _fenced_retry(['orchestration', 'send', *on, *args, *(['--run', run] if run else [])], run)
+    return healed
 
 
 def start(task: Task, role: str, step: str, worker, machine: str, run, state: Path, cold: bool = False, why: str = '') -> WorkerRef:
@@ -549,7 +736,25 @@ def start(task: Task, role: str, step: str, worker, machine: str, run, state: Pa
         raise OrcaError(f'worker-start printed no dispatch id: {out.strip()[:200]}')
     _wake('start', task.id, role=role, step=step, why='cold' if cold else (why or 'new'))
     run_id = re.search(r'run_[0-9a-f]+', out)
-    return WorkerRef(dispatch=ctx.group(0), run=run_id.group(0) if run_id else run, machine=machine, role=role, step=step, sent=(step,))
+    ref = WorkerRef(dispatch=ctx.group(0), run=run_id.group(0) if run_id else run, machine=machine, role=role, step=step, sent=(step,))
+    _contain(ref)
+    return ref
+
+
+def _workspace(ref: WorkerRef) -> Optional[str]:
+    """The worker's workspace ('<repo id>::<path>'), or None when Orca does not say."""
+    try:
+        return status(ref).workspace
+    except OrcaError:
+        return None
+
+
+def _contain(ref: WorkerRef) -> None:
+    """ADR 0035 item 4 (sf#796): the new worker's terminals get their 4 GB cap on its machine (Linux; the Mac has the spawn gate).
+    Never fails the start: housekeeping caps it again within 10 minutes."""
+    where = _workspace(ref)
+    if where and not where.startswith('folder:'):
+        contain.cap(ref.machine, workspace=where)
 
 
 @dataclass(frozen=True)
@@ -563,6 +768,8 @@ class Status:
     context_tokens: Optional[int]
     workspace: Optional[str] = None   # '<repo-id>::<path>' or 'folder:<id>'
     state: Optional[str] = None       # Orca's task state: ready, succeeded, failed, stopped (someone ended it), ...
+    liveness: Optional[str] = None    # live, exited (the agent process is gone: no background job of its can wake it), unverifiable
+    progress_at: Optional[float] = None   # its last progress note (progressUpdatedAt), epoch seconds
 
     @property
     def awaiting_agent(self) -> bool:
@@ -580,7 +787,7 @@ def _epoch(value) -> Optional[float]:
         return None
 
 
-def status(ref: WorkerRef) -> Status:
+def status(ref: WorkerRef, raw: bool = False):
     """The worker's state. Each message to a settled worker is a follow-up dispatch, and the old id reads settled and unverifiable,
     so the newest dispatch in the handedOnTo chain is the one that says whether the session is warm (acceptance test, 4 Dec 2026:
     a warm primary thread looked cold and the build step started a new session)."""
@@ -596,13 +803,15 @@ def status(ref: WorkerRef) -> Status:
         if not nxt or nxt == dispatch:
             break
         dispatch = nxt
+    if raw:
+        return d if isinstance(d, dict) else {}
     tokens = d.get('contextTokens')
     return Status(live=d.get('liveness') == 'live', stage=d.get('stage') or '', run=d.get('runId'), terminal=d.get('terminal'),
                   finished_at=_epoch(d.get('finishedAt') or d.get('settledAt')),
-                  context_tokens=tokens if isinstance(tokens, int) else None, workspace=d.get('workspace'), state=d.get('state'))
+                  context_tokens=tokens if isinstance(tokens, int) else None, workspace=d.get('workspace'), state=d.get('state'),
+                  liveness=d.get('liveness'), progress_at=_epoch(d.get('progressUpdatedAt')))
 
 
-REMOTE_DOWN = re.compile(r'remote_runtime_unavailable|Could not connect to the remote Orca runtime', re.I)    # a machine's Orca is down (#727)
 GONE = re.compile(r'not found|no such|unknown|does not exist|consumer_fenced|fenced|gone', re.I)
 
 
@@ -611,6 +820,8 @@ def status_or_gone(ref: WorkerRef) -> Status:
     session (ADR 0023). Any other Orca error still stops the tick."""
     try:
         return status(ref)
+    except MachineDown:
+        raise                   # an outage is never a gone worker (sf#731)
     except OrcaError as err:
         if GONE.search(str(err)):
             return Status(live=False, stage='gone', run=ref.run, terminal=None, finished_at=0.0, context_tokens=None)
@@ -637,19 +848,27 @@ def choose(task: Task, ref: WorkerRef, st: Status, now: float, warm_minutes: int
     return 'fresh'
 
 
-def resume(task: Task, ref: WorkerRef, step: str, role: str, st: Status, state: Path) -> None:
+def resume(task: Task, ref: WorkerRef, step: str, role: str, st: Status, state: Path) -> Optional[WorkerRef]:
     """Bind this caller to the worker's Run, then send. The Run comes first, every time (ADR 0004): a send from a caller bound to
-    another Run is refused as consumer_fenced."""
-    run = ref.run or st.run
+    another Run is refused as consumer_fenced. The Run is the one on record, else the dispatcher Run of the worker's machine; never
+    st.run, which a worker-show --environment <vm> answers with the VM's own Run number (sf#897). Returns the corrected ref when
+    the bind was healed (see _send), for the caller to record."""
+    run = ref.run or dispatcher_run(None, ref.machine)
     if not run:
         raise OrcaError(f'{ref.dispatch} has no Run to bind')
     msgs = Path(state) / 'briefs'
     msgs.mkdir(parents=True, exist_ok=True)
     file = msgs / f'{task.repo.replace("/", "__")}-{task.number}-{ref.role}-{step}-message.md'
     file.write_text(message(task, step, role))
-    _send(ref.machine, run, ['--to', f'dispatch:{ref.dispatch}', '--subject', f'{task.id}: step {step}',
-                             '--body-file', str(file), '--type', 'dispatch'])
+    try:
+        healed = _send(ref.machine, run, ['--to', f'dispatch:{ref.dispatch}', '--subject', f'{task.id}: step {step}',
+                                          '--body-file', str(file), '--type', 'dispatch'], ref)
+    except OrcaError as err:
+        if WORKSPACE_REMOVED.search(str(err)) and not isinstance(err, MachineDown):
+            raise WorkspaceGone(str(err)) from err
+        raise
     _wake('resume', task.id, role=role, step=step, why=changed(task, step)[:200])
+    return healed
 
 
 PROMPTS = re.compile(r'trust|sign[ -]?in|log[ -]?in|authenticat|permission|allow|approve|\(y/n\)|\[y/n\]|press enter|'
@@ -665,23 +884,37 @@ def stuck_prompt(ref: WorkerRef, st: Status) -> Optional[str]:
     return '\n'.join(lines[-8:]) if PROMPTS.search(out) else None
 
 
-def send(ref: WorkerRef, subject: str, body_file: Path, task_id=None) -> None:
-    """Send the worker a message (the reasons its report was bounced): bind its Run first, every time (ADR 0004)."""
-    _send(ref.machine, ref.run, ['--to', f'dispatch:{ref.dispatch}', '--subject', subject, '--body-file', str(body_file)])
+def send(ref: WorkerRef, subject: str, body_file: Path, task_id=None) -> Optional[WorkerRef]:
+    """Send the worker a message (the reasons its report was bounced): bind its Run first, every time (ADR 0004). Returns the corrected ref when the bind was healed (see _send), for the caller to record."""
+    # --type handoff: a send without a type is a status note, which never wakes the worker (7 Dec 2026: a bounced report sat unread)
+    healed = _send(ref.machine, ref.run, ['--to', f'dispatch:{ref.dispatch}', '--subject', subject, '--body-file', str(body_file), '--type', 'handoff'], ref)
     _wake('send', task_id, why=subject[:200])
+    return healed
+
+
+def to_god(task_id: str, body_file: Path) -> None:
+    """A Send the worker could not take goes to GOD's chat, whose SOUL routes it with `god work` (owner, 8 Dec 2026: every Send on an
+    owner page reaches the worker or GOD, never "Not sent")."""
+    body = f'The worker of {task_id} was not reachable, so this comes to you. Route it with `god work`, with these words.\n\n'
+    _orca(['orchestration', 'send', '--to', 'bot:GOD', '--type', 'handoff', '--subject', f'Owner on {task_id}: worker not reachable'[:140],
+           '--body', body + Path(body_file).read_text()])
 
 
 def stop(ref: WorkerRef) -> None:
     """End a worker: a design session whose tickets are all merged or closed (ADR 0026). A VM worker is stopped by the VM's own Orca:
     the Mac's --environment call is refused as session_caller_host_boundary (6 Dec 2026, five closed paino and software-factory
-    sessions on brother-vm stayed live)."""
+    sessions on brother-vm stayed live). Then everything in its workspace ends at once (ADR 0035 item 1, sf#796): Orca stops the
+    agent's terminal, never the servers and daemons the worker detached from it."""
+    where = _workspace(ref)
     if ref.machine == 'local':
         _orca(['orchestration', 'worker-stop', '--dispatch', ref.dispatch])
-        return
-    done = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', ref.machine,
-                           f'orca orchestration worker-stop --dispatch {ref.dispatch} --json'], capture_output=True, text=True, check=False)
-    if done.returncode:
-        raise OrcaError(f'worker-stop {ref.dispatch} on {ref.machine}: {(done.stderr or done.stdout).strip()[:300]}')
+    else:
+        done = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', ref.machine,
+                               f'orca orchestration worker-stop --dispatch {ref.dispatch} --json'], capture_output=True, text=True, check=False)
+        if done.returncode:
+            raise OrcaError(f'worker-stop {ref.dispatch} on {ref.machine}: {(done.stderr or done.stdout).strip()[:300]}')
+    if where and not where.startswith('folder:'):
+        contain.end(ref.machine, where)
 
 
 def reply(message_id: str, text: str) -> None:

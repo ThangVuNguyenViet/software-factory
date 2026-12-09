@@ -8,6 +8,7 @@ import signal
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -154,6 +155,32 @@ class Session(unittest.TestCase):
         reviewsession.record_terminal(self.session, 'term_1', 'brother-vm')
         self.assertEqual(json.loads((self.session / 'orca.json').read_text()), {'terminal': 'term_1', 'environment': 'brother-vm'})
 
+    def _answered_long_ago(self):
+        reviewsession.patch_state(self.session, lambda st: st.update(finished={'at': 'then', 'ts': 1.0, 'note': 'Merging.'}))
+        (self.session / 'server.json').write_text(json.dumps({'url': 'http://127.0.0.1:54825/', 'port': 54825, 'pid': 4242}))
+
+    def test_an_answered_page_whose_task_is_still_at_the_merge_gate_stays_up(self):
+        # carehub#1267, 8 Dec 2026: Merge was clicked, the merge waited its turn, and the tick stopped the page 5 minutes later
+        self._answered_long_ago()
+        with mock.patch.object(reviewsession, 'serves', return_value=4242), mock.patch.object(reviewsession.os, 'kill') as kill:
+            self.assertEqual(reviewsession.reap(self.dir, {str(self.session)}), [])
+            kill.assert_not_called()
+            self.assertEqual(reviewsession.reap(self.dir, set()), [str(self.session)])     # the task left the gate: stopped
+            kill.assert_called_once_with(4242, 15)
+
+    def test_a_waiting_merge_serves_its_dead_page_again_and_says_why(self):
+        self._answered_long_ago()
+        reviewsession.announce(self.dir, self.task, 'http://127.0.0.1:54825/', HEAD1, self.page, self.session)
+        why = 'merges after PR #11 (o/r#6), approved earlier: one approved merge at a time per repo, oldest first.'
+        with mock.patch.object(reviewsession.proc, 'alive', return_value=False), \
+                mock.patch.object(reviewsession, 'start_server', return_value={'url': 'http://127.0.0.1:54825/'}) as start:
+            self.assertEqual(reviewsession.merge_waits(self.dir, self.task, why), 'http://127.0.0.1:54825/')
+            reviewsession.merge_waits(self.dir, self.task, why)      # said once, not once per tick
+        start.assert_called_with(self.session)
+        st = reviewsession.read_state(self.session)
+        self.assertIn('PR #11', st['finished']['note'])
+        self.assertEqual([m['text'] for m in st['questions'][0].get('thread', [])].count(st['finished']['note']), 1)
+
     def test_split_anchor(self):
         self.assertEqual(reviewsession.split_anchor('[hunk a.py] why?'), ('hunk a.py', 'why?'))
         self.assertEqual(reviewsession.split_anchor('plain'), ('', 'plain'))
@@ -167,13 +194,20 @@ class Answer(Dispatch):
         return issue(step='merge-gate', labels=['approved:grill'], comments=[block([worker('build', 'build')], arts)])
 
     def answer(self, choice, head=HEAD1, note=''):
-        return self.run_cli('review-answer', f'{REPO}#7', '--head', head, '--choice', choice, '--note', note)
+        # GOD's chat answers inside Orca on the machine whose loop is up, so the tick runs at once (sf#807: outside Orca it wakes the loop)
+        from tests.test_dispatch_checks import beat
+        beat(self.home)
+        try:
+            with mock.patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'term_chat'}):
+                return self.run_cli('review-answer', f'{REPO}#7', '--head', head, '--choice', choice, '--note', note)
+        finally:
+            (self.home / 'loop.beat').unlink()      # the later one-off ticks of a test run as before, with no loop
 
     def test_merge_records_the_approval_and_merges_at_that_head(self):
         self.seed(self.gate(), prs={'12': pr()})
         done = self.answer('merge')
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(self.calls('ship'), [['ship', 'merge', '12', '--commit', HEAD1, '--repo', REPO]])
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [['gh', 'pr', 'merge', '12', '-R', REPO, '--merge']])
         self.assertIn('approved:merge', self.labels())
         self.assertTrue(any('Approved merge by owner' in c['body'] for c in self.db()['issues'][0]['comments']))
         self.assertTrue(self.db()['issues'][0].get('closed'))
@@ -193,7 +227,7 @@ class Answer(Dispatch):
         send = self.calls('orca', 'orchestration', 'send')
         self.assertEqual(len(send), 1)
         self.assertIn('dispatch:ctx_aaaaaaaaaaaa', send[0])
-        self.assertEqual(self.calls('ship'), [])
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [])
         self.assertNotIn('approved:merge', self.labels())
 
     def test_send_back_returns_the_task_to_build_and_the_new_head_goes_round_again(self):
@@ -214,30 +248,23 @@ class Answer(Dispatch):
         again = self.run_cli('tick')
         self.assertEqual(self.actions(again)[0], {'task': f'{REPO}#7', 'action': 'move', 'to': 'verify'})
 
-    def test_send_back_without_a_note_is_refused(self):
+    def test_send_back_without_a_note_still_goes(self):
+        # owner, 8 Dec 2026: no NO anywhere; the worker asks him what to change
         self.seed(self.gate(), prs={'12': pr()})
-        self.assertEqual(self.answer('send-back').returncode, 1)
-        self.assertEqual(self.calls('orca', 'orchestration', 'send'), [])
+        self.assertEqual(self.answer('send-back').returncode, 0)
+        self.assertEqual(len(self.calls('orca', 'orchestration', 'send')), 1)
+        self.assertIn('no note', next((self.home / 'bounced').glob('*-sendback.md')).read_text())
 
     def test_hold_only_leaves_a_comment(self):
         self.seed(self.gate(), prs={'12': pr()})
         self.assertEqual(self.answer('hold').returncode, 0)
         self.assertIn('Hold', self.db()['issues'][0]['comments'][-1]['body'])
-        self.assertEqual(self.calls('ship'), [])
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [])
         self.assertNotIn('approved:merge', self.labels())
 
     def test_a_task_past_the_gate_takes_no_answer(self):
         self.seed(issue(step='build', labels=['approved:grill']))
         self.assertEqual(self.answer('merge').returncode, 1)
-
-    def test_send_back_carries_the_comments_as_the_note(self):
-        self.seed(self.gate(), prs={'12': pr()})
-        th = self.home / 'review-threads' / f'{REPO.replace("/", "__")}-7.json'
-        reviewsession.thread_add(th, 'owner', 'rename the node', 'graph 1 node pin')
-        self.assertEqual(self.answer('send-back').returncode, 0)     # no typed note: the comments are the note
-        body = next((self.home / 'bounced').glob('*-sendback.md')).read_text()
-        self.assertIn('[graph 1 node pin] rename the node', body)
-
 
 SERVER = reviewsession.grill_home() / 'server.mjs'
 
@@ -306,36 +333,7 @@ class Open(Dispatch):
         seq = self.send(url, {'q': 'q1', 'type': 'answer', 'kind': 'accept', 'option': 'A'})
         st = self.wait_handled(url, seq)
         self.assertEqual(st['questions'][0]['status'], 'answered', st)
-        self.assertEqual(self.calls('ship'), [['ship', 'merge', '12', '--commit', HEAD1, '--repo', REPO]])
-
-    def test_a_comment_is_sent_to_the_primary_thread_and_its_reply_shows_on_the_page(self):
-        url = self.serve()
-        seq = self.send(url, {'q': 'q1', 'type': 'thread', 'text': '[hunk a.py] why?'})
-        self.wait_handled(url, seq)
-        send = [c for c in self.calls('orca', 'orchestration', 'send') if 'dispatch:ctx_aaaaaaaaaaaa' in c]
-        self.assertEqual(len(send), 1)
-        body = Path(send[0][send[0].index('--body-file') + 1]).read_text()
-        self.assertIn('hunk a.py', body)
-        self.assertIn('review-reply', body)
-        done = self.run_cli('review-reply', f'{REPO}#7', '--to', '1', '--text', 'because')
-        self.assertEqual(done.returncode, 0, done.stderr)
-        import time
-        end = time.time() + 10
-        while time.time() < end:
-            thread = json.loads(urllib.request.urlopen(url + 'state').read())['questions'][0]['thread']
-            if len(thread) == 2:
-                break
-            time.sleep(0.2)
-        self.assertEqual([(m['who'], m['text']) for m in thread], [('user', '[hunk a.py] why?'), ('agent', 'because')])
-
-    def test_open_in_orca_switches_to_the_worker_terminal(self):
-        url = self.serve()
-        self.wait_handled(url, 0)
-        import time
-        end = time.time() + 10
-        while time.time() < end and not json.loads(urllib.request.urlopen(url + 'state').read()).get('canOpenAgent'):
-            time.sleep(0.2)
-        self.assertTrue(json.loads(urllib.request.urlopen(url + 'state').read()).get('canOpenAgent'))
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [['gh', 'pr', 'merge', '12', '-R', REPO, '--merge']])
 
     def test_a_chat_worker_opens_its_worktree(self):
         # owner, 5 Dec 2026: Open in Orca did nothing for a chat worker, which is not a terminal

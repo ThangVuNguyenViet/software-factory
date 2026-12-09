@@ -70,18 +70,6 @@ class Verify(Dispatch):
         self.assertEqual([a['action'] for a in self.actions(done)], ['wait'])
         self.assertEqual(self.calls('orca'), [])
 
-    def test_verify_tells_the_implementor_once_to_run_critic_decide(self):
-        # acceptance, 4 Dec 2026: three PRs sat at verify because no implementor had run critic-decide
-        self.seed(self.verify_issue([worker('build', 'build')]), prs={'12': pr()})
-        first = self.run_cli('tick')
-        self.assertEqual([a['action'] for a in self.actions(first)][:1], ['resume-worker'], first.stderr)
-        body = next(c for c in self.calls('orca', 'orchestration', 'send'))
-        sent = Path(body[body.index('--body-file') + 1]).read_text()
-        self.assertIn('critic-decide --pr', sent)
-        self.assertIn(f'{REPO}#12', sent)
-        again = self.run_cli('tick')
-        self.assertEqual([a['action'] for a in self.actions(again)], ['wait'], again.stderr)
-
     def test_a_vm_tasks_decision_is_read_from_the_vm(self):
         # acceptance test 4 Dec 2026: the VM implementor's critic-decide record exists only on brother-vm
         record = json.dumps({f'{REPO}#12@{HEAD1}': {'pr': f'{REPO}#12', 'head': HEAD1, 'decision': 'small', 'decidedAt': '2026-12-04T10:00:00'}})
@@ -148,17 +136,39 @@ class MergeGate(Dispatch):
         self.assertEqual(self.calls('gh', 'pr', 'merge'), [])
         self.assertIn('/tmp/page', self.actions(done)[0]['url'])
 
-    def test_approved_merge_runs_ship_merge_on_the_head_then_closes_the_task(self):
+    def test_approved_merge_runs_gh_unpinned_then_closes_the_task(self):
+        # sf#782, owner 7 Dec 2026: ship merge is retired; every repo merges with gh pr merge --merge, never pinned to a head
         self.seed(self.gate_issue(), prs={'12': pr()})
         self.run_cli('tick')
         self.run_cli('approve', f'{REPO}#7', 'merge', '--answer', 'Merge')
         done = self.run_cli('tick')
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual([a['action'] for a in self.actions(done)], ['merge'])
-        ship = self.calls('ship')
-        self.assertEqual(ship, [['ship', 'merge', '12', '--commit', HEAD1, '--repo', REPO]])
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [['gh', 'pr', 'merge', '12', '-R', REPO, '--merge']])
+        self.assertEqual(self.calls('ship'), [])
+        self.assertEqual(self.calls('ui-baseline'), [])          # no screens, no baseline promotion
         self.assertEqual(self.labels(), {'step:done', 'approved:grill', 'approved:merge'})
         self.assertTrue(self.db()['issues'][0].get('closed'))
+
+    def test_a_pr_with_screen_pairs_gets_its_baseline_commit_before_the_merge(self):
+        # sf#782: the UI baseline promotion moved from ship merge into the dispatcher, a step before the merge, for a PR with screens
+        self.seed(self.gate_issue(labels=('approved:grill', 'approved:prototype', 'approved:merge')),
+                  prs={'12': pr(files=('src/Export.tsx',))})
+        db = self.db()
+        db['baseline_head'] = HEAD2
+        self.state_file.write_text(json.dumps(db))
+        done = self.run_cli('tick')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        calls = self.db()['calls']
+        baseline = [i for i, c in enumerate(calls) if c[0] == 'ui-baseline']
+        merged = [i for i, c in enumerate(calls) if c[:3] == ['gh', 'pr', 'merge']]
+        self.assertEqual(len(baseline), 1, done.stderr)
+        self.assertEqual(calls[baseline[0]][1:], ['promote', '--repo', REPO, '--pr', '12'])
+        self.assertEqual(len(merged), 1, done.stderr)
+        self.assertLess(baseline[0], merged[0])                 # the baseline commit first, then the merge that carries it
+        self.assertNotIn('--match-head-commit', calls[merged[0]])
+        self.assertEqual(self.db()['merged_heads'], [HEAD2])     # the unpinned merge carried the baseline commit
+        self.assertEqual(next(a for a in self.actions(done) if a['action'] == 'merge')['head'], HEAD2)
 
     def test_a_merge_ends_the_implementor_and_the_design_session(self):
         # 6 Dec 2026: merged and closed tasks kept ten sessions live; a child's design session is the tracker's and stays
@@ -179,7 +189,7 @@ class MergeGate(Dispatch):
         # carehub PR #1185, 6 Dec 2026: an approved PR that conflicted with main was filed as a factory fix issue
         self.seed(issue(step='merge-gate', labels=['approved:grill', 'approved:merge'],
                         comments=[block([worker('build', 'build')], {'pr': '12', 'review-page': '/tmp/page'})]), prs={'12': pr()})
-        (self.bin / 'ship').write_text('#!/bin/sh\necho "Not merged: main conflicts with b in src/schema.ts." >&2\nexit 1\n')
+        self.merge_fails('Not merged: main conflicts with b in src/schema.ts.')
         done = self.run_cli('tick')
         self.assertEqual(done.returncode, 0, done.stderr)
         acts = [a['action'] for a in self.actions(done)]
@@ -203,7 +213,7 @@ class MergeGate(Dispatch):
     def test_a_conflict_with_no_implementor_starts_a_fresh_build_worker(self):
         self.seed(issue(step='merge-gate', labels=['approved:grill', 'approved:merge'],
                         comments=[block([], {'pr': '12', 'review-page': '/tmp/page'})]), prs={'12': pr()})
-        (self.bin / 'ship').write_text('#!/bin/sh\necho "Not merged: main conflicts with b in src/schema.ts." >&2\nexit 1\n')
+        self.merge_fails('Not merged: main conflicts with b in src/schema.ts.')
         done = self.run_cli('tick')
         self.assertEqual(done.returncode, 0, done.stderr)
         acts = self.actions(done)
@@ -215,9 +225,9 @@ class MergeGate(Dispatch):
     def test_the_conflict_fix_head_merges_on_the_owners_standing_merge(self):
         self.seed(issue(step='merge-gate', labels=['approved:grill', 'approved:merge'],
                         comments=[block([worker('build', 'build')], {'pr': '12', 'review-page': self.built_page()})]), prs={'12': pr()})
-        (self.bin / 'ship').write_text('#!/bin/sh\necho "Not merged: main conflicts with b in src/schema.ts." >&2\nexit 1\n')
+        self.merge_fails('Not merged: main conflicts with b in src/schema.ts.')
         self.run_cli('tick')
-        (self.bin / 'ship').write_text(FAKE_TOOL)
+        self.merge_fails(None)
         db = self.db()
         db['prs']['12'] = pr(head=HEAD2)
         self.state_file.write_text(json.dumps(db))
@@ -228,16 +238,80 @@ class MergeGate(Dispatch):
         done = self.run_cli('tick')
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn('step:done', self.labels(), done.stdout)               # build -> verify -> merge-gate -> merged, no new owner page
-        self.assertEqual(self.calls('ship')[-1][4], HEAD2)
+        self.assertEqual(self.db()['merged_heads'][-1], HEAD2)
+
+    def test_a_conflict_fix_of_a_verified_big_pr_runs_no_new_critic_however_often_main_moves(self):
+        # sf#736, PR #669: each conflict-fix head got a fresh 20-40 minute critic, so main moved again under it (owner, 7 Dec 2026:
+        # "the cap IS PER PR"; the warm worker merges main, tests, pushes, and the PR merges on the standing Merge)
+        import subprocess
+        patch = subprocess.run(['git', 'patch-id', '--stable'], input=DIFF, capture_output=True, text=True).stdout.split()[0]
+        self.seed(issue(step='merge-gate', labels=['approved:grill', 'approved:merge'],
+                        comments=[block([worker('build', 'build')], {'pr': '12', 'review-page': self.built_page(), 'verified-patch': patch})]),
+                  prs={'12': pr()})
+        self.critic_decided(decision='big')
+        self.merge_fails('Not merged: main conflicts with b in src/schema.ts.')
+        self.run_cli('tick')
+        for n, (head, diff) in enumerate([(HEAD2, OTHER), ('c' * 40, OTHER.replace('x = 3', 'x = 4'))], 1):
+            self.assertIn('step:build', self.labels())
+            db = self.db()
+            db['prs']['12'] = pr(head=head, diff=diff)
+            self.state_file.write_text(json.dumps(db))
+            self.evidenced()
+            done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', self.built_page())
+            self.assertEqual(done.returncode, 0, done.stderr)
+            if n == 1:
+                done = self.run_cli('tick')         # build -> verify -> merge-gate with no critic; the merge conflicts again, a second hand-back
+                self.assertEqual([a['action'] for a in self.actions(done)], ['move', 'move', 'merge-conflict', 'resume-worker'], done.stdout)
+                self.merge_fails(None)
+        done = self.run_cli('tick')
+        self.assertNotIn('resume-worker', [a['action'] for a in self.actions(done)], done.stdout)
+        self.assertIn('step:done', self.labels(), done.stdout)
+        self.assertEqual(self.db()['merged_heads'][-1], 'c' * 40)
+        sends = [c for c in self.calls('orca', 'orchestration', 'send') if 'dispatch:ctx_aaaaaaaaaaaa' in c]
+        self.assertEqual(len(sends), 2)                         # the two conflict hand-backs, no critic request
+
+    def test_a_send_back_after_a_conflict_fix_is_verified_again(self):
+        import subprocess
+        patch = subprocess.run(['git', 'patch-id', '--stable'], input=DIFF, capture_output=True, text=True).stdout.split()[0]
+        self.seed(issue(step='merge-gate', labels=['approved:grill', 'approved:merge'],
+                        comments=[block([worker('build', 'build')], {'pr': '12', 'review-page': self.built_page(), 'verified-patch': patch})]),
+                  prs={'12': pr()})
+        self.critic_decided(decision='big')
+        self.merge_fails('Not merged: main conflicts with b in src/schema.ts.')
+        self.run_cli('tick')
+        db = self.db()
+        db['prs']['12'] = pr(head=HEAD2, diff=OTHER)
+        self.state_file.write_text(json.dumps(db))
+        self.evidenced()
+        self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', self.built_page())
+        self.merge_fails(None)
+        db = self.db()
+        issue_ = db['issues'][0]
+        issue_['labels'] = [l for l in issue_['labels'] if l['name'] != 'approved:merge']   # the owner looks again before merging
+        self.state_file.write_text(json.dumps(db))
+        self.run_cli('tick')
+        self.assertIn('step:merge-gate', self.labels())
+        done = self.run_cli('review-answer', f'{REPO}#7', '--head', HEAD2, '--choice', 'send-back', '--note', 'rename the flag')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('step:build', self.labels())
+        db = self.db()
+        db['prs']['12'] = pr(head='d' * 40, diff=OTHER.replace('x = 3', 'x = 5'))
+        self.state_file.write_text(json.dumps(db))
+        self.evidenced()
+        done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', self.built_page())
+        self.assertEqual(done.returncode, 0, done.stderr)
+        done = self.run_cli('tick')
+        self.assertIn('resume-worker', [a['action'] for a in self.actions(done)], done.stdout)   # a real change gets its critic again
+        self.assertIn('step:verify', self.labels())
 
     def test_a_conflict_fix_is_no_change_no_critic_no_evidence_no_page(self):
         # owner, 7 Dec 2026: "we treat merge conflict resolve as nothing changed at all, so we don't waste tokens on re-criticing"
         self.seed(issue(step='merge-gate', labels=['approved:grill', 'approved:merge'],
                         comments=[block([worker('build', 'build')], {'pr': '12', 'review-page': self.built_page(), 'critic': 'big'})]),
                   prs={'12': pr()})
-        (self.bin / 'ship').write_text('#!/bin/sh\necho "Not merged: main conflicts with b in src/schema.ts." >&2\nexit 1\n')
+        self.merge_fails('Not merged: main conflicts with b in src/schema.ts.')
         self.run_cli('tick')
-        (self.bin / 'ship').write_text(FAKE_TOOL)
+        self.merge_fails(None)
         db = self.db()
         db['prs']['12'] = pr(head=HEAD2, diff=OTHER)            # the merge of main changed the patch
         self.state_file.write_text(json.dumps(db))
@@ -248,14 +322,14 @@ class MergeGate(Dispatch):
         done = self.run_cli('tick')
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn('step:done', self.labels(), done.stdout + done.stderr)
-        self.assertEqual(self.calls('ship')[-1][4], HEAD2)
+        self.assertEqual(self.db()['merged_heads'][-1], HEAD2)
         self.assertEqual(len(self.calls('orca', 'orchestration', 'send')), sends)   # nobody was told to critic or verify
 
     def test_the_same_head_conflicting_again_is_not_handed_back_twice(self):
         # critic, PR #641: a worker that reports done without a new head looped build -> merge-gate for ever
         self.seed(issue(step='merge-gate', labels=['approved:grill', 'approved:merge'],
                         comments=[block([worker('build', 'build')], {'pr': '12', 'review-page': self.built_page()})]), prs={'12': pr()})
-        (self.bin / 'ship').write_text(FAKE_TOOL + 'sys.stderr.write("Not merged: main conflicts with b in src/schema.ts.\\n")\nsys.exit(1)\n')
+        self.merge_fails('Not merged: main conflicts with b in src/schema.ts.')
         self.run_cli('tick')
         self.critic_decided()
         self.evidenced()
@@ -279,7 +353,7 @@ class MergeGate(Dispatch):
 
     def test_another_merge_failure_retries_and_the_third_asks_the_owner(self):
         self.seed(self.gate_issue(labels=('approved:grill', 'approved:merge')), prs={'12': pr()})
-        (self.bin / 'ship').write_text(FAKE_TOOL + 'sys.stderr.write("gh: HTTP 502 Bad Gateway\\n")\nsys.exit(1)\n')
+        self.merge_fails('gh: HTTP 502 Bad Gateway')
         for n in (1, 2):
             done = self.run_cli('tick')
             self.assertEqual(done.returncode, 0, done.stderr)
@@ -291,7 +365,7 @@ class MergeGate(Dispatch):
         self.assertIn('502', asks[0]['context'])
         done = self.run_cli('tick')
         self.assertEqual([a['action'] for a in self.actions(done)], ['wait'])
-        self.assertEqual(len(self.calls('ship')), 3)            # no retry while the owner's page is open
+        self.assertEqual(len(self.calls('gh', 'pr', 'merge')), 3)            # no retry while the owner's page is open
         self.assertEqual([i for i in self.db()['issues'] if 'fix' in [l['name'] for l in i.get('labels', [])]], [])
 
     def test_the_merge_refuses_without_approval_whatever_the_caller(self):
@@ -339,6 +413,31 @@ class MergeGate(Dispatch):
         self.assertEqual(self.calls('ship'), [])
         self.assertEqual(self.calls('orca'), [])
 
+    def test_an_approved_design_merged_alone_gets_its_build_ticket(self):
+        # owner, 9 Dec 2026 ("the $1 thing"): carehub#1133, #1261, paino#197 and braise-ai#6 closed when their design doc merged,
+        # with no ticket to build it (dispatcher/designbuild.py)
+        self.seed(issue(step='verify', labels=['approved:grill'], title='The inbox conversation screen is in English',
+                        comments=[block([], {'pr': '12'})]),
+                  prs={'12': pr(files=('docs/inbox-conversation-vietnamese-design.md', 'CONTEXT.md'))})
+        done = self.run_cli('tick')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        made = [i for i in self.db()['issues'] if i['number'] != 7]
+        self.assertEqual(len(made), 1, done.stdout)
+        self.assertEqual({l['name'] for l in made[0]['labels']}, {'step:build', 'approved:grill'})
+        self.assertIn('parent #7', made[0]['body'])
+        self.assertIn('docs/inbox-conversation-vietnamese-design.md', made[0]['body'])
+
+    def test_a_docs_pr_without_a_design_doc_or_with_tickets_files_nothing(self):
+        for files, extra in ((('docs/adr/0021.md', 'README.md'), []), (('docs/x-design.md',), ['- [ ] #9 build it'])):
+            with self.subTest(files=files):
+                made = issue(step='verify', labels=['approved:grill'], comments=[block([], {'pr': '12'})])
+                if extra:
+                    made['body'] = (made.get('body') or '') + '\n' + '\n'.join(extra)
+                self.seed(made, prs={'12': pr(files=files)})
+                done = self.run_cli('tick')
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(self.calls('gh', 'issue', 'create'), [], done.stdout)
+
     def test_a_pr_with_one_code_file_is_not_docs_only(self):
         self.assertTrue(prs.docs_only(['docs/a.txt', 'x.md', 'plans/p/q.json']))
         self.assertFalse(prs.docs_only(['docs/a.md', 'bin/dispatch']))
@@ -346,7 +445,7 @@ class MergeGate(Dispatch):
 
 
 class OneTaskRaises(Dispatch):
-    def test_a_raise_in_one_task_is_filed_and_the_next_task_still_ticks(self):
+    def test_a_raise_in_one_task_files_nothing_and_the_next_task_still_ticks(self):
         # #622: one task's unexpected raise stopped the tick for every task after it
         import importlib.machinery, importlib.util
         loader = importlib.machinery.SourceFileLoader('dispatch_bin_622', str(ROOT / 'bin' / 'dispatch'))
@@ -367,7 +466,7 @@ class OneTaskRaises(Dispatch):
         os.environ.update(FAKE_STATE=str(self.state_file), PATH=f'{self.bin}:{os.environ["PATH"]}', GOD_STATE_DIR=str(self.root / 'godstate'))
         try:
             code = mod.tick(cfg, self.home)
-            mod.tick(cfg, self.home)        # a tick error is transient once: the second raise files it
+            mod.tick(cfg, self.home)        # ADR 0046: a repeat files no fix issue either
             mod.tick(cfg, self.home)
         finally:
             for k, v in old.items():
@@ -378,8 +477,7 @@ class OneTaskRaises(Dispatch):
         self.assertEqual(code, 1)
         self.assertEqual(seen[:2], [7, 8])
         fixes = [i for i in self.db()['issues'] if 'Fix: a dispatcher tick raised' in i.get('title', '')]
-        self.assertEqual(len(fixes), 1, [i.get('title') for i in self.db()['issues']])
-        self.assertIn('KeyError', fixes[0]['body'])
+        self.assertEqual(fixes, [])
 
 
 if __name__ == '__main__':

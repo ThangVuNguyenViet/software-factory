@@ -11,6 +11,8 @@ import sys
 import time
 from pathlib import Path
 
+from . import proc
+
 EVERY = 60                   # seconds between fast ticks: read the open task issues and act (owner, 4 Dec 2026: tick every minute)
 HOUSEKEEPING_EVERY = 600     # seconds between housekeeping rounds: wt-cap on both machines, the rules sync, wiki lint, doctor
 STALE = 30 * 60              # a heartbeat older than this means the loop is gone or stuck
@@ -19,6 +21,43 @@ RESTARTS = 3                 # ensure-loop restarts within RESTART_WINDOW before
 RESTART_WINDOW = 3600
 WORKSPACE = 'folder:015bac1d-df1b-44e9-9c82-979fdabe88fc'   # GOD's home folder workspace in Orca (DISPATCH_LOOP_WORKSPACE)
 TITLE = 'GOD dispatcher'
+WAKE = 'loop.wake'           # sf#807: written by a process outside Orca; the sleeping loop ticks at once
+
+
+def wake(state: Path) -> None:
+    """sf#807: the loop ticks at once (see nap). Written by a process outside Orca that recorded something the tick carries out."""
+    Path(state).mkdir(parents=True, exist_ok=True)
+    (Path(state) / WAKE).write_text(f'{time.time()} {os.getpid()}\n')
+
+
+SESSION_IDENTITY = ('ORCA_TERMINAL_HANDLE', 'ORCA_AGENT_SESSION_ID', 'ORCA_AGENT_SESSION_SPAWN_TOKEN', 'ORCA_STRUCTURED_SESSION', 'ORCA_PI_STATUS_OWNED', 'ORCA_ENVIRONMENT')
+
+
+def server_env(base=None) -> dict:
+    """This process's environment without the calling Orca session's identity, for every long-lived server it starts: so it speaks as GOD's bot.
+    With the identity, Orca refused its run-use and the owner's ask-page answers never reached their workers (7 to 9 Dec 2026, carehub#1158)."""
+    return {k: v for k, v in (os.environ if base is None else base).items() if k not in SESSION_IDENTITY}
+
+
+def in_orca() -> bool:
+    """Inside an Orca terminal or agent session: Orca lets this process coordinate a Run. Outside (the page server's hook, a shell,
+    launchd) Orca refuses run-use (stable_pane_required), so only the loop ticks (sf#807)."""
+    return bool(os.environ.get('ORCA_TERMINAL_HANDLE') or os.environ.get('ORCA_AGENT_SESSION_ID'))
+
+
+def nap(state: Path, every: int, sleep=time.sleep, clock=time.time, since: float = None) -> None:
+    """Sleep up to `every` seconds in 1-second steps; return early when loop.wake was written after `since` (the round's start, so a
+    click handled while the round's tick ran counts; default: the nap's start) (sf#807)."""
+    start = clock()
+    since = start if since is None else since
+    path = Path(state) / WAKE
+    while clock() - start < every:
+        try:
+            if path.stat().st_mtime >= since:
+                return
+        except OSError:
+            pass
+        sleep(min(1, every - (clock() - start)))
 
 
 def beat_file(state: Path) -> Path:
@@ -58,10 +97,6 @@ def code_root() -> Path:
     return Path(os.environ.get('DISPATCH_CODE_ROOT') or ROOT)
 
 
-def running_code(root: Path = None) -> str:
-    """The commit whose code this process runs: what it loaded (LOADED), else HEAD of the checkout."""
-    root = root or code_root()
-    return LOADED.get(str(root)) or _head(root)
 
 
 def update_code(root: Path = None) -> bool:
@@ -103,7 +138,7 @@ def loop(config, state: Path, tick, every: int = EVERY, rounds: int = 0, mail=No
     own mail (`mail`: a worker's question becomes a page in Chrome, #597), then beats. `failing(text)` is called once when the tick raised
     RAISES times in a row (the loop itself failing is a page, #605)."""
 
-    if not (os.environ.get('ORCA_TERMINAL_HANDLE') or os.environ.get('ORCA_AGENT_SESSION_ID')):
+    if not in_orca():
         print('dispatch loop: not inside an Orca terminal; worker-start would be refused. Use `dispatch ensure-loop`.', file=sys.stderr)
         return 2
     code_root = Path(os.environ.get('DISPATCH_CODE_ROOT') or ROOT)
@@ -112,6 +147,7 @@ def loop(config, state: Path, tick, every: int = EVERY, rounds: int = 0, mail=No
     raised = 0
     last_housekeeping = None
     while True:
+        round_start = time.time()
         for err in bind_runs(config):
             print(f'dispatch loop: {err}', file=sys.stderr, flush=True)
         try:
@@ -132,7 +168,7 @@ def loop(config, state: Path, tick, every: int = EVERY, rounds: int = 0, mail=No
         n += 1
         if rounds and n >= rounds:
             return 0
-        time.sleep(every)
+        nap(state, every, since=round_start)
         if update_code():         # new code or config on main: start again with it (same process id, same Orca terminal)
             print('dispatch loop: main moved; restarting with the new code', file=sys.stderr, flush=True)
             (restart or _reexec)()
@@ -166,9 +202,14 @@ def restarts(state: Path, now: float = None, record: bool = False) -> int:
 
 
 def ensure(state: Path, argv_prefix: list, workspace: str = None) -> dict:
-    """Open an Orca terminal running the loop unless the loop's heartbeat is fresh."""
+    """Open an Orca terminal running the loop unless the loop's heartbeat is fresh, or the loop that wrote it is still alive (a round
+    slower than STALE is a slow loop, not a gone one: on 8 Dec 2026 a loaded Mac made rounds take over 30 minutes and every ensure-loop
+    opened one more loop, three at once, each adding load and fighting for the tick lock)."""
     if fresh(state):
         return {'action': 'ensure-loop', 'running': True}
+    pid = beat_pid(state)
+    if pid and proc.alive(pid):
+        return {'action': 'ensure-loop', 'running': True, 'slow': True, 'pid': pid}
     cmd = ' '.join(_quote(a) for a in [*argv_prefix, 'loop'])
     log = Path(state) / 'loop.log'
     full = ['orca', 'terminal', 'create', '--worktree', workspace or os.environ.get('DISPATCH_LOOP_WORKSPACE', WORKSPACE),
@@ -182,6 +223,15 @@ def ensure(state: Path, argv_prefix: list, workspace: str = None) -> dict:
     except (ValueError, KeyError, TypeError):
         handle = None
     return {'action': 'ensure-loop', 'started': True, 'terminal': handle, 'restarts': restarts(state, record=True)}
+
+
+def beat_pid(state: Path):
+    """The pid of the loop that wrote the heartbeat, or None (a 'starting' beat, no beat)."""
+    try:
+        got = beat_file(state).read_text().split()[1]
+        return int(got)
+    except (OSError, ValueError, IndexError):
+        return None
 
 
 def _quote(a: str) -> str:

@@ -1,120 +1,80 @@
-"""#652: every state comment carries the writing session's Spend line (tokens and Pi's own USD figure, from its session log), and a task
-whose spend since the owner's last reset reaches max_spend_usd stops for the owner, the same way max_rework does (Warp's circuit breaker)."""
-
+"""Where the tokens went (owner, 7 Dec 2026): every session on every machine, attributed by cwd, with flags."""
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
-from dispatcher import ledger, metrics, steps  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from dispatcher import spend  # noqa: E402
 
-CONFIG = steps.parse({'steps': [{'name': 'grill', 'kind': 'owner-gate', 'gate': 'grill', 'next': 'build'},
-                                {'name': 'build', 'kind': 'worker', 'role': 'build', 'requires': ['issue-spec'], 'next': 'done'}],
-                      'max_spend_usd': 20})
-
-
-def spend(session, usd):
-    return {'body': f'<!-- dispatch:state -->\nState at worker-done, 2026-12-06.\nDecided: x\nDone: y\nNext: z\n'
-                    f'Spend: session {session} on vm (pi claude-opus-5-5): 1,000 tokens, ${usd:.2f} in this session so far.'}
+REPOS = ['acme/app', 'acme/factory']
+WT = '/Users/o/Workspace/app/worktrees/app/app-{n}-{role}'
+H = '2026-12-07T{:02d}'
+T0 = spend.hour_epoch(H.format(0))
 
 
-def task(*comments):
-    return ledger.parse_task('a/b', {'number': 7, 'title': 'T', 'body': 'the spec', 'labels': [{'name': 'step:build'}, {'name': 'approved:grill'}],
-                                     'comments': list(comments)}, CONFIG)
+def row(cwd, hours, wakes=None, machine='local'):
+    return {'cwd': cwd, 'machine': machine, 'file': cwd + '.jsonl', 'hours': hours, 'wakes': wakes or {}}
 
 
-class SpendCap(unittest.TestCase):
-    def test_the_config_reads_the_cap(self):
-        self.assertEqual(CONFIG.max_spend_usd, 20)
-        self.assertEqual(steps.parse({'steps': [{'name': 'a', 'kind': 'owner-gate', 'gate': 'grill', 'next': 'done'}]}).max_spend_usd, 0)
+class Summary(unittest.TestCase):
+    def test_spend_is_split_by_task_role_bot_and_chat_and_what_reached_a_merge(self):
+        rows = [row(WT.format(n=3, role='build'), {H.format(1): {'claude-opus-5-5': [10.0, 50, 9000]}}, {H.format(1): 2}),
+                row(WT.format(n=3, role='retro'), {H.format(2): {'claude-sonnet-5-5': [0.3, 8, 2000]}}, {H.format(2): 1}, 'brother-vm'),
+                row(WT.format(n=4, role='build'), {H.format(2): {'claude-opus-5-5': [6.0, 30, 5000]}}),
+                row('/Users/o/.orca/bots/god', {H.format(3): {'claude-haiku-5-5': [1.0, 90, 100]}}),
+                row('/Users/o', {H.format(3): {'claude-opus-5-5': [20.0, 70, 7000]}}),
+                row(WT.format(n=5, role='build'), {'2026-12-05T01': {'claude-opus-5-5': [99.0, 1, 1]}})]      # before the window
+        s = spend.summarize(rows, T0, T0 + 86400, REPOS, merged=['acme/app#3'])
+        self.assertEqual(s['total'], 37.3)
+        self.assertEqual((s['reached_merge'], s['tasks_not_merged'], s['no_task']), (10.3, 6.0, 21.0))
+        self.assertEqual((s['merged_prs'], s['per_merged_pr']), (1, 10.3))
+        self.assertEqual(s['by_model'], {'opus': 36.0, 'haiku': 1.0, 'sonnet': 0.3})
+        self.assertEqual(s['by_kind'], {'interactive': 20.0, 'task': 16.3, 'bot': 1.0})
+        self.assertEqual(s['by_role']['god'], 1.0)
+        self.assertEqual(s['by_machine'], {'local': 37.0, 'brother-vm': 0.3})
+        self.assertEqual(s['by_repo'], {'acme/app': 16.3})
+        self.assertEqual(s['top_tasks'][0]['task'], 'acme/app#3')
 
-    def test_the_latest_figure_of_each_session_adds_up(self):
-        self.assertEqual(task(spend('s1', 5), spend('s2', 8), spend('s2', 14)).spend_usd, 19.0)
+    def test_a_worker_woken_many_times_and_spend_after_close_are_flagged(self):
+        rows = [row(WT.format(n=7, role='build'), {H.format(h): {'claude-opus-5-5': [1.0, 5, 10]} for h in range(1, 6)},
+                    {H.format(h): 2 for h in range(1, 6)}),
+                row(WT.format(n=8, role='critic'), {H.format(1): {'claude-opus-5-5': [2.0, 5, 10]}}, {H.format(1): 1})]
+        s = spend.summarize(rows, T0, T0 + 86400, REPOS, closed={'acme/app#7': T0 + 3600})
+        self.assertEqual([(w['task'], w['wakes']) for w in s['many_wakes']], [('acme/app#7', 10)])
+        self.assertEqual(s['after_close'], {'acme/app#7': 4.0})      # hours 2 to 5 start an hour or more after it closed at 01:00
 
-    def test_a_task_over_the_cap_stops_for_the_owner(self):
-        act = steps.next_action(task(spend('s1', 5), spend('s2', 16)), CONFIG)
-        self.assertIsInstance(act, steps.StopTask)
-        self.assertEqual(act.reasons, ('spend: $21.00 since the last reset, over the $20 cap',))
-        # the owner's reset starts the spend again: $14 since the reset
-        self.assertNotIsInstance(steps.next_action(task(spend('s1', 5), spend('s2', 16), {'body': ledger.RESET}, spend('s2', 30)), CONFIG),
-                                 steps.StopTask)
-        # no cap, no stop
-        config = steps.parse({'steps': [{'name': 'build', 'kind': 'worker', 'role': 'build', 'next': 'done'}]})
-        t = ledger.parse_task('a/b', {'number': 7, 'title': 'T', 'body': 'x', 'labels': [{'name': 'step:build'}], 'comments': [spend('s1', 500)]}, config)
-        self.assertNotIsInstance(steps.next_action(t, config), steps.StopTask)
-
-
-class SpendLine(unittest.TestCase):
-    def test_the_line_from_a_pi_session_log(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / '2026-12-06T07-17-30-545Z_abc.jsonl'
-            usage = {'input': 100, 'output': 400, 'cacheRead': 1000, 'cacheWrite': 0, 'totalTokens': 1500, 'cost': {'total': 0.25}}
-            path.write_text('\n'.join(json.dumps(e) for e in [
-                {'type': 'session', 'id': 'abc'},
-                {'type': 'message', 'id': 'm1', 'message': {'role': 'assistant', 'model': 'claude-opus-5-5', 'provider': 'anthropic', 'usage': usage}},
-                {'type': 'message', 'id': 'm1', 'message': {'role': 'assistant', 'model': 'claude-opus-5-5', 'provider': 'anthropic', 'usage': usage}},
-            ]) + '\n')
-            self.assertEqual(metrics.spend_line(path, 'brother-vm'),
-                             'Spend: session abc on brother-vm (pi claude-opus-5-5): 1,500 tokens, $0.25 in this session so far.')
-        self.assertEqual(metrics.spend_line(None, 'mac'), '')       # no session file, no line
-
-    def test_the_line_round_trips_through_task_facts(self):
-        line = 'Spend: session abc on brother-vm (pi claude-opus-5-5): 1,500 tokens, $0.25 in this session so far.'
-        self.assertEqual(metrics.parse_spend(line), [('abc', 'brother-vm', 'pi claude-opus-5-5', 1500, 0.25)])
+    def test_an_unreachable_machine_gives_no_rows(self):
+        def run(*_a, **_k):
+            return subprocess.CompletedProcess([], 255, '', 'ssh: connect to host my-pc: Operation timed out')
+        self.assertEqual(spend.read_machine('my-pc', 0, run), [])
 
 
-class ClaudeCodeSpend(unittest.TestCase):
-    """#662: a Claude Code session writes its Spend line too, from its own transcript (CLAUDE_CODE_SESSION_ID, under the config dir's
-    projects/), priced per model with Pi's table (USD per million tokens: Opus 5.5 4 in, 20 out, 0.2 cache read, 5 cache write for 5
-    minutes; a one-hour cache write is twice the input price). Worked by hand: Opus $0.066 + $0.02, Sonnet $0.014, Haiku (a subagent) $0.01."""
-
-    def test_the_line_from_a_claude_code_transcript(self):
-        def assistant(mid, model, out, inp=0, read=0, write5=0, write1h=0):
-            return {'type': 'assistant', 'sessionId': 'c1', 'message': {'id': mid, 'model': model, 'role': 'assistant', 'usage': {
-                'input_tokens': inp, 'output_tokens': out, 'cache_read_input_tokens': read, 'cache_creation_input_tokens': write5 + write1h,
-                'cache_creation': {'ephemeral_5m_input_tokens': write5, 'ephemeral_1h_input_tokens': write1h}}}}
-        with tempfile.TemporaryDirectory() as tmp:
-            folder = Path(tmp) / 'projects' / '-home-me-repo'
-            (folder / 'c1' / 'subagents').mkdir(parents=True)
-            m1 = assistant('m1', 'claude-opus-5-5', 2000, inp=1000, read=10000, write5=4000)
-            (folder / 'c1.jsonl').write_text('\n'.join(json.dumps(e) for e in [
-                {'type': 'user', 'sessionId': 'c1', 'message': {'role': 'user', 'content': 'go'}},
-                m1, m1,                                                       # one reply logged once per content block: counted once
-                assistant('m2', 'claude-opus-5-5', 1000),
-                assistant('m3', 'claude-sonnet-5-5', 1000, write1h=1000),
-                assistant('m0', '<synthetic>', 0),
-            ]) + '\n')
-            (folder / 'c1' / 'subagents' / 'agent-a.jsonl').write_text(json.dumps(assistant('m4', 'claude-haiku-5-5', 20000)) + '\n')
-            env = {'CLAUDECODE': '1', 'CLAUDE_CODE_SESSION_ID': 'c1', 'CLAUDE_CONFIG_DIR': tmp, 'HOME': tmp}
-            self.assertEqual(metrics.session_spend(env, 'mac'),
-                             'Spend: session c1 on mac (claude-code claude-opus-5-5): 40,000 tokens, $0.11 in this session so far.')
-            self.assertEqual(metrics.session_spend({**env, 'CLAUDE_CODE_SESSION_ID': 'gone'}, 'mac'), '')   # no transcript, no line
-        self.assertEqual(metrics.session_spend({}, 'mac'), '')
-
-    def test_each_model_has_its_own_price(self):
-        # critic, PR #669: Haiku 4.5 is $1 in, $5 out per million in Pi's table, ten times Haiku 5.5; found under ~/.claude-x without
-        # CLAUDE_CONFIG_DIR
-        with tempfile.TemporaryDirectory() as tmp:
-            folder = Path(tmp) / '.claude-x' / 'projects' / '-repo'
-            folder.mkdir(parents=True)
-            folder.joinpath('h1.jsonl').write_text(json.dumps({'type': 'assistant', 'message': {
-                'id': 'm1', 'model': 'claude-haiku-4-5-20251001', 'usage': {'input_tokens': 10000, 'output_tokens': 2000}}}) + '\n')
-            self.assertEqual(metrics.session_spend({'CLAUDE_CODE_SESSION_ID': 'h1', 'HOME': tmp}, 'mac'),
-                             'Spend: session h1 on mac (claude-code claude-haiku-4-5-20251001): 12,000 tokens, $0.02 in this session so far.')
-
-    def test_a_pi_session_still_writes_its_own_line(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / 'x_abc.jsonl'
-            usage = {'input': 100, 'output': 400, 'cacheRead': 0, 'cacheWrite': 0, 'totalTokens': 500, 'cost': {'total': 0.5}}
-            path.write_text('\n'.join(json.dumps(e) for e in [
-                {'type': 'session', 'id': 'abc'},
-                {'type': 'message', 'id': 'm1', 'message': {'role': 'assistant', 'model': 'claude-opus-5-5', 'provider': 'anthropic', 'usage': usage}},
-            ]) + '\n')
-            self.assertEqual(metrics.session_spend({'PI_SESSION_FILE': str(path), 'CLAUDECODE': '1', 'CLAUDE_CODE_SESSION_ID': 'c1'}, 'vm'),
-                             'Spend: session abc on vm (pi claude-opus-5-5): 500 tokens, $0.50 in this session so far.')
+class Scanner(unittest.TestCase):
+    def test_it_reads_each_session_by_hour_and_rereads_only_a_file_that_grew(self):
+        with tempfile.TemporaryDirectory() as home:
+            d = Path(home, '.pi/agent/sessions/x')
+            d.mkdir(parents=True)
+            f = d / 's.jsonl'
+            lines = [{'type': 'session', 'cwd': WT.format(n=3, role='build')},
+                     {'timestamp': '2026-12-07T01:05:00Z', 'message': {'role': 'user', 'content': 'brief'}},
+                     {'timestamp': '2026-12-07T01:06:00Z', 'message': {'role': 'assistant', 'model': 'claude-opus-5-5',
+                                                                         'usage': {'output': 40, 'cost': {'total': 0.5}}}}]
+            f.write_text('\n'.join(json.dumps(x) for x in lines) + '\n')
+            env = dict(os.environ, HOME=home)
+            scan = lambda: json.loads(subprocess.run([sys.executable, str(spend.SCANNER), '0'], env=env, capture_output=True,      # noqa: E731
+                                                     text=True, check=True).stdout)
+            got = scan()
+            self.assertEqual(got[0]['cwd'], WT.format(n=3, role='build'))
+            self.assertEqual(got[0]['hours'], {'2026-12-07T01': {'claude-opus-5-5': [0.5, 1, 40]}})
+            self.assertEqual(got[0]['wakes'], {'2026-12-07T01': 1})
+            with open(f, 'a') as fh:
+                fh.write(json.dumps({'timestamp': '2026-12-07T02:00:00Z', 'message': {'role': 'user', 'content': 'resume'}}) + '\n')
+            self.assertEqual(scan()[0]['wakes'], {'2026-12-07T01': 1, '2026-12-07T02': 1})
+            self.assertTrue(Path(home, '.cache/session-spend.json').is_file())
 
 
 if __name__ == '__main__':

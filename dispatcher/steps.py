@@ -9,9 +9,10 @@ from typing import Optional, Tuple
 
 import yaml
 
-from . import fmt
+from . import fmt, selfrun
 
 DESIGN_ROLES = ('grill', 'prototype')     # the design session's roles (ADR 0024)
+SELF_GRILL = 'self-grill'      # the message that tells a software-factory design session to answer its own grill (owner, 8 Dec 2026)
 
 GATES = ('grill', 'prototype', 'merge')          # the three owner gates (ADR 0001)
 REQUIRES = ('issue-spec', 'pr', 'preview-link', 'review-page', 'grill-page')
@@ -50,8 +51,10 @@ class Step:
 class Machine:
     run: Optional[str] = None       # the dispatcher Run for this machine (run_...)
     max_workers: Optional[int] = None    # no worker-count cap; the spawn gate (RAM, CPU, disk) decides (owner, 6 Dec 2026)
-    gate: Optional[str] = None      # spawn gate script; default $GOD_SPAWN_GATE or GOD's home
+    gate: Optional[str] = None      # spawn gate script; default $GOD_SPAWN_GATE or libexec/spawn-gate.sh
     wt_cap: Tuple[str, ...] = ()    # repo checkouts on this machine that `wt-cap` cleans each tick (merged, pushed, clean worktrees only)
+    host: Optional[str] = None      # its hostname (`hostname`, short): how a command running there knows its machine name (ADR 0045)
+    home: Optional[str] = None      # its $HOME: a session path under it is on this machine (dispatcher/sessionhost.py, item 373)
 
 
 @dataclass(frozen=True)
@@ -87,9 +90,9 @@ class Config:
     warm_minutes: int = 60            # ADR 0014: resume a non-primary worker finished less than this long ago
     small_context_tokens: int = 50000  # ... or whose context is under this
     format: fmt.Limits = fmt.Limits()
-    retro_sample: int = 0             # #561: one merged task in this many gets a retro (0 = none); friction always does
-    judge_sample: int = 0             # #660: one merged task in this many gets the judge (0 = none)
+    hold: Tuple[str, ...] = ()        # ADR 0046: repos whose tasks the tick leaves alone (no worker, page or issue)
     sync: Tuple[str, ...] = ()        # #578: paths the Mac copies to every other machine on each tick (dispatcher/sync.py)
+    sweep_allow: Tuple[str, ...] = ()  # ADR 0035 item 11: regexes on a command line the sweep never ends (dispatcher/reap.py)
 
     @property
     def home_repo(self) -> str:
@@ -179,13 +182,14 @@ def parse(data: dict) -> Config:
     roles = {role: parse_worker(own, worker, f'worker.roles.{role}') for role, own in per_role.items()}
     return Config(repos=tuple(data.get('repos') or ()), steps=tuple(steps), worker=worker, roles=roles,
                   machines={m: Machine(run=(v or {}).get('run'), max_workers=(v or {}).get('max_workers'), gate=(v or {}).get('gate'),
-                                         wt_cap=tuple((v or {}).get('wt_cap') or ()))
+                                         wt_cap=tuple((v or {}).get('wt_cap') or ()), host=(v or {}).get('host'),
+                                         home=(v or {}).get('home'))
                             for m, v in machines.items()},
                   warm_minutes=(data.get('resume') or {}).get('warm_minutes', 60),
                   small_context_tokens=(data.get('resume') or {}).get('small_context_tokens', 50000),
                   format=fmt.Limits.from_dict(data.get('format')), max_rework=max_rework, max_spend_usd=max_spend, sync=tuple(data.get('sync') or ()),
-                  retro_sample=int((data.get('retro') or {}).get('sample', 0)),
-                  judge_sample=int((data.get('judge') or {}).get('sample', 0)))
+                  hold=tuple(data.get('hold') or ()),
+                  sweep_allow=tuple(str(a) for a in (data.get('sweep') or {}).get('allow') or ()))
 
 
 def load_config(path=None) -> Config:
@@ -293,6 +297,12 @@ def next_action(task, config: Config, now: float = 0.0):
             if step.gate == 'merge':
                 return Wait('merge needs pr') if not met(task, 'pr') else Merge('approved:merge')
             return Move(resolve_next(config, step, task.ui), f'{step.gate} approved')
+        if selfrun.factory(task.repo):        # owner, 8 Dec 2026: software-factory work never opens an owner page
+            if step.gate == 'grill' and task.design is None:
+                return StartWorker('grill', step.name)
+            if step.gate == 'grill' and met(task, 'grill-page') and SELF_GRILL not in task.design.sent:
+                return ResumeWorker(task.design, SELF_GRILL, 'grill')     # a session that opened a page answers it itself
+            return Wait(selfrun.gate_wait(task, step.gate))
         if missing:
             return Wait(f'{step.name} needs {", ".join(missing)}')
         if step.gate == 'grill' and task.design is None:
@@ -321,7 +331,8 @@ def _verify(task, config: Config, step: Step):
     """One primary thread per task (ADR 0019, owner 5 Dec 2026: "a bunch of sessions" per task): verify never starts a session of its own.
     The implementor's critic-decide decides whether verify runs; for a big PR the primary thread runs the independent critic as its child
     (a fresh subagent or child worker on the frozen head), fixes the Must-Fix and reports `worker-done --role verifier`, which records the
-    patch it verified. A changed patch is verified again (ADR 0005)."""
+    patch it verified. A changed patch is verified again (ADR 0005), except a conflict fix of a verified PR: one critic per PR (owner,
+    7 Dec 2026, sf#736: "the cap IS PER PR"), so the warm worker's merge of main gets no new critic and the PR merges on the standing Merge."""
     primary = task.implementor
     if task.artifacts.get('conflict-fix'):     # owner, 7 Dec 2026: a merge-conflict fix is no change; it was verified before the Merge
         return Move(resolve_next(config, step, task.ui), 'conflict fix: nothing changed, no critic')

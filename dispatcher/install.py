@@ -1,7 +1,8 @@
 """#596: one install for every machine and repo. `bin/sf-install` makes this machine match what software-factory expects; the tick runs it
 with --check on every machine in dispatcher.yaml and fixes drift (like dispatcher/sync.py); `dispatch doctor` shows what differs. No model call.
 
-Per machine: Pi extensions (symlinks from ~/.pi/agent/extensions into hooks/pi), the Claude Code git-guardrail hook in ~/.claude/settings.json,
+Per machine: Pi extensions (symlinks from ~/.pi/agent/extensions into hooks/pi), Pi's Claude models under the one name anthropic/, the Claude Code git-guardrail hook in ~/.claude/settings.json,
+the sweep's timer (ADR 0035: a systemd user timer or a launchd agent running `dispatch sweep`),
 ~/AGENTS.md and the skills present (copied by dispatcher/sync.py, not here).
 Per repo in dispatcher.yaml (the machine's checkout, ~/Workspace/<name>): the AGENTS.md SDLC block (reported only: it is fixed by the
 sdlc-sync PR, ADR 0018), a test's throwaway author `t <t@t>` in the clone's own .git/config (sf#768, removed), hooks/pre-push and hooks/prepare-commit-msg (#662: marks agent commits), /worktrees/ in .git/info/exclude, Orca worktree base <repo>/worktrees (orca project setup-update).
@@ -35,7 +36,7 @@ f="${{SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}}/hooks/prepare-commit-
 exit 0
 '''
 HOOKS = (('pre-push', PRE_PUSH_MARK, PRE_PUSH), ('prepare-commit-msg', COMMIT_MARK, COMMIT_HOOK))
-TEST_EMAIL = 't@t'      # the tests' throwaway author (tests/test_ship_merge.py and others); never a real clone's
+TEST_EMAIL = 't@t'      # the tests' throwaway author (tests/test_git_guards.py and others); never a real clone's
 
 Item = Tuple[str, str, Optional[Callable[[], None]]]     # (what, why it differs, fix or None when it cannot be fixed here)
 
@@ -127,6 +128,39 @@ def subagent_items() -> List[Item]:
     return [('pi subagent models', f'{", ".join(wrong)} not pinned in {path}', fix)]
 
 
+def subagent_package_items() -> List[Item]:
+    """npm:pi-subagents is in Pi's packages on every machine (ADR 0034): without it a worker has no reviewer tool for its critic. Pi
+    installs a configured package on its next start; the other packages and settings are kept."""
+    from . import doctor
+    path = doctor.pi_settings()
+    if doctor.reviewer_tool_installed(path):
+        return []
+    try:
+        json.loads(path.read_text() or '{}') if path.exists() else {}
+    except ValueError as err:
+        return [('pi reviewer tool', f'{path} is not JSON ({err})', None)]
+
+    def fix():
+        d = json.loads(path.read_text() or '{}') if path.exists() else {}
+        d['packages'] = [*(d.get('packages') or []), doctor.REVIEWER_PACKAGE]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(d, indent=2) + '\n')
+    return [('pi reviewer tool', doctor.REVIEWER_MISSING, fix)]
+
+
+def pi_provider_items(sf: Path) -> List[Item]:
+    """Pi names Claude models one way, anthropic/ (owner, 9 Dec 2026); pi/one-provider says what differs and fixes it."""
+    tool = [sys.executable, str(sf / 'pi' / 'one-provider')]
+    done = subprocess.run([*tool, '--check'], capture_output=True, text=True, check=False) if Path(tool[1]).exists() else None
+    if not done or not done.returncode:
+        return []
+
+    def fix():
+        if subprocess.run(tool, capture_output=True, check=False).returncode != 1 or subprocess.run([*tool, '--check'], capture_output=True, check=False).returncode:
+            raise RuntimeError(f'{tool[1]} left drift; run it by hand to see why')
+    return [('pi providers', '; '.join((done.stdout or done.stderr).split('\n')).strip('; ')[:400], fix)]
+
+
 DREAM_NAME = 'GOD dream'
 
 
@@ -144,14 +178,8 @@ def dream_command() -> list:
             '--prompt', f'Run `{dispatch} dream --brief` and do exactly what it prints. Open no PR.', '--enabled', '--json']
 
 
-# Retired (owner, 6 Dec 2026: it posted a "nudge: needs-you sync" line into GOD's chat every minute something changed). The sync runs in
-# GOD's router extension on a file watch (god/extensions/god-router.ts watchNeedsYou); a leftover automation of this name is removed.
-RETIRED = ('GOD needs-you sync',)
-
-
 def automation_items() -> List[Item]:
-    """On the Mac only (GOD's home is there): the nightly dream exists, once; a retired automation (RETIRED) does not, and the router
-    extension GOD runs carries the Needs-you watch that replaced it."""
+    """On the Mac only (GOD's home is there): the nightly dream exists, once, and the router extension GOD runs carries the Needs-you watch."""
     god = Path(os.environ.get('GOD_HOME') or '~/.orca/bots/god').expanduser()
     if not (god / '.pi' / 'extensions' / 'god-router.ts').exists():     # GOD's chat lives here (the Mac); brother-vm keeps only state
         return []
@@ -161,12 +189,6 @@ def automation_items() -> List[Item]:
     except (ValueError, AttributeError):
         return [('orca automation GOD dream', f'cannot list automations ({(done.stderr or done.stdout).strip()[:120]})', None)]
     out: List[Item] = []
-    for found in [a for a in listed if a.get('name') in RETIRED]:
-        def remove(found=found):
-            done = subprocess.run(['orca', 'automations', 'remove', '--id', str(found.get('id'))], capture_output=True, text=True, check=False)
-            if done.returncode:
-                raise RuntimeError((done.stderr or done.stdout).strip()[-300:])
-        out.append((f'orca automation {found.get("name")}', 'retired (it posted messages into GOD\'s chat; the router extension watches instead)', remove))
     if 'watchNeedsYou' not in (god / '.pi' / 'extensions' / 'god-router.ts').read_text():
         out.append(("GOD's router extension", 'has no Needs-you watch (run libexec/god-install, then start a new GOD chat session)', None))
     for name, why, command in ((DREAM_NAME, "nightly feedback into GOD's wiki", dream_command),):
@@ -187,7 +209,7 @@ def automation_items() -> List[Item]:
 
 GOD_FILES = {'SOUL.md': 'SOUL.md', 'SYSTEM.md': '.pi/SYSTEM.md', 'settings.json': '.pi/settings.json',
              'extensions/god-router.ts': '.pi/extensions/god-router.ts', 'router/core.mjs': '.pi/router/core.mjs',
-             'router/tools.mjs': '.pi/router/tools.mjs'}     # libexec/god-install's FILES
+             'router/tools.mjs': '.pi/router/tools.mjs', 'router/wait-rule.md': '.pi/router/wait-rule.md'}     # libexec/god-install's FILES
 
 
 def god_items(sf: Path) -> List[Item]:
@@ -206,6 +228,161 @@ def god_items(sf: Path) -> List[Item]:
         if done.returncode:
             raise RuntimeError((done.stderr or done.stdout).strip()[-300:])
     return [("GOD's home", f'differs from god/ in the repo: {", ".join(stale)}', fix)]
+
+
+OPENER_LABEL = 'com.god.orca-opener'
+
+
+def opener_plist(sf: Path) -> str:
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>{OPENER_LABEL}</string>
+  <key>ProgramArguments</key><array><string>/usr/bin/python3</string><string>{sf / 'libexec' / 'orca-opener'}</string></array>
+  <key>EnvironmentVariables</key><dict><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:{Path.home()}/.local/bin</string></dict>
+  <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
+  <key>StandardErrorPath</key><string>{Path.home() / '.orca' / 'bots' / 'god' / 'orca-opener.log'}</string>
+</dict></plist>
+"""
+
+
+def opener_items(sf: Path) -> List[Item]:
+    """On the Mac only (owner, 7 Dec 2026, sf#831): libexec/orca-opener runs under launchd, so a page served on any machine can open its
+    session in the Mac's Orca (only the Mac's app can move the owner's view)."""
+    if sys.platform != 'darwin' or not (sf / 'libexec' / 'orca-opener').exists():
+        return []
+    plist = Path.home() / 'Library' / 'LaunchAgents' / f'{OPENER_LABEL}.plist'
+    want = opener_plist(sf)
+    loaded = subprocess.run(['launchctl', 'print', f'gui/{os.getuid()}/{OPENER_LABEL}'], capture_output=True, text=True, check=False).returncode == 0
+    if plist.is_file() and plist.read_text() == want and loaded:
+        return []
+
+    def fix():
+        plist.parent.mkdir(parents=True, exist_ok=True)
+        plist.write_text(want)
+        subprocess.run(['launchctl', 'bootout', f'gui/{os.getuid()}/{OPENER_LABEL}'], capture_output=True, check=False)
+        done = subprocess.run(['launchctl', 'bootstrap', f'gui/{os.getuid()}', str(plist)], capture_output=True, text=True, check=False)
+        if done.returncode:
+            raise RuntimeError((done.stderr or done.stdout).strip()[-300:])
+    return [('Open in Orca opener', 'not running under launchd' if not loaded else 'its launchd job differs', fix)]
+
+
+def _worker_tool_files(sf: Path) -> List[Tuple[Path, str]]:
+    """god/worker's files and where each goes in GOD's home: templates/ to templates/, everything else to bin/."""
+    src = sf / 'god' / 'worker'
+    out = []
+    for f in sorted(p for p in src.rglob('*') if p.is_file()) if src.is_dir() else []:
+        rel = f.relative_to(src).as_posix()
+        if '__pycache__' in rel or rel.endswith('.test.mjs') or rel == 'README.md':
+            continue
+        out.append((f, rel if rel.startswith('templates/') else f'bin/{rel}'))
+    return out
+
+
+def worker_tool_items(sf: Path) -> List[Item]:
+    """#697 (carehub#1216 q1 A): on every machine, not only where GOD's chat lives, ~/.orca/bots/god/{bin,templates} carry god/worker byte
+    for byte (review-gate.mjs, queue.mjs, spawn-gate.sh, lib, ops, the reviewer templates): a build on brother-vm runs its critic with them.
+    The fix copies what differs and keeps the mode, saving the file it replaces as <name>.pre-sf-install; a file only GOD's home has is
+    never deleted. It installs only from a clean main checkout, after sf_current_items' fast-forward."""
+    god = Path(os.environ.get('GOD_HOME') or '~/.orca/bots/god').expanduser()
+    if not _worker_tool_files(sf):
+        if (god / '.pi' / 'extensions' / 'god-router.ts').exists() and _live_worker_tools(god):
+            return [("GOD's worker tools", 'god/worker is empty: run bin/sf-install --pull-worker-tools on this machine and commit '
+                     'god/worker (the tools live only in this GOD home)', None)]
+        return []
+    def stale():
+        return [(src, rel) for src, rel in _worker_tool_files(sf) if not (god / rel).is_file() or (god / rel).read_bytes() != src.read_bytes()]
+    if not stale():
+        return []
+    if (sf / '.git').exists() and (_git(sf, 'rev-parse', '--abbrev-ref', 'HEAD') != 'main'
+                                   or _git(sf, 'status', '--porcelain', '--', 'god/worker')):
+        return [("GOD's worker tools", f'differ from god/worker, not installed: {sf} is not a clean main (the software-factory line says why)', None)]
+
+    def fix():                                   # recomputed here: the fast-forward just before may have changed god/worker
+        for src, rel in stale():
+            dest = god / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if dest.is_file():                   # an edit made in GOD's home stays recoverable (critic of #781)
+                dest.with_name(f'{dest.name}.pre-sf-install').write_bytes(dest.read_bytes())
+            tmp = dest.with_name(f'.{dest.name}.sf-install')
+            tmp.write_bytes(src.read_bytes())
+            tmp.chmod(src.stat().st_mode & 0o777)
+            tmp.replace(dest)                    # a running queue.mjs never reads a half-written file
+    return [("GOD's worker tools", f'differ from god/worker: {", ".join(rel for _, rel in stale())}', fix)]
+
+
+WORKER_TOOLS = ('bin/review-gate.mjs', 'bin/queue.mjs', 'bin/spawn-gate.sh', 'bin/lib', 'bin/ops', 'templates')   # carehub#1216 q1
+
+
+def _live_worker_tools(god: Path) -> List[Tuple[Path, str]]:
+    """GOD home's worker tools and their place in god/worker (the reverse of _worker_tool_files); node_modules and caches are left out,
+    and only Markdown templates go (the reviewer templates)."""
+    out = []
+    for top in WORKER_TOOLS:
+        root = god / top
+        files = [root] if root.is_file() else sorted(p for p in root.rglob('*') if p.is_file()) if root.is_dir() else []
+        for f in files:
+            rel = f.relative_to(god).as_posix()
+            if ('node_modules' in f.parts or '__pycache__' in f.parts or f.name.endswith('.pre-sf-install') or f.name == '.DS_Store'
+                    or (top == 'templates' and f.suffix != '.md')):
+                continue
+            out.append((f, rel if rel.startswith('templates/') else rel[len('bin/'):]))
+    return out
+
+
+def pull_worker_tools(checkout: Path) -> List[str]:
+    """Run once on the Mac (#697): copy GOD home's live worker tools into <checkout>/god/worker, modes kept, for a commit. Returns the
+    god/worker paths written."""
+    god = Path(os.environ.get('GOD_HOME') or '~/.orca/bots/god').expanduser()
+    wrote = []
+    for src, rel in _live_worker_tools(god):
+        dest = checkout / 'god' / 'worker' / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(src.read_bytes())
+        dest.chmod(src.stat().st_mode & 0o777)
+        wrote.append(rel)
+    return wrote
+
+
+FETCH_TIMEOUT = 120
+
+
+def sf_current_items(sf: Path) -> List[Item]:
+    """#697: the machine's software-factory checkout is on origin/main (brother-vm was 51 commits behind, so its bin/dispatch was old).
+    The check fetches origin (it moves only origin's refs); the fix fast-forwards a clean main and nothing else: another branch, local
+    commits or local edits are a drift line for a person."""
+    if not (sf / '.git').exists():
+        return []
+    try:
+        subprocess.run(['git', '-C', str(sf), 'fetch', '-q', 'origin', 'main'], capture_output=True, text=True, check=False, timeout=FETCH_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return [('software-factory', f'cannot fetch origin main: timed out after {FETCH_TIMEOUT}s', None)]
+    except OSError as err:
+        return [('software-factory', f'cannot fetch origin main: {err}', None)]
+    if not _git(sf, 'rev-parse', '--verify', '-q', 'origin/main'):
+        return [('software-factory', f'{sf} has no origin/main', None)]
+    branch = _git(sf, 'rev-parse', '--abbrev-ref', 'HEAD')
+    behind = int(_git(sf, 'rev-list', '--count', 'HEAD..origin/main') or 0)
+    ahead = int(_git(sf, 'rev-list', '--count', 'origin/main..HEAD') or 0)
+    if branch != 'main':
+        return [('software-factory', f'on branch {branch}, not main', None)]
+    if not behind and not ahead:
+        return []
+    why = ', '.join(([f'{behind} commit{"s" if behind != 1 else ""} behind origin/main'] if behind else [])
+                    + ([f'{ahead} local commit{"s" if ahead != 1 else ""} not on origin/main'] if ahead else []))
+    if ahead or _git(sf, 'status', '--porcelain', '--untracked-files=no'):
+        return [('software-factory', why if ahead else f'{why}, with local changes', None)]
+
+    def fix():
+        done = subprocess.run(['git', '-C', str(sf), 'merge', '-q', '--ff-only', 'origin/main'], capture_output=True, text=True, check=False)
+        if done.returncode:
+            raise RuntimeError((done.stderr or done.stdout).strip()[-300:])
+    return [('software-factory', why, fix)]
+
+
+def god_path_lines(sf: Path) -> List[str]:
+    from .doctor import god_paths_check
+    return god_paths_check(sf=sf)
 
 
 def rules_items() -> List[Item]:
@@ -256,6 +433,60 @@ def grill_css_items(sf: Path) -> List[Item]:
     if ours.read_bytes() == theirs.read_bytes():
         return []
     return [('review/grill.css', f'differs from {theirs}', None)]
+
+
+SWEEP_UNIT = 'sf-sweep'                      # ADR 0035 item 7: each machine sweeps itself every 10 minutes (dispatcher/reap.py)
+SWEEP_LABEL = 'com.software-factory.sweep'
+
+
+def sweep_command(sf: Path) -> List[str]:
+    return [sys.executable, str(sf / 'bin' / 'dispatch'), 'sweep']
+
+
+def sweep_items(sf: Path) -> List[Item]:
+    """The sweep's timer: a systemd user timer on Linux, a launchd agent on the Mac. It runs `dispatch sweep` every 10 minutes, with the
+    PATH sf-install ran with (orca, gh, ps, lsof)."""
+    path = os.environ.get('PATH', '/usr/bin:/bin')
+    if sys.platform == 'darwin':
+        import plistlib
+        plist = Path('~/Library/LaunchAgents').expanduser() / f'{SWEEP_LABEL}.plist'
+        log = str(Path('~/.orca/bots/god/sweep.log').expanduser())
+        want = plistlib.dumps({'Label': SWEEP_LABEL, 'ProgramArguments': sweep_command(sf), 'RunAtLoad': True, 'StartInterval': 600,
+                               'StandardOutPath': log, 'StandardErrorPath': log, 'EnvironmentVariables': {'PATH': path}})
+        if plist.exists() and plist.read_bytes() == want:
+            return []
+
+        def fix_plist():
+            plist.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run(['launchctl', 'bootout', f'gui/{os.getuid()}', str(plist)], capture_output=True, check=False)
+            plist.write_bytes(want)
+            done = subprocess.run(['launchctl', 'bootstrap', f'gui/{os.getuid()}', str(plist)], capture_output=True, text=True, check=False)
+            if done.returncode:
+                raise RuntimeError((done.stderr or done.stdout).strip()[:200])
+        return [('sweep timer', 'missing' if not plist.exists() else 'old', fix_plist)]
+    import shutil
+    if not shutil.which('systemctl'):
+        return [('sweep timer', 'no systemd on this machine: run `dispatch sweep` from cron every 10 minutes', None)]
+    units = Path('~/.config/systemd/user').expanduser()
+    service = (f'[Unit]\nDescription=software-factory sweep (ADR 0035)\n\n[Service]\nType=oneshot\nEnvironment=PATH={path}\n'
+               f'ExecStart={" ".join(sweep_command(sf))}\n')
+    timer = (f'[Unit]\nDescription=software-factory sweep every 10 minutes (ADR 0035)\n\n[Timer]\nOnBootSec=2min\nOnUnitActiveSec=10min\n'
+             f'Unit={SWEEP_UNIT}.service\n\n[Install]\nWantedBy=timers.target\n')
+    files = {units / f'{SWEEP_UNIT}.service': service, units / f'{SWEEP_UNIT}.timer': timer}
+    same = all(f.exists() and f.read_text() == text for f, text in files.items())
+    enabled = same and subprocess.run(['systemctl', '--user', 'is-enabled', f'{SWEEP_UNIT}.timer'], capture_output=True, check=False).returncode == 0
+    if enabled:
+        return []
+
+    def fix_units():
+        units.mkdir(parents=True, exist_ok=True)
+        for f, text in files.items():
+            f.write_text(text)
+        for cmd in (['daemon-reload'], ['enable', '--now', f'{SWEEP_UNIT}.timer']):
+            done = subprocess.run(['systemctl', '--user', *cmd], capture_output=True, text=True, check=False)
+            if done.returncode:
+                raise RuntimeError((done.stderr or done.stdout).strip()[:200])
+    return [('sweep timer', 'missing' if not same else 'not enabled', fix_units)]
 
 
 # ---- per repo
@@ -357,7 +588,8 @@ def has_setup(repo: Path) -> bool:
 
 def drift(slugs: List[str]) -> List[Item]:
     sf = sf_dir()
-    items = [*pi_items(sf), *claude_items(sf), *rules_items(), *subagent_items(), *automation_items(), *god_items(sf), *node_items(sf), *grill_css_items(sf)]
+    items = [*pi_items(sf), *claude_items(sf), *rules_items(), *subagent_items(), *subagent_package_items(), *pi_provider_items(sf), *automation_items(), *god_items(sf),
+             *opener_items(sf), *sf_current_items(sf), *worker_tool_items(sf), *node_items(sf), *grill_css_items(sf), *sweep_items(sf)]
     setups, error = orca_setups() if slugs else ([], '')
     for slug in slugs:
         items += repo_items(slug, setups, error)
@@ -379,6 +611,9 @@ def local_main(check: bool, repos: List[str]) -> int:
         except (OSError, RuntimeError, ValueError) as err:
             print(f'drift: {what}: fix failed: {err}')
             left += 1
+    for line in god_path_lines(sf_dir()):           # #697: read after the fixes, so a path the worker tools just put in place counts
+        print(f'drift: {line}')
+        left += 1
     return 1 if left else 0
 
 

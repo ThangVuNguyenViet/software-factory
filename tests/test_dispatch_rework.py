@@ -99,6 +99,7 @@ class Stop(__import__('test_dispatch_tracer').Dispatch):
         self.run_cli('tick')
         self.answer('Send back')
         self.assertNotIn('needs:owner', self.labels())
+        self.run_cli('tick')        # sf#807: the page records and wakes the loop; the loop's tick tells the worker
         self.assertEqual(self.starts(), [])
         self.assertTrue(self.calls('orca', 'orchestration', 'send'))         # the build worker is resumed with the task again
         self.assertEqual(len(ledger.returns_of(self.db()['issues'][0]['comments'], steps.load_config(self.config))), 0)

@@ -28,16 +28,11 @@
  ],
  "actions": [
   "Done",
-  "Fold",
   "OwnerReopensSeparate",
   "Route",
   "StartOwn"
  ],
  "handlers": {
-  "Fold": [
-   "bin/dispatch#fold_new",
-   "dispatcher/fold.py#is_new"
-  ],
   "Route": [
    "bin/dispatch#intake",
    "dispatcher/route.py#needs_intake"
@@ -50,10 +45,6 @@
   ]
  },
  "outside": [
-  {
-   "handler": "bin/dispatch#guess_fold",
-   "why": "folded into Fold: the cheap model's guess closes the issue the same way fold_new does"
-  },
   {
    "handler": "bin/dispatch#end_trackers",
    "why": "closes a design tracker whose tickets are all done, never a new issue"
@@ -92,14 +83,6 @@
    "status": "new",
    "planned": true
   },
-  "-3917582889385652182": {
-   "closedWhilePlanned": false,
-   "reopens": 0,
-   "closedWhileSeparate": false,
-   "separate": false,
-   "status": "folded",
-   "planned": false
-  },
   "-8905140662286380612": {
    "closedWhilePlanned": false,
    "reopens": 0,
@@ -115,14 +98,6 @@
    "separate": false,
    "status": "own",
    "planned": false
-  },
-  "7943088659997685242": {
-   "closedWhilePlanned": true,
-   "reopens": 0,
-   "closedWhileSeparate": false,
-   "separate": false,
-   "status": "folded",
-   "planned": true
   },
   "2589820116952020076": {
    "closedWhilePlanned": true,
@@ -240,11 +215,6 @@
  "steps": [
   {
    "from": "8755688382133540102",
-   "to": "-3917582889385652182",
-   "action": "Fold"
-  },
-  {
-   "from": "8755688382133540102",
    "to": "-8905140662286380612",
    "action": "Route"
   },
@@ -252,11 +222,6 @@
    "from": "8755688382133540102",
    "to": "-790406272537464912",
    "action": "StartOwn"
-  },
-  {
-   "from": "-4069335018332917725",
-   "to": "7943088659997685242",
-   "action": "Fold"
   },
   {
    "from": "-4069335018332917725",
@@ -269,11 +234,6 @@
    "action": "StartOwn"
   },
   {
-   "from": "-3917582889385652182",
-   "to": "4650067570034068471",
-   "action": "OwnerReopensSeparate"
-  },
-  {
    "from": "-8905140662286380612",
    "to": "4650067570034068471",
    "action": "OwnerReopensSeparate"
@@ -282,11 +242,6 @@
    "from": "-790406272537464912",
    "to": "-790406272537464912",
    "action": "Done"
-  },
-  {
-   "from": "7943088659997685242",
-   "to": "7033159635116049768",
-   "action": "OwnerReopensSeparate"
   },
   {
    "from": "2589820116952020076",

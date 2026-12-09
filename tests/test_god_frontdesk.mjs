@@ -100,6 +100,17 @@ test('a worker_done mail is handled by bin/dispatch event with no model turn', a
   assert.match(readFileSync(join(home, 'router.log'), 'utf8'), /worker-done/)
 })
 
+test('a delivery with one question hands the model only that question (sf#655)', async () => {
+  const home = install()
+  const rest = '──── From: b (ask) ────\nWhich port?\n'
+  const f = fakeFactory(JSON.stringify({ action: 'event-block', mails: 2, handled: 1, rest }))
+  const pi = await load(home, { SOFTWARE_FACTORY: f.sf, DISPATCH_STATE: home, DISPATCH_PYTHON: 'python3' })
+  const mail = '──── From: a (worker_done) ────\nctx_aaa\nDone\n' + rest
+  const got = await pi.handlers.input[0]({ text: mail, source: 'rpc' }, {})
+  assert.deepEqual(got, { action: 'transform', text: rest })
+  assert.equal(f.read()[0].stdin, mail)
+})
+
 test("the owner's own words reach the model and run nothing", async () => {
   const home = install()
   const f = fakeFactory()

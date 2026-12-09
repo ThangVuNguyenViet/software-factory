@@ -1,6 +1,6 @@
 """The five commands in bin/ (sf#185: 57 bin/ files were too many) and the steps each runs, every step a script in this folder.
 
-  ship     merge a PR, build its review page, run its gate (bin/ship runs the gate itself)
+  ship     build a PR's review page, run its gate (bin/ship runs the gate itself); merging is the dispatcher's (sf#782)
   sdlc     the SDLC cycle: its check, page, AGENTS.md block, rule tables and the propose skill's helpers
   loop     the factory's setup and a Pi step's token cost
   harness  adapters per agent harness: AO patches, Pi skills, the agent's gh, the merge guard hook
@@ -19,7 +19,6 @@ HERE = Path(__file__).resolve().parent
 # `<entry> <verb>` -> its script in libexec/. The verb is the old bin/ name, without the entry's own prefix (`ship-`, `sdlc-`).
 ENTRIES = {
     'ship': {
-        'merge': 'ship-merge',
         'review-page': 'review-page',
     },
     'sdlc': {

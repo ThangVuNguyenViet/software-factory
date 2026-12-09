@@ -1,0 +1,6 @@
+{
+ "WaitingPage.cfg": {
+  "ListedUntilAnswered": "today.cfg",
+  "NeedsYouUntilAnswered": "today.cfg"
+ }
+}

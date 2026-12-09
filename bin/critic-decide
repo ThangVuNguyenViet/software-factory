@@ -4,13 +4,16 @@ independent critic, and for a big PR it starts that critic (owner, 2026-12-04: "
 
   critic-decide --pr OWNER/REPO#N --decision big|small --why "<size and risk, in a sentence or two>"
                 [--implementor-dispatch ctx_...] [--ticket URL] [--spec-ref REF] [--ui]
-                [--head SHA] [--branch BRANCH] [--item N] [--repo SELECTOR] [--target local|<machine in dispatcher.yaml>] [--from HANDLE] [--json]
+                [--head SHA] [--branch BRANCH] [--item N] [--repo SELECTOR] [--target local|<machine in dispatcher.yaml>] [--from HANDLE]
+                [--no-subagent-tool] [--json]
 
 The decision is the implementor's, made by reading its own diff: size, and the risk of what it touches (services, APIs, data models, queues,
 workflows, dataflow, auth, money, screens). The size guide is guidance, not a refusal (rule audit, owner 6 Dec 2026: trust the implementor's
 size call): a PR at or over dispatcher.yaml critic.small_max_lines changed lines or critic.small_max_files files, or one that touches a
 critic.risky path (migrations and schema, auth, payments, .github/workflows, infra, public API contracts), usually wants `big`; `small` on
-such a PR is recorded with a note saying what it is over, and the record keeps that as `guide`.
+such a PR is recorded with a note saying what it is over, and the record keeps that as `guide`. In a checkout of the repo (--repo-dir, or
+here) it also runs libexec/scope_bleed.py (sf#873, ADR 0044): the own change's size goes in the record as facts.ownLines, and a PR whose
+diff against its base shows files outside its own change, or merges another open PR's branch, gets a WARNING (never a refusal).
 
   small  records the decision and starts nothing. The review page says "Review: none".
   big    on a dispatcher task (the PR closes an issue with a step: label) starts nothing here: the dispatcher tells the task's primary
@@ -18,6 +21,8 @@ such a PR is recorded with a note saying what it is over, and the record keeps t
          queue (queue.mjs enqueue --role reviewer) as Opus at medium effort, in its own new worktree started from origin/<PR branch>
          (new-child), never in the implementor's worktree. The critic reports to the session in --from (default: this session,
          $ORCA_AGENT_SESSION_ID), so its worker_done comes back to the implementor, which runs review-gate.mjs verify and fixes any Must-Fix.
+         A dispatcher task whose implementor has no reviewer tool (--no-subagent-tool, or npm:pi-subagents not in Pi's packages on this
+         machine) gets that same queued critic and prints QUEUED (ADR 0034): never an improvised `pi -p` or `claude -p` critic.
 
 After a Must-Fix push (owner, 6 Dec 2026, carehub#1190 decision 3: "A second, last critic only when the Must-Fix touched tenant access, money
 or a screen, reading only the fix diff"):
@@ -30,12 +35,25 @@ critic.money, else dispatcher.yaml critic.second.tenant and .money. Test and doc
 one second critic on the fix head, told to read only the fix diff (on a dispatcher task the implementor runs it as its own child, as for
 the first); any other fix gets none. The second critic is the last: a later --fix-of on the same PR starts nothing.
 
-Keyed per PR head: the record is state/critic-decisions.json["<pr>@<head>"] in GOD's state, and the queue keys a reviewer by PR and head alone,
-so a second run for the same head (this script again, or GOD's router) starts no second critic. A new head is a new decision.
+One critic per PR (owner, 7 Dec 2026: "the cap IS PER PR"; sf#736): the record is state/critic-decisions.json["<pr>@<head>"] in GOD's
+state, and the queue keys a reviewer by PR and head alone, so a second run for the same head (this script again, or GOD's router) starts no
+second critic. A --decision on a new head of a PR that already has a decision (a conflict fix, a rebase, a Send back) starts nothing: the
+new head's record keeps the PR's decision with "reuse": "<the first head>", so verify reads it. The second and last critic is --fix-of's.
+
+Check first (sf#698, owner 6 Dec 2026, carehub#1216 q2 A: "refuse before writing anything when a tool is missing, naming the fix (run
+sf-install)"): before it reads the PR or writes anything, every run checks GOD's worker tools (bin/review-gate.mjs, bin/queue.mjs and
+templates/reviewer-spec.md in GOD_HOME, sdlc/roles/review.md here); a missing one prints `MISSING <path>: run sf-install` per tool and
+exits 3 with nothing recorded.
+
+One decision per PR head (sf#698, owner: "a second run on the same PR version shows the first decision and changes nothing"): a second
+run on a head already recorded, small or big, prints EXISTS with the first decision and its reason and changes nothing. Two runs go on: a
+big decision whose critic the queue refused or left uncertain starts its critic again, keeping the first decision and reason; a child
+critic the implementor cannot run (--no-subagent-tool, sf#755) becomes GOD's queued reviewer. Model: models/critic-head/CriticHead.tla,
+its paths replayed in tests/test_critic_head_model.py.
 
 Env: GOD_HOME (default ~/.orca/bots/god), GOD_STATE_DIR (default $GOD_HOME/state), GH_CLI_COMMAND, ORCA_CLI_COMMAND, NODE.
-Exit 0 when the decision is recorded (and for big, the critic queued, started or already there); 2 on a usage error or a big PR whose branch
-cannot be read; 1 when the queue refused or could not run.
+Exit 0 when the decision is recorded or already was (and for big, the critic queued, started or already there); 2 on a usage error or a big
+PR whose branch cannot be read; 1 when the queue refused or could not run; 3 when a worker tool is missing (nothing recorded).
 """
 
 import argparse
@@ -75,6 +93,25 @@ def state_dir():
     return Path(os.environ.get('GOD_STATE_DIR') or god_home() / 'state')
 
 
+def preflight(home, root=ROOT):
+    """The worker tools this step and the critic need that are missing (absolute paths); empty when all are there."""
+    need = [home / 'bin' / 'review-gate.mjs', home / 'bin' / 'queue.mjs', home / 'templates' / 'reviewer-spec.md',
+            Path(root) / 'sdlc' / 'roles' / 'review.md']
+    return [str(p) for p in need if not p.is_file()]
+
+
+def refuse_missing():
+    """Check first: print one MISSING line per missing tool and return 3, or None when nothing is missing."""
+    missing = preflight(god_home())
+    for path in missing:
+        print(f'MISSING {path}: run sf-install', file=sys.stderr)
+    if missing:
+        print('critic-decide: nothing recorded. Run ~/Workspace/software-factory/bin/sf-install on this machine, then run critic-decide again.',
+              file=sys.stderr)
+        return 3
+    return None
+
+
 def run(cmd, **kw):
     try:
         return subprocess.run(cmd, capture_output=True, text=True, check=False, **kw)
@@ -91,6 +128,30 @@ def pr_facts(repo, number):
         return json.loads(done.stdout), None
     except ValueError:
         return None, 'gh pr view printed no JSON'
+
+
+def scope_bleed(repo, number, repo_dir=None):
+    """libexec/scope_bleed.py on the PR in a checkout of `repo` (--repo-dir, else here, else ~/Workspace/<repo>): the own change's size
+    and any bleed (sf#873, ADR 0044). None when no checkout here can read it. A warning only, never a refusal."""
+    sys.path.insert(0, str(ROOT / 'libexec'))
+    import scope_bleed as sb
+    gh = os.environ.get('GH_CLI_COMMAND', 'gh')
+
+    def answer(*args):
+        done = run([gh, *args])
+        if done.returncode:
+            raise RuntimeError((done.stderr or done.stdout).strip()[:200])
+        return done.stdout
+
+    for where in dict.fromkeys(d for d in (repo_dir, '.', str(Path.home() / 'Workspace' / repo.split('/')[-1])) if d):
+        try:
+            got = sb.check(where, repo, number, gh=answer)
+        except (RuntimeError, ValueError) as e:
+            print(f'critic-decide: note: the scope-bleed check could not read {repo}#{number} in {where}: {e}', file=sys.stderr)
+            continue
+        if got is not None:
+            return got
+    return None
 
 
 def guide():
@@ -161,7 +222,7 @@ def fix_scope(base, head):
 def over_guide(facts, rules=None):
     """What this PR is over in the size guide (lines, files, risky paths), or None. Guidance only."""
     rules = rules or guide()
-    lines = (facts.get('additions') or 0) + (facts.get('deletions') or 0)
+    lines = facts['ownLines'] if facts.get('ownLines') is not None else (facts.get('additions') or 0) + (facts.get('deletions') or 0)
     files = [f.get('path', '') if isinstance(f, dict) else str(f) for f in facts.get('files') or []]
     count = facts.get('changedFiles') or len(files)
     why = []
@@ -222,6 +283,13 @@ def save_ledger(path, data):
     tmp = path.with_suffix(f'.{os.getpid()}.tmp')
     tmp.write_text(json.dumps(data, indent=2) + '\n')
     tmp.replace(path)
+
+
+def prior_decision(ledger, pr, head=None):
+    """The PR's newest first decision at another head (not a --fix-of record, not a critic that never started), or None."""
+    mine = [e for e in ledger.values() if isinstance(e, dict) and e.get('pr') == pr and e.get('head') != head and e.get('decision')
+            and not e.get('fixOf') and (e.get('critic') or {}).get('status') not in ('refused', 'uncertain')]
+    return max(mine, key=lambda e: e.get('decidedAt') or '') if mine else None
 
 
 def critic_from_queue(out, key_hint=None):
@@ -337,7 +405,8 @@ def second_critic(a, repo, number):
     ledger_path = state_dir() / 'critic-decisions.json'
     ledger = load_ledger(ledger_path)
     key = f'{a.pr}@{head}'
-    if (ledger.get(key) or {}).get('fixOf'):
+    upgrade = a.no_subagent_tool and ((ledger.get(key) or {}).get('critic') or {}).get('status') == 'child'
+    if (ledger.get(key) or {}).get('fixOf') and not upgrade:
         prior = ledger[key]
         print(f'EXISTS {a.pr} at {head[:8]}: the fix of {prior["fixOf"][:8]} was decided at {prior.get("decidedAt")}; nothing started.')
         if a.json:
@@ -348,7 +417,7 @@ def second_critic(a, repo, number):
         print(f'critic-decide: cannot read the fix diff {base[:8]}..{head[:8]} of {a.pr}: {why}', file=sys.stderr)
         return 2
     touched = fix_touches(files, second_rules(repo, a.repo_dir))
-    earlier = [e for e in ledger.values() if isinstance(e, dict) and e.get('pr') == a.pr and e.get('fixOf')
+    earlier = [e for k, e in ledger.items() if isinstance(e, dict) and e.get('pr') == a.pr and e.get('fixOf') and k != key
                and (e.get('critic') or {}).get('status') not in (None, 'refused', 'uncertain')]
     entry = {
         'pr': a.pr,
@@ -373,10 +442,16 @@ def second_critic(a, repo, number):
     else:
         scope = fix_scope(base, head)
         owned = dispatcher_task(repo, facts)
-        entry['critic'] = ({'status': 'child', 'dispatch': None, 'job': None, 'task': owned} if owned
+        queued = bool(owned) and reviewer_tool_missing(a)
+        entry['critic'] = ({'status': 'child', 'dispatch': None, 'job': None, 'task': owned} if owned and not queued
                            else start_critic(a, repo, number, head, branch, facts, scope=scope))
+        if queued:
+            entry['critic']['task'] = owned
         c = entry['critic']
-        if c['status'] == 'child':
+        if queued:
+            print(f'{queued_line(a.pr, head)} (the fix touches {kinds}; it reads only {base[:8]}..{head[:8]}); critic {c["status"]}'
+                  f'{" " + c["dispatch"] if c.get("dispatch") else ""}.')
+        elif c['status'] == 'child':
             print(f'SECOND {a.pr} at {head[:8]}: the fix touches {kinds}. {owned} is a dispatcher task, so you run this second and last '
                   f'critic as your own child (a fresh subagent on this head), telling it: {scope}')
         else:
@@ -393,13 +468,25 @@ def second_critic(a, repo, number):
     return 0
 
 
+def reviewer_tool_missing(a):
+    """This session cannot run the critic as its own child: the implementor said so, or Pi here has no pi-subagents (ADR 0034)."""
+    if a.no_subagent_tool:
+        return True
+    from dispatcher import doctor
+    return not doctor.reviewer_tool_installed()
+
+
+def queued_line(pr, head):
+    return f"QUEUED {pr} at {head[:8]}: no reviewer tool here; GOD's reviewer reads this head"
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog='critic-decide', description=__doc__.split('\n\n')[0])
     p.add_argument('--pr', required=True, help='owner/repo#n')
     p.add_argument('--decision', choices=['big', 'small'], help='your own judgement of the PR, by size and risk')
     p.add_argument('--why', help='what the judgement rests on: size and risk, a sentence or two')
     p.add_argument('--fix-of', help='the head sha the critic read: decide a second critic for the Must-Fix push')
-    p.add_argument('--repo-dir', help='checkout whose ship.json names screens, tenant access and money (default: ~/Workspace/<repo>)')
+    p.add_argument('--repo-dir', help='checkout of the repo: its ship.json names screens, tenant access and money, and the scope-bleed check reads its git (default: here, then ~/Workspace/<repo>)')
     p.add_argument('--head', help='the PR head sha (default: the live head from gh)')
     p.add_argument('--branch', help='the PR branch (default: from gh)')
     p.add_argument('--implementor-dispatch', help='your own dispatch id (ctx_...), so Must-Fix comes back to you')
@@ -410,18 +497,24 @@ def main(argv=None):
     p.add_argument('--repo', help='Orca repo selector (default: the Orca repo whose origin is the PR repo)')
     p.add_argument('--target', default='local', help='machine for the critic: local (default) or a machine named in dispatcher.yaml (brother-vm, my-pc)')
     p.add_argument('--from', dest='from_', help='coordinator handle the critic reports to (default: this session)')
+    p.add_argument('--no-subagent-tool', action='store_true',
+                   help="your session has no subagent tool: GOD's queued reviewer reads the head instead (never a pi -p)")
     p.add_argument('--json', action='store_true', help='print the recorded decision as JSON')
     a = p.parse_args(argv)
     m = PR_RE.match(a.pr)
     if not m:
         p.error('--pr must look like owner/repo#n')
     repo, number = m.group(1), m.group(2)
+    if not a.fix_of:
+        if not a.decision:
+            p.error('--decision is required (or --fix-of after a Must-Fix push)')
+        if not (a.why or '').strip():
+            p.error('--why must say what the judgement rests on')
+    refused = refuse_missing()
+    if refused:
+        return refused
     if a.fix_of:
         return second_critic(a, repo, number)
-    if not a.decision:
-        p.error('--decision is required (or --fix-of after a Must-Fix push)')
-    if not (a.why or '').strip():
-        p.error('--why must say what the judgement rests on')
     if a.from_ is None and os.environ.get('ORCA_AGENT_SESSION_ID'):
         a.from_ = f'orca_session_id:{os.environ["ORCA_AGENT_SESSION_ID"]}'
 
@@ -438,19 +531,50 @@ def main(argv=None):
     ledger = load_ledger(ledger_path)
     key = f'{a.pr}@{head}'
     prior = ledger.get(key) or {}
-    if (prior.get('critic') or {}).get('status') in ('queued', 'started', 'exists', 'child'):
-        c = prior['critic']
-        print(
-            f'EXISTS {a.pr} at {head[:8]}: decided {prior.get("decision")} at {prior.get("decidedAt")}; critic {c.get("dispatch") or c.get("status")}. One critic per PR head; nothing started.'
-        )
-        if a.decision == 'small':
-            print(
-                'WARNING: you now judge it small, but its critic is already running; its findings still come back to you.', file=sys.stderr
-            )
+    c = prior.get('critic') or {}
+    # a child critic the implementor cannot run (no subagent tool in its session) becomes GOD's queued reviewer (critic of #788)
+    upgrade = a.no_subagent_tool and c.get('status') == 'child'
+    retry = prior.get('decision') == 'big' and c.get('status') in ('refused', 'uncertain')
+    if prior and not retry and not upgrade:
+        critic = f'critic {c.get("dispatch") or c.get("status")}' if c else 'no critic'
+        print(f'EXISTS {a.pr} at {head[:8]}: decided {prior.get("decision")} at {prior.get("decidedAt")} ({prior.get("why")}); {critic}. '
+              'One decision per PR head and one critic per PR; nothing changed. A new head is a new decision.')
+        if a.decision != prior.get('decision'):
+            print(f'WARNING: you now judge it {a.decision}, but the first decision for this head stands'
+                  f'{"; its critic is already running and its findings still come back to you" if c else ""}.', file=sys.stderr)
         if a.json:
             print(json.dumps(prior, indent=2))
         return 0
+    if retry:      # the queue refused or lost the critic: start it again, keeping the first decision and its reason
+        print(f'RETRY {a.pr} at {head[:8]}: decided big at {prior.get("decidedAt")} ({prior.get("why")}); the critic was '
+              f'{prior["critic"]["status"]}, so it starts again. The first decision stands.')
+        a.decision = 'big'
 
+    first = prior_decision(ledger, a.pr, head)
+    if first and not prior:
+        first_head = first.get('reuse') or first.get('head') or '?'
+        entry = {'pr': a.pr, 'head': head, 'branch': branch, 'decision': first['decision'], 'reuse': first_head,
+                 'why': f'one critic per PR: the decision at {first_head[:8]} stands ({a.why.strip()})',
+                 'implementorDispatch': a.implementor_dispatch,
+                 'decidedAt': datetime.datetime.now(datetime.UTC).isoformat(timespec='seconds'), 'critic': None}
+        ledger = load_ledger(ledger_path)
+        ledger[key] = entry
+        save_ledger(ledger_path, ledger)
+        print(f'DECIDED {a.pr} at {head[:8]}: the PR was judged {first["decision"]} at {first_head[:8]}; one critic per PR, nothing started. '
+              'A conflict fix needs no critic; after a Must-Fix push run --fix-of instead.')
+        if a.decision != first['decision']:
+            print(f'WARNING: you now judge it {a.decision}; the PR keeps its first decision, {first["decision"]}.', file=sys.stderr)
+        if a.json:
+            print(json.dumps(entry, indent=2))
+        return 0
+
+    bleed = scope_bleed(repo, number, a.repo_dir)
+    if bleed is not None and facts:
+        facts = {**facts, 'ownLines': bleed.own_lines}
+    if bleed is not None:
+        if bleed:
+            print(f'WARNING: scope bleed: {bleed.message()} Judge the size from the own change ({bleed.own_lines} changed lines), not '
+                  'from GitHub\'s diff.', file=sys.stderr)
     if a.decision == 'small' and facts:
         over = over_guide(facts)
         if over:
@@ -462,7 +586,7 @@ def main(argv=None):
         'branch': branch,
         'decision': a.decision,
         'why': a.why.strip(),
-        'facts': {k: facts.get(k) for k in ('additions', 'deletions', 'changedFiles')} if facts else None,
+        'facts': {k: facts.get(k) for k in ('additions', 'deletions', 'changedFiles', 'ownLines') if k in facts} if facts else None,
         'guide': (over_guide(facts) or 'under') if facts else None,
         'implementorDispatch': a.implementor_dispatch,
         'decidedAt': datetime.datetime.now(datetime.UTC).isoformat(timespec='seconds'),
@@ -486,8 +610,13 @@ def main(argv=None):
                 file=sys.stderr,
             )
         owned = dispatcher_task(repo, facts)
-        entry['critic'] = ({'status': 'child', 'dispatch': None, 'job': None, 'task': owned} if owned
+        queued = bool(owned) and reviewer_tool_missing(a)
+        entry['critic'] = ({'status': 'child', 'dispatch': None, 'job': None, 'task': owned} if owned and not queued
                            else start_critic(a, repo, number, head, branch, facts))
+        if queued:
+            entry['critic']['task'] = owned
+        if retry:
+            entry = {**prior, 'critic': entry['critic']}
         ledger = load_ledger(ledger_path)  # the queue ran meanwhile; re-read before the one write
         kept = (ledger.get(key) or {}).get('critic') or {}
         if kept.get('status') == 'started' and entry['critic']['status'] == 'exists':
@@ -495,7 +624,10 @@ def main(argv=None):
         ledger[key] = entry
         save_ledger(ledger_path, ledger)
         c = entry['critic']
-        if c['status'] == 'child':
+        if queued:
+            print(f'{queued_line(a.pr, head)}: critic {c["status"]}{" " + c["dispatch"] if c.get("dispatch") else ""} from origin/{branch}, '
+                  f'reporting to {a.from_ or "this session"}. ({entry["why"]})')
+        elif c['status'] == 'child':
             print(f'BIG {a.pr} at {head[:8]}: {c["task"]} is a dispatcher task, so you run the critic as your own child (a fresh subagent or '
                   f'child worker on this head); the dispatcher sends you the verify step. ({entry["why"]})')
         else:

@@ -1,6 +1,6 @@
 # sf#780: remote workers read GOD's wiki, placement refuses a machine missing GOD's tools, skipped goldens fail
 
-Design doc and spec for ThangVuNguyenViet/software-factory#780 (leftovers of #759, folded into #697 and not built there). Grilled on 7 Dec 2026 in two rounds; every recommendation was accepted except Q3, where the owner picked platform-free goldens (C) over per-platform goldens (A). Decisions are recorded in [ADR 0035](adr/0035-remote-workers-get-gods-wiki-and-placement-refuses-a-machine-missing-gods-tools.md). The proposed flow is drawn in [780-remote-workers-and-skipped-goldens-visual.html](780-remote-workers-and-skipped-goldens-visual.html).
+Design doc and spec for ThangVuNguyenViet/software-factory#780 (leftovers of #759, folded into #697 and not built there). Grilled on 7 Dec 2026 in two rounds; every recommendation was accepted except Q3, where the owner picked platform-free goldens (C) over per-platform goldens (A). Decisions are recorded in [ADR 0047](adr/0047-remote-workers-get-gods-wiki-and-placement-refuses-a-machine-missing-gods-tools.md). The proposed flow is drawn in [780-remote-workers-and-skipped-goldens-visual.html](780-remote-workers-and-skipped-goldens-visual.html).
 
 Size: **large** (four tickets in two repositories: three in software-factory, one in Braise-Lab/paino). Each ticket is small on its own; the breakdown is at the end.
 
@@ -70,7 +70,7 @@ This design session itself ran on brother-vm and got a brief naming `/Users/viet
 
 ## Interfaces and seams
 
-### T1, wiki copy (software-factory)
+### T1, wiki copy (software-factory; #697 is merged, so no blocker)
 
 ```yaml
 # dispatcher.yaml
@@ -172,7 +172,7 @@ None.
 
 ## Tickets
 
-1. **T1 (software-factory): remote workers read a read-only wiki copy.** Blocked by #697 (its GOD-path check is where `wiki` stops being exempt). Verification run named above.
-2. **T2 (software-factory): placement refuses a machine whose GOD-path or worker-tools check is red.** Blocked by #697.
+1. **T1 (software-factory): remote workers read a read-only wiki copy.** #697 (its GOD-path check is where `wiki` stops being exempt) is merged. Verification run named above.
+2. **T2 (software-factory): placement refuses a machine whose GOD-path or worker-tools check is red.** #697 is merged.
 3. **T3 (software-factory): test-evidence flags a skip added after the red commit; the rubric names it.** No blocker.
 4. **T4 (Braise-Lab/paino): one platform-free set of goldens with golden bricks; test_all.sh fails on a skipped golden.** No blocker (T3 is the review side of the same mistake class but neither waits on the other).

@@ -77,7 +77,6 @@ def repo_entry(repo_dir):
 def pr_template(entry):
     """The PR description every repository starts from: one line per artifact bin/sdlc check reads on a PR (sf#167)."""
     slug = (entry or {}).get('slug', 'OWNER/NAME')
-    ship = (entry or {}).get('ship', '$SOFTWARE_FACTORY/bin/ship merge --repo {repo} --commit <head>').replace('{repo}', slug)
     return '\n'.join(
         [
             TEMPLATE_HEAD,
@@ -90,7 +89,7 @@ def pr_template(entry):
             '',
             '',
             f'Review page: ~/review-staging/{slug.split("/")[-1]}-pr-<this PR number>/ for `<head sha>` (built by the implementor; never committed or linked here)',
-            f'Ship: `{ship} <this PR number>`',
+            'Merge: the dispatcher runs `gh pr merge <this PR number> --merge` on the owner\'s Merge, never pinned to a head',
             '',
         ]
     )

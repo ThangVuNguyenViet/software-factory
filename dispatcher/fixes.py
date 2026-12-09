@@ -9,6 +9,7 @@ import hashlib
 import json
 import re
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -22,6 +23,9 @@ TAIL_LINES = 40
 NETWORK = re.compile(r'\b(?:ENOTFOUND|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN)\b(?:[^\n]*?\b((?:[a-z0-9-]+\.)+[a-z]{2,}))?', re.I)
 PROVIDER = re.compile(r'\b(?:HTTP |status |error )?(5\d\d)\b[^\n]*(?:overloaded|unavailable|bad gateway|internal server|gateway)|'
                       r'(?:overloaded|service unavailable|bad gateway)[^\n]*', re.I)
+# a model Pi cannot run refuses every message; asking its worker opens one more failing dispatch (9 Dec 2026: 110 asks in an hour)
+MODEL = re.compile(r"Model not found: \S+|No API key found for \S+", re.I)
+REFUSED = re.compile(r"didn't accept this message|providerRejected", re.I)
 NO_DONE = re.compile(r'(?:ended|stopped|exited|finished)\b[^\n]{0,40}without\b[^\n]{0,30}(?:worker_done|report)|without (?:sending |reporting )?worker_done', re.I)
 NOT_READY = re.compile(r'never[ -]ready|not ready|trust (?:prompt|this)|awaiting[ _]agent', re.I)
 START_REFUSED = re.compile(r'worker-start[^\n]*(?:refus|denied|rejected|failed)|(?:refus|denied)[^\n]*worker-start', re.I)
@@ -31,7 +35,7 @@ TICK = re.compile(r'tick (?:raised|crashed|failed)|Traceback \(most recent call 
 
 @dataclass(frozen=True)
 class Failure:
-    kind: str           # network | provider | no-worker-done | not-ready | start-refused | setup | tick-error
+    kind: str           # network | provider | model | no-worker-done | not-ready | start-refused | setup | tick-error
     key: str            # what tells two failures of the same kind apart (a host, a role, a message)
     transient: bool     # one automatic resume before it files
     factory: bool       # the cause is in the factory, so a fix worker may attempt it
@@ -60,6 +64,9 @@ def classify(text: str, role: str = '') -> Optional[Failure]:
         return Failure('network', host, True, False, f'network failure reaching {host}' if host else 'network failure')
     if PROVIDER.search(text):
         return Failure('provider', '5xx', True, False, 'provider error (5xx)')
+    model = MODEL.search(text) or REFUSED.search(text)
+    if model:
+        return Failure('model', _plain(model.group(0)), False, False, f'the worker\'s model refuses every message ({model.group(0)})')
     if NO_DONE.search(text):
         return Failure('no-worker-done', role, False, True, f'{role + " worker" if role else "worker"} ended without worker_done')
     if START_REFUSED.search(text):
@@ -83,75 +90,3 @@ def stuck(role: str, machine: str) -> Failure:
 
 def tail(text: str) -> str:
     return '\n'.join(l.rstrip() for l in text.strip().splitlines()[-TAIL_LINES:])
-
-
-def existing(repo: str, failure: Failure) -> Optional[int]:
-    out = ledger.gh('issue', 'list', '-R', repo, '--state', 'open', '--label', FIX, '--limit', '200', '--json', 'number,body,labels')
-    mark = f'{MARK}{failure.signature} -->'
-    for i in json.loads(out or '[]'):
-        if FIX in [l['name'] for l in i.get('labels', [])] and mark in (i.get('body') or ''):
-            return i['number']
-    return None
-
-
-def closed_unloaded(repo: str, failure: Failure, running: str, code_root: Path) -> Optional[int]:
-    """The closed fix issue for this signature whose closing merge is not in `running`, else None (#654). A fix issue closes the moment
-    its fix merges, while the dispatcher runs the code it loaded until it restarts; a repeat in that gap is the fixed failure. Only the
-    most recent closed issue of the signature counts. Closed by hand (no PR), every closing merge already in `running` (the fix ran and
-    failed), or a gh error: None, so the failure files as before. A merge commit unknown to the local clone is not loaded."""
-    try:
-        out = ledger.gh('issue', 'list', '-R', repo, '--state', 'closed', '--label', FIX, '--limit', '200', '--json', 'number,body,labels')
-        mark = f'{MARK}{failure.signature} -->'
-        found = [i['number'] for i in json.loads(out or '[]')
-                 if FIX in [l['name'] for l in i.get('labels', [])] and mark in (i.get('body') or '')]
-        if not found:
-            return None
-        number = max(found)
-        refs = json.loads(ledger.gh('issue', 'view', str(number), '-R', repo, '--json', 'closedByPullRequestsReferences') or '{}')
-        merges = []
-        for pr in refs.get('closedByPullRequestsReferences') or []:
-            where = pr.get('repository') or {}
-            pr_repo = f'{where["owner"]["login"]}/{where["name"]}' if where.get('name') and (where.get('owner') or {}).get('login') else repo
-            view = json.loads(ledger.gh('pr', 'view', str(pr['number']), '-R', pr_repo, '--json', 'mergeCommit') or '{}')
-            merges += [(view.get('mergeCommit') or {}).get('oid')]
-    except (ledger.GhError, ValueError, KeyError, TypeError):
-        return None
-    merges = [m for m in merges if m]
-    if any(not _contains(code_root, running, m) for m in merges):
-        return number
-    return None
-
-
-def _contains(code_root: Path, running: str, commit: str) -> bool:
-    """`commit` is in the code at `running` (an ancestor of it). A commit the clone does not have is not."""
-    done = subprocess.run(['git', '-C', str(code_root), 'merge-base', '--is-ancestor', commit, running], capture_output=True, check=False)
-    return done.returncode == 0
-
-
-def file(repo: str, failure: Failure, log: str, task_id: Optional[str], running: Optional[str] = None,
-         code_root: Optional[Path] = None) -> tuple[Optional[int], str]:
-    """(issue number, 'filed' | 'known' | 'not-loaded'): the open fix issue for this signature, or a new one. A failure of the same
-    signature files once."""
-    found = existing(repo, failure)
-    if found:
-        return found, 'known'
-    if running and code_root:
-        fixed = closed_unloaded(repo, failure, running, code_root)
-        if fixed:
-            return fixed, 'not-loaded'
-    ledger.ensure_label(repo, FIX)
-    labels = [FIX]
-    if failure.factory:
-        ledger.ensure_label(repo, 'step:grill')
-        labels.append('step:grill')     # the normal flow: design session, build, review page, the owner's merge
-    body = (f'{MARK}{failure.signature} -->\n'
-            f'A run failed: {failure.summary}.\n\n'
-            f'Task it hit: {task_id or "none known"}\n'
-            f'Cause: {"in the factory; the normal flow runs on this issue" if failure.factory else "outside the factory (network or provider); a log ticket only"}.\n\n'
-            f'Log tail:\n\n```\n{tail(log) or "(no log)"}\n```\n')
-    args = ['issue', 'create', '-R', repo, '--title', f'Fix: {failure.summary}', '--body', body]
-    for l in labels:
-        args += ['--label', l]
-    out = ledger.gh(*args)
-    m = re.search(r'/issues/(\d+)', out or '')
-    return (int(m.group(1)) if m else None), 'filed'

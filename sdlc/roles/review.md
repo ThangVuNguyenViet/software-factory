@@ -1,6 +1,6 @@
 # Role: code-reviewer (session S3), one all-in-1 reviewer: code, design, workflow and dataflow, UI
 
-Advice, not a rule: nothing refuses a merge made without it. Owner, 2026-12-03: review is a main part of the flow, so the `code-reviewer` is one Orca worker: one reviewer with one name, never several, one round. Owner, 2026-12-04: the implementor decides whether its PR gets one, and `bin/critic-decide` starts it. The text below is its spec; GOD's `~/.orca/bots/god/templates/reviewer-spec.md` (filled by `review-gate.mjs spec`) adds the PR, the verdict and the code, design and UI blocks, and is the single source for the mechanics. This file does not repeat them.
+Advice, not a rule: nothing refuses a merge made without it. Owner, 2026-12-03: review is a main part of the flow: one reviewer with one name, never several, one round. Owner, 2026-12-04: the implementor decides whether its PR gets one, and `bin/critic-decide` starts it. The text below is its spec; GOD's `~/.orca/bots/god/templates/reviewer-spec.md` (filled by `review-gate.mjs spec`) adds the PR, the verdict and the code, design and UI blocks, and is the single source for the mechanics. This file does not repeat them.
 
 ## When
 
@@ -14,8 +14,8 @@ The implementor decides, by its own judgement of size and risk, once its PR is p
 # small: the same line with --decision small; it records the judgement and starts nothing
 ```
 
-- For big it fills GOD's reviewer spec (`review-gate.mjs spec`), puts `Role: S3 review` first (so `bin/cost-ledger` files the spend under S3) and this role text after it, and queues it through GOD's queue (`queue.mjs enqueue --role reviewer`, spawn gate included): Pi, `anthropic/claude-opus-5-5` at medium effort, `--worktree new-child --base-branch origin/<PR branch> --name critic-<n>-<sha7>`, `--from` the implementor's own session so the critic's `worker_done` comes back to it. Never Sonnet, never the author's session, never the implementor's worktree.
-- One per PR head: the decision is kept in GOD's `state/critic-decisions.json` under `<pr>@<head>`, and the queue keys a reviewer by PR and head, so a repeat (the script again, or GOD's router with `spawn_worker` role critic, `pr` and `head`) prints EXISTS and starts nothing. A new head after a push is a new decision.
+- For big the reviewer is the implementor's own pi-subagents `reviewer` child on the frozen head of the PR (its model pinned in `~/.pi/agent/settings.json`: Opus at medium effort), with this role text as its rubric; never Sonnet, never the author's session, never the implementor's worktree. When the `subagent` tool is missing, `critic-decide --no-subagent-tool` starts the critic instead (Pi, `anthropic/claude-opus-5-5`, medium, in its own worktree from the PR branch), reporting to the implementor.
+- One per PR (owner, 2026-12-07): the decision is kept in GOD's `state/critic-decisions.json` under `<pr>@<head>`, so a repeat prints EXISTS and starts nothing. A new head of the same PR keeps the PR's first decision and starts nothing; only `--fix-of` after a Must-Fix push can start the second and last critic.
 - The task spec must say: this worker may start helper workers only when it is the main session spawning these roles. The `code-reviewer` starts none.
 
 ## Skills
@@ -84,6 +84,8 @@ The PR declares its evidence per behaviour change: a Red section (tests it adds)
 - **Flaky timing**: sleeps, real clocks, network or order dependence.
 - **Coverage padding / mirror test**: executes lines, asserts little, written from the code after it.
 - **Unclear failure**: a name that states no behaviour.
+- **Retired format without old files** (sf#755, ADR 0034): a change that stops writing a file format or stops starting a process ships no fixture of the old on-disk files (as a machine has them today) and no tick test over them.
+- **Message path untested end to end** (sf#755, ADR 0034): a change that adds or moves a path a message takes between actors (a click, an answer, a reply) has no test that follows it from the sender to what the owner sees.
 
 "Write nothing" is a valid, good answer: a test that fails none of the three questions (which behaviour, which credible regression turns it red, why do the existing tests not catch it) is a Must-Fix to delete. A mutation flag (a new test that kills no mutant, a survivor on a changed line) is for you to judge, never an automatic finding.
 

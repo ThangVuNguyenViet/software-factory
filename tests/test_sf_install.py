@@ -23,8 +23,7 @@ if sys.argv[1:3] == ['project', 'setups']:
 if sys.argv[1:3] == ['automations', 'list']:
     made = [json.loads(l) for l in open(log) if '"automations", "create"' in l]
     gone = [json.loads(l)[-1] for l in open(log) if '"automations", "remove"' in l]
-    have = [{'id': 'old-sync', 'name': 'GOD needs-you sync'}] if os.environ.get('FAKE_OLD_SYNC') else []
-    have += [{'id': f'a{i}', 'name': m[m.index('--name') + 1]} for i, m in enumerate(made)]
+    have = [{'id': f'a{i}', 'name': m[m.index('--name') + 1]} for i, m in enumerate(made)]
     print(json.dumps({'result': {'automations': [a for a in have if a['id'] not in gone]}}))
 '''
 
@@ -56,7 +55,7 @@ class Install(unittest.TestCase):
         self.setups.write_text(json.dumps({'result': {'setups': [{'id': 's1', 'path': str(self.repo), 'worktreeBasePath': '/elsewhere'}]}}))
 
     def run_install(self, *args):
-        env = {**os.environ, 'HOME': str(self.home), 'PATH': f'{self.bin}:{os.environ["PATH"]}', 'SOFTWARE_FACTORY': str(self.sf),
+        env = {**{k: v for k, v in os.environ.items() if k not in ('GOD_HOME', 'GOD_STATE_DIR')}, 'HOME': str(self.home), 'PATH': f'{self.bin}:{os.environ["PATH"]}', 'SOFTWARE_FACTORY': str(self.sf),
                'FAKE_LOG': str(self.log), 'FAKE_SETUPS': str(self.setups), 'CLAUDE_SETTINGS': str(self.home / '.claude' / 'settings.json')}
         return subprocess.run([sys.executable, str(ROOT / 'bin' / 'sf-install'), *args], capture_output=True, text=True, env=env, check=False)
 
@@ -147,6 +146,71 @@ class Install(unittest.TestCase):
         self.assertEqual(got['subagents']['agentOverrides']['reviewer']['model'], 'anthropic/claude-opus-5-5')
         self.assertNotIn('pi subagent', self.run_install('--check').stdout)
 
+    def pi_agent(self) -> Path:
+        (self.sf / 'pi').mkdir(exist_ok=True)
+        (self.sf / 'pi' / 'one-provider').write_bytes((ROOT / 'pi' / 'one-provider').read_bytes())
+        return self.home / '.pi' / 'agent'
+
+    def test_pi_names_claude_models_one_way_and_keeps_the_proxy_and_every_model(self):
+        """Owner, 9 Dec 2026: anthropic/ and claude-code/ (and cliproxy/) were the same proxy under three names. my-pc's files that day."""
+        agent = self.pi_agent()
+        agent.mkdir(parents=True, exist_ok=True)
+        proxy = {'baseUrl': 'http://127.0.0.1:8317', 'apiKey': 'k'}
+        opus, only_alias = {'id': 'claude-opus-5-5', 'reasoning': True}, {'id': 'claude-fable-9', 'provider': 'claude-code', 'api': 'x'}
+        (agent / 'models.json').write_text(json.dumps({'providers': {
+            'cliproxy': {**proxy, 'api': 'anthropic-messages', 'models': [opus]},
+            'claude-code': {**proxy, 'api': 'anthropic-messages', 'models': [opus, only_alias]},
+            'openai': {'baseUrl': 'http://o'}}}))
+        (agent / 'models-store.json').write_text(json.dumps({'anthropic': {'models': [opus]}}))
+        (agent / 'settings.json').write_text(json.dumps({
+            'defaultProvider': 'cliproxy', 'packages': ['npm:pi-memory', 'https://github.com/earendil-works/pi-claude-code'],
+            'compaction': {'modelOverrides': {'claude-code/claude-opus-5-5': {'reserveTokens': 1}}},
+            'subagents': {'agentOverrides': {'reviewer': {'model': 'anthropic/claude-opus-5-5'}, 'scout': {'model': 'claude-code/claude-haiku-5-5'}}}}))
+        (agent / 'auth.json').write_text(json.dumps({'claude-code': {'type': 'api_key'}, 'anthropic': {'type': 'oauth'}, 'openai': {'type': 'oauth'}}))
+        (agent / 'bin').mkdir()
+        (agent / 'bin' / 'pi-claude-code-alias.py').write_text('#')
+        # the Mac, 9 Dec 14:00: a /multilogin account sent its own OAuth token to the proxy, which answered 401 Invalid API key
+        (agent / 'multiprovider-auth.json').write_text(json.dumps({'version': 1, 'providers': {'anthropic': {
+            'includeUpstream': False, 'accounts': [{'label': 'justinvu', 'enabled': True, 'credential': {'type': 'oauth'}}]},
+            'openai': {'includeUpstream': True, 'accounts': []}}}))
+        self.assertIn('pi providers: models.json: claude-code, cliproxy folded into anthropic', self.run_install('--check').stdout)
+        self.run_install()
+        models = json.loads((agent / 'models.json').read_text())['providers']
+        self.assertEqual(sorted(models), ['anthropic', 'openai'])
+        self.assertEqual((models['anthropic']['baseUrl'], models['anthropic']['apiKey']), ('http://127.0.0.1:8317', 'k'))
+        self.assertEqual(models['anthropic']['models'], [{'id': 'claude-fable-9'}])     # Pi's own catalog has opus already
+        settings = json.loads((agent / 'settings.json').read_text())
+        self.assertEqual(settings['defaultProvider'], 'anthropic')
+        self.assertNotIn('https://github.com/earendil-works/pi-claude-code', settings['packages'])
+        self.assertEqual(settings['compaction']['modelOverrides'], {'anthropic/claude-opus-5-5': {'reserveTokens': 1}})
+        self.assertEqual(settings['subagents']['agentOverrides']['scout']['model'], 'anthropic/claude-haiku-5-5')
+        self.assertEqual(json.loads((agent / 'auth.json').read_text()), {'openai': {'type': 'oauth'}})
+        self.assertFalse((agent / 'bin' / 'pi-claude-code-alias.py').exists())
+        self.assertEqual(list(json.loads((agent / 'multiprovider-auth.json').read_text())['providers']), ['openai'])   # the proxy is the only Claude multilogin
+        self.assertTrue(list(agent.glob('models.json.bak-*-one-anthropic')))
+        self.assertNotIn('pi providers', self.run_install('--check').stdout)
+
+    def test_an_anthropic_provider_with_its_own_endpoint_keeps_it(self):
+        agent = self.pi_agent()
+        agent.mkdir(parents=True, exist_ok=True)
+        (agent / 'models.json').write_text(json.dumps({'providers': {'anthropic': {'baseUrl': 'http://mine', 'apiKey': 'a'},
+                                                                      'claude-code': {'baseUrl': 'http://other', 'apiKey': 'b'}}}))
+        self.run_install()
+        self.assertEqual(json.loads((agent / 'models.json').read_text())['providers'], {'anthropic': {'baseUrl': 'http://mine', 'apiKey': 'a'}})
+
+    def test_the_critics_reviewer_tool_is_added_to_pis_packages_and_other_packages_kept(self):
+        # sf#755: npm:pi-subagents was missing from the Mac's packages, so a worker had no subagent tool for its critic
+        settings = self.home / '.pi' / 'agent' / 'settings.json'
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(json.dumps({'packages': ['npm:pi-memory', {'source': 'git:github.com/x/y'}], 'theme': 'dark'}))
+        self.assertIn("pi reviewer tool: the critic's reviewer tool (pi-subagents) is not installed in Pi", self.run_install('--check').stdout)
+        self.assertIn('fixed: pi reviewer tool', self.run_install().stdout)
+        got = json.loads(settings.read_text())
+        self.assertEqual((got['packages'], got['theme']), (['npm:pi-memory', {'source': 'git:github.com/x/y'}, 'npm:pi-subagents'], 'dark'))
+        self.assertNotIn('pi reviewer tool', self.run_install('--check').stdout)
+        settings.write_text(json.dumps({'packages': [{'source': 'npm:pi-subagents@0.9.1'}]}))
+        self.assertNotIn('pi reviewer tool', self.run_install('--check').stdout)
+
     def test_the_dream_automation_is_made_once_on_the_mac_with_its_precheck(self):
         god = self.home / '.orca' / 'bots' / 'god'
         god.mkdir(parents=True)        # brother-vm keeps GOD's state folder too, but not its chat: no automations there (6 Dec 2026)
@@ -162,21 +226,6 @@ class Install(unittest.TestCase):
         self.assertTrue(cmd[cmd.index('--precheck') + 1].endswith('dream --pending'))
         self.assertIn('claude-sonnet-5-5', ' '.join(cmd))
         self.assertNotIn('GOD dream', self.run_install('--check').stdout)
-
-    def test_the_retired_needs_you_automation_is_removed_and_never_made_again(self):
-        god = self.home / '.orca' / 'bots' / 'god'
-        (god / '.pi' / 'extensions').mkdir(parents=True)
-        (god / '.pi' / 'extensions' / 'god-router.ts').write_text('watchNeedsYou')
-        os.environ['FAKE_OLD_SYNC'] = '1'
-        try:
-            self.assertIn('orca automation GOD needs-you sync: retired', self.run_install('--check').stdout)
-            self.run_install()
-            removed = [json.loads(l) for l in self.log.read_text().splitlines() if '"automations", "remove"' in l]
-            self.assertEqual(removed, [['automations', 'remove', '--id', 'old-sync']])
-            self.assertNotIn('needs-you sync', self.run_install('--check').stdout)
-            self.assertFalse(any('needs-you sync' in l for l in self.log.read_text().splitlines() if '"create"' in l))
-        finally:
-            del os.environ['FAKE_OLD_SYNC']
 
     def test_a_router_without_the_watch_is_reported(self):
         god = self.home / '.orca' / 'bots' / 'god'
@@ -241,6 +290,157 @@ class Install(unittest.TestCase):
         done = self.run_install()
         self.assertIn('the clone has a pre-push hook of its own', done.stdout)
         self.assertIn('echo mine', hook.read_text())
+
+    def test_gods_worker_tools_are_installed_on_a_machine_without_gods_chat_and_local_files_are_kept(self):
+        """#697 (carehub#1216 q1 A): brother-vm had no ~/.orca/bots/god/bin, so the critic did not start on #1165's first head."""
+        worker = self.sf / 'god' / 'worker'
+        (worker / 'lib').mkdir(parents=True)
+        (worker / 'templates').mkdir()
+        (worker / 'review-gate.mjs').write_text('gate v2')
+        (worker / 'spawn-gate.sh').write_text('#!/bin/sh\nexit 0\n')
+        (worker / 'spawn-gate.sh').chmod(0o755)
+        (worker / 'lib' / 'manifest.mjs').write_text('lib')
+        (worker / 'templates' / 'reviewer-spec.md').write_text('spec')
+        god = self.home / '.orca' / 'bots' / 'god'
+        (god / 'bin').mkdir(parents=True)                       # GOD's state folder, no chat: brother-vm
+        (god / 'bin' / 'review-gate.mjs').write_text('gate v1')
+        (god / 'bin' / 'mine.sh').write_text('local only')
+        check = self.run_install('--check')
+        self.assertIn("drift: GOD's worker tools: differ from god/worker: bin/lib/manifest.mjs, bin/review-gate.mjs, bin/spawn-gate.sh, "
+                      'templates/reviewer-spec.md', check.stdout)
+        self.assertEqual((god / 'bin' / 'review-gate.mjs').read_text(), 'gate v1')
+        self.assertIn("fixed: GOD's worker tools", self.run_install().stdout)
+        self.assertEqual((god / 'bin' / 'review-gate.mjs').read_text(), 'gate v2')
+        self.assertEqual((god / 'bin' / 'lib' / 'manifest.mjs').read_text(), 'lib')
+        self.assertEqual((god / 'templates' / 'reviewer-spec.md').read_text(), 'spec')
+        self.assertTrue(os.access(god / 'bin' / 'spawn-gate.sh', os.X_OK))
+        self.assertEqual((god / 'bin' / 'mine.sh').read_text(), 'local only')
+        self.assertNotIn('worker tools', self.run_install('--check').stdout)
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'a systemd user timer')
+    def test_one_install_puts_the_sweeps_timer_and_gods_worker_tools_on_a_machine_together(self):
+        """Joint (sf#790 with #697): brother-vm gets the sweep's timer (ADR 0035 item 7) and the gate GOD's queue runs (god/worker) from
+        the same sf-install, each fixed without undoing the other."""
+        worker = self.sf / 'god' / 'worker'
+        worker.mkdir(parents=True)
+        (worker / 'spawn-gate.sh').write_text('#!/bin/sh\nexit 0\n')
+        god = self.home / '.orca' / 'bots' / 'god'
+        (god / 'bin').mkdir(parents=True)
+        enabled = self.home / 'timer-enabled'
+        (self.bin / 'systemctl').write_text(f'#!/bin/sh\ncase "$*" in *is-enabled*) [ -e {enabled} ]; exit $? ;; *enable*) touch {enabled} ;; esac\n')
+        (self.bin / 'systemctl').chmod(0o755)
+        check = self.run_install('--check').stdout
+        self.assertIn('drift: sweep timer: missing', check)
+        self.assertIn("drift: GOD's worker tools", check)
+        fixed = self.run_install().stdout
+        self.assertIn('fixed: sweep timer', fixed)
+        self.assertIn("fixed: GOD's worker tools", fixed)
+        unit = self.home / '.config' / 'systemd' / 'user' / 'sf-sweep.service'
+        self.assertIn(f'{self.sf}/bin/dispatch sweep', unit.read_text())
+        self.assertEqual((god / 'bin' / 'spawn-gate.sh').read_text(), '#!/bin/sh\nexit 0\n')
+        again = self.run_install('--check').stdout
+        self.assertNotIn('sweep timer', again)
+        self.assertNotIn('worker tools', again)
+
+    def test_the_macs_live_tools_are_pulled_into_god_worker_and_until_then_the_mac_names_them(self):
+        """#697: the tools live only in the Mac's ~/.orca/bots/god; one command copies them into the repo for a commit, and the Mac's
+        own sf-install says so while the repo has none (it never overwrites GOD's live tools with nothing)."""
+        god = self.home / '.orca' / 'bots' / 'god'
+        (god / '.pi' / 'extensions').mkdir(parents=True)
+        (god / '.pi' / 'extensions' / 'god-router.ts').write_text('')     # GOD's chat lives here: the Mac
+        for rel, text in (('bin/review-gate.mjs', 'gate'), ('bin/queue.mjs', 'queue'), ('bin/spawn-gate.sh', 'gate.sh'),
+                          ('bin/lib/io.mjs', 'io'), ('bin/ops/drain.sh', 'ops'), ('bin/node_modules/x/index.js', 'dep'),
+                          ('bin/other.mjs', 'not a worker tool'), ('templates/reviewer-spec.md', 'spec'), ('templates/notes.txt', 'x')):
+            (god / rel).parent.mkdir(parents=True, exist_ok=True)
+            (god / rel).write_text(text)
+        (god / 'bin' / 'spawn-gate.sh').chmod(0o755)
+        self.assertIn("drift: GOD's worker tools: god/worker is empty: run bin/sf-install --pull-worker-tools on this machine and commit",
+                      self.run_install('--check').stdout)
+        done = self.run_install('--pull-worker-tools', str(self.sf))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        worker = self.sf / 'god' / 'worker'
+        got = sorted(p.relative_to(worker).as_posix() for p in worker.rglob('*') if p.is_file())
+        self.assertEqual(got, ['lib/io.mjs', 'ops/drain.sh', 'queue.mjs', 'review-gate.mjs', 'spawn-gate.sh', 'templates/reviewer-spec.md'])
+        self.assertTrue(os.access(worker / 'spawn-gate.sh', os.X_OK))
+        self.assertNotIn('worker tools', self.run_install('--check').stdout)      # the repo now matches the Mac byte for byte
+
+    def git(self, repo, *args):
+        return subprocess.run(['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@t', *args], capture_output=True, text=True, check=True).stdout.strip()
+
+    def sf_clone(self):
+        """self.sf as a clone of a bare origin, and a second clone that pushes to it."""
+        self.git(self.sf, 'init', '-q', '-b', 'main')
+        self.git(self.sf, 'add', '-A')
+        self.git(self.sf, 'commit', '-qm', 'one')
+        origin = self.home / 'origin.git'
+        subprocess.run(['git', 'clone', '-q', '--bare', str(self.sf), str(origin)], check=True)
+        self.git(self.sf, 'remote', 'add', 'origin', str(origin))
+        self.git(self.sf, 'fetch', '-q', 'origin')
+        other = self.home / 'other'
+        subprocess.run(['git', 'clone', '-q', str(origin), str(other)], check=True)
+        return other
+
+    def push_commit(self, other, name):
+        (other / name).write_text(name)
+        self.git(other, 'add', name)
+        self.git(other, 'commit', '-qm', name)
+        self.git(other, 'push', '-q', 'origin', 'main')
+
+    def test_software_factory_behind_origin_main_is_fast_forwarded_and_a_branch_or_local_edit_is_drift(self):
+        """#697: brother-vm's software-factory was 51 commits behind origin/main, so its bin/dispatch was old."""
+        other = self.sf_clone()
+        self.push_commit(other, 'two')
+        self.push_commit(other, 'three')
+        self.assertIn('drift: software-factory: 2 commits behind origin/main', self.run_install('--check').stdout)
+        self.assertFalse((self.sf / 'three').exists())
+        self.assertIn('fixed: software-factory', self.run_install().stdout)
+        self.assertEqual(self.git(self.sf, 'rev-parse', 'HEAD'), self.git(other, 'rev-parse', 'HEAD'))
+        self.assertNotIn('software-factory:', self.run_install('--check').stdout)
+        self.push_commit(other, 'four')
+        (self.sf / 'two').write_text('edited here')
+        done = self.run_install()
+        self.assertIn('drift: software-factory: 1 commit behind origin/main, with local changes', done.stdout)
+        self.assertEqual((self.sf / 'two').read_text(), 'edited here')
+        self.git(self.sf, 'checkout', '-q', '--', 'two')
+        self.git(self.sf, 'checkout', '-qb', 'wip')
+        self.assertIn('drift: software-factory: on branch wip, not main', self.run_install().stdout)
+
+    def test_a_hung_fetch_of_software_factory_is_a_drift_line_not_a_crash(self):
+        """Critic of #781 (Must-Fix): one git fetch that times out must not abort every other line and fix of the run."""
+        from unittest import mock
+        from dispatcher import install
+        self.sf_clone()
+        real = subprocess.run
+
+        def hung(cmd, *a, **kw):
+            if 'fetch' in cmd:
+                raise subprocess.TimeoutExpired(cmd, kw.get('timeout'))
+            return real(cmd, *a, **kw)
+        with mock.patch.object(install.subprocess, 'run', hung):
+            got = install.sf_current_items(self.sf)
+        self.assertEqual([(w, y) for w, y, _ in got], [('software-factory', 'cannot fetch origin main: timed out after 120s')])
+
+    def test_a_god_path_a_brief_names_is_red_when_missing_on_this_machine(self):
+        """#697: briefs and critic-decide name ~/.orca/bots/god paths; one missing on the machine a worker runs on is a red line."""
+        (self.sf / 'sdlc' / 'roles').mkdir(parents=True)
+        (self.sf / 'sdlc' / 'roles' / 'review.md').write_text(
+            'Spec: ~/.orca/bots/god/templates/reviewer-spec.md. Then run `~/.orca/bots/god/bin/review-gate.mjs verify`.\n'
+            'The record: ~/.orca/bots/god/state/critic-decisions.json; lessons in ~/.orca/bots/god/wiki.\n')
+        god = self.home / '.orca' / 'bots' / 'god'
+        (god / 'state').mkdir(parents=True)                     # state files are written on first use; the wiki lives with GOD's chat
+        (god / 'templates').mkdir()
+        (god / 'templates' / 'reviewer-spec.md').write_text('x')
+        done = self.run_install('--check')
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('drift: GOD path ~/.orca/bots/god/bin/review-gate.mjs: missing (named in sdlc/roles/review.md)', done.stdout)
+        self.assertNotIn('reviewer-spec.md: missing', done.stdout)
+        self.assertNotIn('critic-decisions.json', done.stdout)
+        self.assertNotIn('god/wiki', done.stdout)
+        (god / 'bin').mkdir()
+        (god / 'bin' / 'review-gate.mjs').write_text('x')
+        self.assertNotIn('GOD path', self.run_install('--check').stdout)
+        (god / 'templates' / 'reviewer-spec.md').unlink()
+        self.assertIn('drift: GOD path ~/.orca/bots/god/templates/reviewer-spec.md: missing', self.run_install('--check').stdout)
 
     def test_machine_other_than_local_runs_it_over_ssh(self):
         ssh = self.bin / 'ssh'

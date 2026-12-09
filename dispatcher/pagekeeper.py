@@ -13,7 +13,6 @@ The keeper never opens a browser tab. Before #700 Mac grill pages died with thei
 from __future__ import annotations
 
 import json
-import os
 import posixpath
 import shlex
 import subprocess
@@ -25,7 +24,7 @@ from types import SimpleNamespace
 from typing import Optional
 from urllib.parse import urlsplit, urlunsplit
 
-from . import askpage, focus, reviewsession
+from . import askpage, focus, host, reviewsession
 
 PROBE_SECONDS = 3
 FIRST_MINUTE = 60           # a page listed less than this ago was just started (and opened) by its worker
@@ -70,10 +69,9 @@ def _port(url: str) -> Optional[int]:
 
 
 def serve_here(session: str, port: int) -> None:
-    """`server.mjs serve --detach` on the Mac in its own session: it outlives this tick and any terminal."""
-    env = {k: v for k, v in os.environ.items() if k not in ('ORCA_TERMINAL_HANDLE', 'ORCA_ENVIRONMENT')}   # the page's Open-in-Orca stays the worker's
+    """`server.mjs serve --detach` on the Mac in its own session: it outlives this tick and any terminal, never as this session."""
     subprocess.run([reviewsession.node(), str(reviewsession.grill_home() / 'server.mjs'), 'serve', '--session', session, '--port', str(port), '--detach'],
-                   stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False, timeout=30, env=env, start_new_session=True)
+                   stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False, timeout=30, env=host.server_env(), start_new_session=True)
 
 
 def serve_there(host: str, session: str, port: int) -> None:
@@ -121,7 +119,8 @@ def keep_one(state: Path, item: dict) -> Optional[dict]:
 
 
 def keep(state: Path, config, waiting: list, open_tasks=None, now: Optional[float] = None) -> list:
-    """One pass: one record per page the keeper acted on (for the tick log). Never opens a browser tab, never raises for one page."""
+    """One pass: one record per page the keeper acted on (for the tick log). Never opens a browser tab, never raises for one page.
+    Each page it probed gets `reachable` set on its item (#764): whether it answers from the Mac after this pass."""
     now = now or time.time()
     out = []
     for item in pages(Path(state), waiting, open_tasks):
@@ -131,6 +130,7 @@ def keep(state: Path, config, waiting: list, open_tasks=None, now: Optional[floa
             done = keep_one(Path(state), item)
         except Exception as err:        # noqa: BLE001 -- one page's failure never stops the others or the tick
             done = {'action': 'page-keep', 'key': item.get('key'), 'did': 'failed', 'up': False, 'why': f'{type(err).__name__}: {err}'[:300]}
+        item['reachable'] = done is None or bool(done.get('up'))
         if done:
             out.append(done)
     return out

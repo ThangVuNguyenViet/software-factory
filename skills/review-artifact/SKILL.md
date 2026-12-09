@@ -14,7 +14,7 @@ Both parts show the change **in place, against how it works today** (owner, 5 De
 
 A part with nothing to show is not drawn. A docs-only or tiny PR still shows System: when system.md draws no graph the builder draws one node, "N files changed", claiming every non-UI file.
 
-The page carries one small title line (PR number, title, short head SHA) and an invisible `<meta name="pr-head">` the gate reads. It has **no** verdict banner, "Review: none", merge command or Copy button, checks or stats tables, steps, intro or summary prose, "what changed" text or reviewer prose. That information goes elsewhere: the verdict line, the merge command, the head SHA and the review state go on the Needs-you card and in `worker_done`.
+The page carries one small title line (PR number, title, short head SHA) and an invisible `<meta name="pr-head">` the gate reads. It has **no** verdict banner, "Review: none", merge line or Copy button, checks or stats tables, steps, intro or summary prose, "what changed" text or reviewer prose. That information goes elsewhere: the verdict line, the head SHA and the review state go in `worker_done`; the dispatcher merges with `gh pr merge <n> --merge` on the owner's Merge, never pinned to a head.
 
 ## What never counts as visual
 
@@ -35,7 +35,7 @@ A PR may get one fresh independent reviewer at a frozen head; the implementor de
 - For UI changes the reviewer captures before (base) and after (head) screenshots per scenario and named viewport, and the affected screen flow. Where the repo has a saved screen map (`docs/ui/journeys.json`) with a generator (baron: `pnpm ui:graph`), the screen-flow graph is that script's output.
 - For a change to services, APIs, data models, queues, workflows or dataflow the reviewer also draws the before and after graphs; you reuse them in system.md.
 - When a reviewer ran, never take screenshots to fill a gap. With none, the implementor captures before and after itself. Existing screenshots in the PR are claims, not evidence.
-- The reviewer's verdict, its checks and its stale-evidence warnings go in `worker_done` and on the Needs-you card, never on the page.
+- The reviewer's verdict, its checks and its stale-evidence warnings go in `worker_done`, never on the page.
 
 ## What you write: system.md and screens.json
 
@@ -104,13 +104,13 @@ Owner rule, 2026-12-03: **never look at the picture of a graph or diagram on thi
 
 Report the receipts, the size and the path, not how the page looks.
 
-## Delivery: Orca only
+## Delivery: the Mac page server
 
-The decision happens in Orca. Name the page's path (`~/review-staging/<repo>-pr-<n>/index.html`) in `worker_done`; the coordinator opens it for the owner as a rendered tab (`orca tab create --url file://<path> --split right --focus`). The page carries no decision UI; the owner gate carries the options Merge / Send back / Hold. Never publish it with `orca artifacts share` (a link outside this Mac) unless the owner explicitly allowed it for this PR.
+Name the page's path (`~/review-staging/<repo>-pr-<n>/index.html`) in `worker_done` and record it with `bin/dispatch worker-done`. The one Mac page server (localhost:8765, launchd `com.software-factory.pages`) serves it with the Merge, Send back and Hold buttons and it opens in the owner's Chrome; Orca's own Needs-you item links it, with no options on the item (ADR 0046). The page you build carries no decision UI of its own; the server adds the buttons. Never publish it with `orca artifacts share` (a link outside this Mac) unless the owner explicitly allowed it for this PR.
 
 **Nothing goes to GitHub.** Do not commit the page or its pictures, do not link or embed them in the PR body, and never upload them to a public host. Never put private URLs, tokens or customer data in the page.
 
-In `worker_done`, report the PR head SHA, the review verdict line (or "Review: none"), the merge command, the page's path and size, and the coverage line: this is where the information the page no longer carries lives.
+In `worker_done`, report the PR head SHA, the review verdict line (or "Review: none"), the page's path and size, and the coverage line: this is where the information the page no longer carries lives.
 
 ## Opening the page
 

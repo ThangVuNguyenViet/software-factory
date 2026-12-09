@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Where a held Mac job runs: the spill rule (owner, 2026-12-04: "let a Mac job spill to the VM when the Mac holds").
 
-GOD's queue starts each job on a target, `local` (the Mac) or `brother-vm`, after its spawn gate (`spawn-gate.sh <target>`, which
+GOD's queue starts each job on a target, `local` (the Mac) or `brother-vm`, after its spawn gate (`libexec/spawn-gate.sh <target>`, which
 prints `ALLOW target=...` and exits 0, or `HOLD target=...` and exits non-zero). The rule for a job asked for `local`:
 
 1. the gate allows `local`: it runs on the Mac;
@@ -11,7 +11,7 @@ prints `ALLOW target=...` and exits 0, or `HOLD target=...` and exits non-zero).
 A job asked for `brother-vm` only asks the VM's gate, and a pinned job (`--pin`, one that needs the Mac itself: a simulator, a
 signed build, the owner's browser) never spills. A gate that cannot be run counts as a hold.
 
-This is the rule and its test only. GOD's queue (`~/.orca/bots/god/bin/queue.mjs`, outside git) still has to call it, or do the
+This is the rule and its test only. GOD's queue (`~/.orca/bots/god/bin/queue.mjs`, from god/worker/queue.mjs since sf#697) still has to call it, or do the
 same, before it holds a `local` start.
 
     python3 libexec/spill.py [--target local|brother-vm] [--pin] [--gate PATH] [--json]
@@ -30,8 +30,9 @@ LOCAL, VM, HOLD = 'local', 'brother-vm', 'hold'
 
 
 def default_gate():
-    """GOD's spawn gate: $GOD_SPAWN_GATE, else ~/.orca/bots/god/bin/spawn-gate.sh."""
-    return os.environ.get('GOD_SPAWN_GATE') or str(Path.home() / '.orca' / 'bots' / 'god' / 'bin' / 'spawn-gate.sh')
+    """The spawn gate: $GOD_SPAWN_GATE, else this checkout's libexec/spawn-gate.sh (sf#790: it was GOD's home copy, outside git, so a
+    fix to it never reached the Mac)."""
+    return os.environ.get('GOD_SPAWN_GATE') or str(Path(__file__).resolve().parent / 'spawn-gate.sh')
 
 
 def ask_gate(gate, target):
@@ -66,7 +67,7 @@ def main(argv=None):
     p.add_argument('--target', default=LOCAL, help='the machine the job asked for (default local): local or a machine in dispatcher.yaml')
     p.add_argument('--spill-to', default=VM, help='comma-separated machines a held local job may spill to, in order (default brother-vm)')
     p.add_argument('--pin', action='store_true', help='the job needs this machine: never spill')
-    p.add_argument('--gate', help='spawn gate script (default $GOD_SPAWN_GATE or GOD home)')
+    p.add_argument('--gate', help='spawn gate script (default $GOD_SPAWN_GATE or libexec/spawn-gate.sh)')
     p.add_argument('--json', action='store_true')
     a = p.parse_args(argv)
     where, lines = place(a.target, a.pin, a.gate, tuple(m for m in a.spill_to.split(',') if m))

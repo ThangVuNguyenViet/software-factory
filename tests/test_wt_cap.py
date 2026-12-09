@@ -114,18 +114,6 @@ class WtCap(Fixture):
         self.assertIn('uncommitted files', self.run_cap(merged='done'))
         self.assertTrue(p.exists())
 
-    def test_orca_removes_the_worktree_and_its_session(self):
-        p = self.worktree('done')
-        orca = Path(self.tmp.name) / 'orca'
-        orca.write_text('#!/bin/sh\necho "$@" > "$ORCA_LOG"\ngit -C "$REPO" worktree remove "${4#path:}"\n')
-        orca.chmod(0o755)
-        env = dict(os.environ, WT_CAP_GH=str(self.gh), MERGED_BRANCH='done', WT_CAP_ORCA=str(orca), ORCA_LOG=str(Path(self.tmp.name) / 'log'),
-                   REPO=str(self.repo))
-        out = subprocess.run([sys.executable, str(WT_CAP), '--repo', str(self.repo), '--orca'], capture_output=True, text=True, env=env).stdout
-        self.assertIn('and its Orca session', out)
-        self.assertIn(f'worktree rm --worktree path:{p}', (Path(self.tmp.name) / 'log').read_text())
-        self.assertFalse(p.exists())
-
     def test_orca_failure_falls_back_to_git(self):
         p = self.worktree('done')
         env = dict(os.environ, WT_CAP_GH=str(self.gh), MERGED_BRANCH='done', WT_CAP_ORCA=shutil.which('false'))
@@ -352,6 +340,218 @@ class TaskWorkspaces(Fixture):
 
 
 
+class Orphans(Fixture):
+    """ADR 0038, sf#826 (owner, grill #665 Q2 A): a folder git lists as a worktree that Orca does not list, untouched for 7 days, is removed
+    after its uncommitted files are saved as a patch and its unpushed commits as a git bundle. Orca is a fake that answers
+    `worktree list --json` with the main checkout and whatever else a test lists."""
+
+    # `orca worktree list --json` as Orca printed it on brother-vm, 7 Dec 2026 (one row kept); each test swaps in its own paths
+    CAPTURED = json.loads((Path(__file__).parent / 'fixtures' / 'orca-worktree-list.json').read_text())
+
+    def orca_listing(self, *paths, truncated=False):
+        listing = Path(self.tmp.name) / 'orca-list.json'
+        answer = json.loads(json.dumps(self.CAPTURED))
+        row = answer['result']['worktrees'][0]
+        answer['result']['worktrees'] = [dict(row, path=str(p)) for p in (self.repo, *paths)]
+        answer['result']['totalCount'] = len(paths) + 1
+        answer['result']['truncated'] = truncated
+        listing.write_text(json.dumps(answer))
+        fake = Path(self.tmp.name) / 'orca-lister'
+        fake.write_text(f'#!/bin/sh\n[ "$2" = list ] && cat "{listing}" && exit 0\nexit 1\n')
+        fake.chmod(0o755)
+        return fake
+
+    def age(self, path, days):
+        """Set every file of the worktree and of its git folder (HEAD reflog, index) to `days` ago."""
+        when = __import__('time').time() - days * 86400
+        gitdir = self.repo / '.git' / 'worktrees' / path.name
+        for top in (path, gitdir):
+            for root, dirs, files in os.walk(top):
+                for f in files:
+                    os.utime(os.path.join(root, f), (when, when), follow_symlinks=False)
+
+    def orphan(self, name):
+        """A worktree with a pushed commit, an unpushed commit and an uncommitted file."""
+        p = self.worktree(name)
+        (p / 'later').write_text('unpushed work')
+        git(p, 'add', '.')
+        git(p, 'commit', '-m', 'unpushed commit')
+        (p / 'a').write_text('uncommitted edit')
+        return p
+
+    def run_orca(self, *args, orca, **env):
+        return subprocess.run([sys.executable, str(WT_CAP), '--repo', str(self.repo), '--orca', *args], capture_output=True, text=True,
+                              env=self.env(WT_CAP_ORCA=str(orca), **env)).stdout
+
+    def test_an_orphan_quiet_for_8_days_is_removed_with_a_patch_and_a_bundle_that_restores_its_commit(self):
+        p = self.orphan('sf-archify-graphs')
+        self.age(p, 8)
+        keep = Path(self.tmp.name) / 'leftovers'
+        out = self.run_orca('--save-leftovers', str(keep), orca=self.orca_listing())
+        self.assertFalse(p.exists(), out)
+        self.assertIn('uncommitted edit', next(keep.glob('sf-archify-graphs-*.patch')).read_text())
+        bundle = next(keep.glob('sf-archify-graphs-*.bundle'))
+        scratch = Path(self.tmp.name) / 'scratch'
+        git(self.tmp.name, 'clone', str(self.remote), str(scratch))
+        git(scratch, 'bundle', 'verify', str(bundle))
+        git(scratch, 'fetch', str(bundle), 'refs/heads/sf-archify-graphs:restored')
+        log = subprocess.run(['git', 'log', '--format=%s', 'restored'], cwd=scratch, capture_output=True, text=True).stdout
+        self.assertIn('unpushed commit', log)
+
+    def test_an_orphan_touched_6_days_ago_is_kept(self):
+        p = self.orphan('sf-merge-train-vm')
+        self.age(p, 6)
+        keep = Path(self.tmp.name) / 'leftovers'
+        out = self.run_orca('--save-leftovers', str(keep), orca=self.orca_listing())
+        self.assertIn(f'refuse {p} (sf-merge-train-vm): ', out)
+        self.assertIn('orphan, touched 6', out)
+        self.assertTrue(p.exists())
+        self.assertFalse(keep.exists())
+
+    def test_a_new_file_in_an_old_orphan_keeps_it(self):
+        p = self.orphan('sf-917-rule-pointer')
+        self.age(p, 8)
+        (p / 'fresh.txt').write_text('someone works here')
+        out = self.run_orca('--save-leftovers', str(Path(self.tmp.name) / 'leftovers'), orca=self.orca_listing())
+        self.assertIn('orphan, touched 0', out)
+        self.assertTrue(p.exists())
+
+    def test_a_worktree_orca_lists_is_never_an_orphan(self):
+        p = self.orphan('listed')
+        self.age(p, 30)
+        out = self.run_orca('--save-leftovers', str(Path(self.tmp.name) / 'leftovers'), orca=self.orca_listing(p))
+        self.assertIn(f'refuse {p} (listed): uncommitted files and unpushed commits\n', out)
+        self.assertTrue(p.exists())
+
+    def test_no_orphan_is_removed_when_orca_cannot_list_them_all(self):
+        p = self.orphan('old')
+        self.age(p, 30)
+        broken = Path(self.tmp.name) / 'orca-broken'
+        broken.write_text('#!/bin/sh\necho "Orca is restarting"\nexit 1\n')
+        broken.chmod(0o755)
+        for orca in (broken, self.orca_listing(truncated=True)):
+            with self.subTest(orca=orca.name):
+                self.run_orca('--save-leftovers', str(Path(self.tmp.name) / 'leftovers'), orca=orca)
+                self.assertTrue(p.exists())
+        # an Orca that does not list the main checkout does not manage this repo: nothing in it is an orphan
+        listing = Path(self.tmp.name) / 'orca-list.json'
+        listing.write_text(json.dumps({'ok': True, 'result': {'worktrees': [], 'truncated': False}}))
+        self.run_orca('--save-leftovers', str(Path(self.tmp.name) / 'leftovers'), orca=Path(self.tmp.name) / 'orca-lister')
+        self.assertTrue(p.exists())
+
+    def test_an_orphan_of_an_open_task_is_kept(self):
+        p = self.orphan('remote-30-build')
+        self.age(p, 8)
+        out = self.run_orca('--save-leftovers', str(Path(self.tmp.name) / 'leftovers'), orca=self.orca_listing(), open_issues='30')
+        self.assertIn('task #30 open', out)
+        self.assertTrue(p.exists())
+
+    def test_a_detached_orphan_of_an_open_task_or_a_waiting_page_is_kept(self):
+        # critic on PR #856 (Must-Fix 1): 'detached HEAD' came before the task and page holds, so the orphan rule took it
+        p = self.orphan('remote-31-build')
+        git(p, 'checkout', '--detach')
+        q = self.orphan('scratch-32')
+        self.age(p, 8)
+        self.age(q, 8)
+        out = self.run_orca('--save-leftovers', str(Path(self.tmp.name) / 'leftovers'), '--hold', str(q), orca=self.orca_listing(),
+                            open_issues='31')
+        self.assertIn(f'refuse {p} (None): task #31 open', out)
+        self.assertIn(f'refuse {q} (scratch-32): page waits', out)
+        self.assertTrue(p.exists() and q.exists())
+
+    def test_an_orphan_whose_patch_cannot_be_written_is_kept(self):
+        # critic on PR #856 (Must-Fix 2): a stale index.lock made `git add -N` fail, the patch missed the untracked file, --force deleted it
+        p = self.orphan('locked')
+        (p / 'untracked.txt').write_text('only copy')
+        self.age(p, 8)
+        (self.repo / '.git' / 'worktrees' / 'locked' / 'index.lock').write_text('')
+        out = self.run_orca('--save-leftovers', str(Path(self.tmp.name) / 'leftovers'), orca=self.orca_listing())
+        self.assertIn(f'refuse {p} (locked): orphan, patch failed', out)
+        self.assertTrue((p / 'untracked.txt').exists())
+
+    def test_the_current_worktree_and_main_are_never_touched(self):
+        p = self.orphan('here')
+        self.age(p, 8)
+        self.age(self.repo, 8)
+        out = subprocess.run([sys.executable, str(WT_CAP), '--repo', str(p), '--orca', '--save-leftovers', str(Path(self.tmp.name) / 'l')],
+                             capture_output=True, text=True, env=self.env(WT_CAP_ORCA=str(self.orca_listing()))).stdout
+        self.assertIn(f'keep {p}: current worktree', out)
+        self.assertTrue(p.exists() and (self.repo / 'a').exists())
+
+    def test_dry_run_names_the_orphan_and_saves_nothing(self):
+        p = self.orphan('vm-full-gate')
+        self.age(p, 8)
+        keep = Path(self.tmp.name) / 'leftovers'
+        out = self.run_orca('--dry-run', '--save-leftovers', str(keep), orca=self.orca_listing())
+        self.assertIn(f'would delete {p} (vm-full-gate): orphan, untouched 8', out)
+        self.assertTrue(p.exists())
+        self.assertFalse(keep.exists())
+
+
+class WslOrca(Fixture):
+    """my-pc (WSL, 9 Dec 2026): no `orca` on the ssh PATH, only Orca's managed orca-ide in the Windows profile, and Orca lists worktrees
+    as \\\\wsl.localhost\\<distro>\\home\\... wt-cap called `orca`: every removal crashed and no orphan was judged, so chats stayed done."""
+    CAPTURED, orphan, age = Orphans.CAPTURED, Orphans.orphan, Orphans.age
+
+    def bare_env(self, **more):
+        """An ssh-like environment: git and the fakes only, no Orca CLI on PATH, WT_CAP_WSL_ORCA where the managed CLI is looked for."""
+        bin_ = Path(self.tmp.name) / 'bin'
+        bin_.mkdir(exist_ok=True)
+        if not (bin_ / 'git').exists():
+            (bin_ / 'git').symlink_to(shutil.which('git'))
+        env = {k: v for k, v in self.env(**more).items() if k != 'WT_CAP_ORCA'}
+        env['PATH'] = f'{bin_}:/usr/bin:/bin'
+        env.setdefault('WT_CAP_WSL_ORCA', str(Path(self.tmp.name) / 'nowhere' / '*' / 'orca-ide'))
+        return env
+
+    def managed_cli(self, script):
+        cli = Path(self.tmp.name) / 'Roaming' / 'orca' / 'wsl-managed-cli' / 'abc123' / 'orca-ide'
+        cli.parent.mkdir(parents=True)
+        cli.write_text(script)
+        cli.chmod(0o755)
+        return str(Path(self.tmp.name) / 'Roaming' / 'orca' / 'wsl-managed-cli' / '*' / 'orca-ide')
+
+    @staticmethod
+    def unc(p):
+        return '\\\\wsl.localhost\\Ubuntu-24.04' + str(p).replace('/', '\\')
+
+    def run_bare(self, *args, **env):
+        return subprocess.run([sys.executable, str(WT_CAP), '--repo', str(self.repo), '--orca', *args], capture_output=True, text=True,
+                              env=self.bare_env(**env))
+
+    def test_with_no_orca_on_path_the_managed_orca_ide_removes_the_worktree_and_its_session(self):
+        p = self.worktree('done')
+        log = Path(self.tmp.name) / 'log'
+        where = self.managed_cli(f'#!/bin/sh\n[ "$2" = rm ] || exit 1\necho "$@" > "{log}"\ngit -C "{self.repo}" worktree remove "${{4#path:}}"\n')
+        out = self.run_bare(merged='done', WT_CAP_WSL_ORCA=where).stdout
+        self.assertIn(f'deleted {p} (done) and its Orca session', out)
+        self.assertIn(f'worktree rm --worktree path:{p}', log.read_text())
+
+    def test_with_no_orca_cli_at_all_git_removes_the_worktree_and_the_run_does_not_crash(self):
+        p = self.worktree('done')
+        done = self.run_bare(merged='done')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn('Traceback', done.stderr)
+        self.assertIn(f'deleted {p} (done)', done.stdout)
+        self.assertFalse(p.exists())
+
+    def test_wsl_paths_in_orcas_list_name_the_main_checkout_so_orphans_are_judged(self):
+        listed, orphan = self.orphan('listed'), self.orphan('orphan')
+        self.age(listed, 8)
+        self.age(orphan, 8)
+        listing = Path(self.tmp.name) / 'unc.json'
+        answer = json.loads(json.dumps(self.CAPTURED))
+        row = answer['result']['worktrees'][0]
+        answer['result']['worktrees'] = [dict(row, path=self.unc(x)) for x in (self.repo, listed)]
+        answer['result']['totalCount'] = 2
+        listing.write_text(json.dumps(answer))
+        where = self.managed_cli(f'#!/bin/sh\n[ "$2" = list ] && cat "{listing}" && exit 0\nexit 1\n')
+        out = self.run_bare('--save-leftovers', str(Path(self.tmp.name) / 'keep'), WT_CAP_WSL_ORCA=where).stdout
+        self.assertNotIn('orphans not judged', out)
+        self.assertFalse(orphan.exists(), out)
+        self.assertTrue(listed.exists(), out)
+
+
 class DispatcherHolds(unittest.TestCase):
     """dispatcher/wtcap.py: the tick hands wt-cap what waits on the owner, on the Mac as its state folder, elsewhere as task ids."""
 
@@ -373,6 +573,73 @@ class DispatcherHolds(unittest.TestCase):
             remote = wtcap.command('brother-vm', '~/Workspace/r', False, state, held)[-1]
             self.assertIn("--hold 'o/r#5' --hold 'o/r#6'", remote)
             self.assertNotIn(str(session), remote)
+
+
+class Critics(Fixture):
+    """9 Dec 2026: a critic leaves its review-manifest.json and evidence uncommitted, often on a detached head, so every critic workspace
+    was refused and its Orca chat stayed listed as done. A critic of a merged or closed PR goes, its report saved; of an open PR it stays."""
+
+    def setUp(self):
+        super().setUp()
+        # pr view N --json state: MERGED for N in $MERGED_PRS, CLOSED in $CLOSED_PRS, an error in $FAIL_PRS, else OPEN
+        self.gh.write_text('#!/bin/sh\n'
+                           'if [ "$1" = pr ] && [ "$2" = view ]; then\n'
+                           '  for n in $FAIL_PRS; do [ "$n" = "$3" ] && exit 1; done\n'
+                           '  for n in $MERGED_PRS; do [ "$n" = "$3" ] && { echo \'{"state":"MERGED"}\'; exit 0; }; done\n'
+                           '  for n in $CLOSED_PRS; do [ "$n" = "$3" ] && { echo \'{"state":"CLOSED"}\'; exit 0; }; done\n'
+                           '  echo \'{"state":"OPEN"}\'; exit 0\n'
+                           'fi\n'
+                           'echo "[]"\n')
+
+    def critic(self, pr, detached=True):
+        path = Path(self.tmp.name) / f'critic-{pr}-abc1234'
+        git(self.repo, 'worktree', 'add', *(['--detach'] if detached else ['-b', f'critic-{pr}-abc1234']), str(path))
+        (path / 'review-manifest.json').write_text('{"verdict": "approve"}')
+        (path / 'evidence').mkdir()
+        (path / 'evidence' / 'run.log').write_text('22 passed')
+        return path
+
+    def cap(self, **prs):
+        keep = Path(self.tmp.name) / 'leftovers'
+        env = self.env(**{k.upper(): v for k, v in prs.items()})
+        out = subprocess.run([sys.executable, str(WT_CAP), '--repo', str(self.repo), '--save-leftovers', str(keep)], capture_output=True,
+                             text=True, env=env).stdout
+        return out, keep
+
+    def test_a_critic_of_a_merged_pr_goes_and_its_report_is_kept(self):
+        p = self.critic(856)
+        out, keep = self.cap(merged_prs='856')
+        self.assertFalse(p.exists(), out)
+        patch = next(keep.glob('detached-critic-856-abc1234-*.patch')).read_text()
+        self.assertIn('"verdict": "approve"', patch)
+        self.assertIn('22 passed', patch)
+
+    def test_a_critic_of_a_closed_pr_goes_even_with_commits_on_no_remote(self):
+        p = self.critic(857, detached=False)
+        git(p, 'add', '.')
+        git(p, 'commit', '-m', 'critic notes')
+        out, keep = self.cap(closed_prs='857')
+        self.assertFalse(p.exists(), out)
+        self.assertTrue(list(keep.glob('critic-857-abc1234-*.bundle')))
+
+    def test_a_critic_of_an_open_pr_stays(self):
+        p = self.critic(858)
+        out, _ = self.cap()
+        self.assertTrue(p.exists())
+        self.assertIn('critic of open PR #858', out)
+
+    def test_a_critic_whose_pr_cannot_be_read_stays(self):
+        p = self.critic(859)
+        out, _ = self.cap(fail_prs='859')
+        self.assertTrue(p.exists())
+        self.assertIn('PR state unknown', out)
+
+    def test_without_save_leftovers_a_finished_critic_stays(self):
+        p = self.critic(860)
+        out = subprocess.run([sys.executable, str(WT_CAP), '--repo', str(self.repo)], capture_output=True, text=True,
+                             env=self.env(MERGED_PRS='860')).stdout
+        self.assertTrue(p.exists())
+        self.assertIn('no --save-leftovers', out)
 
 
 if __name__ == '__main__':

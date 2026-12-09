@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Optional, Tuple
 
-from . import metrics, retro as retromod, shouldfix as shouldfixmod, steps as stepmod, ui as uimod
+from . import metrics, shouldfix as shouldfixmod, steps as stepmod, ui as uimod
 
 WORKERS_MARK = '<!-- dispatch:workers -->'
 DESIGN_ROLES = stepmod.DESIGN_ROLES
@@ -32,7 +32,11 @@ OWNER_ANSWER = re.compile(r'^Owner answered "([^"]+)"')
 STOPPED = 'needs:owner'
 ASK_MARK = '<!-- dispatch:ask id='
 ASK_ANSWER_MARK = '<!-- dispatch:ask-answer id='
-TRIGGER_LABELS = ('step:', 'on:', 'approved:', 'pin', 'fix', 'separate', 'friction', 'retro', STOPPED)   # friction, retro: ADR 0025   # prefixes and names parse_task may read
+RELEASE_STALLED = 'release-stalled'     # the night watch's: a signal ticket's merged fix is not on production (carehub#1268, sf#898)
+MOVED: dict = {}     # task id -> the Task as this tick moved it; the tick's end tidies with it (paino#164: its new page was stopped)
+# friction, retro: ADR 0025; night-watch and signal: the night watch's signal ticket (carehub ADR-0020, owner 7 Dec 2026, sf#830), labels code
+# writes; release-stalled: the night watch's too, a fact it writes and takes off (carehub#1238 Q5, sf#898)
+TRIGGER_LABELS = ('step:', 'on:', 'approved:', 'pin', 'fix', 'separate', 'friction', 'retro', STOPPED, 'night-watch', 'signal', RELEASE_STALLED)   # prefixes and names parse_task may read
 
 
 class GateRefused(Exception):
@@ -81,9 +85,8 @@ class Task:
     machine: Optional[str] = None   # label on:<machine>, written at the first build start (ADR 0008)
     states: Tuple[dict, ...] = ()   # state comments, oldest first: {at, text} (ADR 0023)
     pinned: bool = False            # label pin: the Mac only
-    separate: bool = False          # label separate: the owner keeps it out of an open task's scope (fold.py)
+    separate: bool = False          # label separate: the owner keeps it out of an open task's scope
     fix: bool = False               # label fix: a failure issue (#560); a failure inside its run files nothing
-    friction: Tuple[str, ...] = ()  # why the task was hard (dispatcher/retro.py); read from the issue
     retro: bool = False             # a retro task: label retro; it gets no retro of its own
     returns: Tuple[str, ...] = ()   # why each return to an earlier step happened since the owner last reset the count (#559)
     stopped: bool = False           # label needs:owner: the task hit max_rework and waits for the owner
@@ -96,6 +99,11 @@ class Task:
     notes: Tuple[str, ...] = ()     # bodies of the comments a person or a session wrote; the dispatcher's own are left out (ADR 0030)
     last_move: Tuple[str, ...] = ()   # (from, to, note) of the newest "dispatch: a -> b: note" comment: what changed, for a worker message
     should_fix: Optional[dict] = None   # the critic's Should-Fix list the implementor recorded (dispatcher/shouldfix.py), filed after the merge
+    events: Tuple[tuple, ...] = ()  # (key, line): the decisions on the issue, posted on the task's Needs-you item once (sf#818)
+    signal: bool = False            # labels night-watch and signal: a signal ticket, a settled bug only the loop closes (dispatcher/signals.py)
+    tier: str = ''                  # a signal ticket's Serious or Degraded, from its body
+    misses: Optional[object] = None   # a signal ticket's builds and misses read from its comments (signals.Misses)
+    stalled: Optional[str] = None   # label release-stalled on a signal ticket: the night watch's latest word on why (signals.stalled_why)
 
     @property
     def design(self) -> Optional[WorkerRef]:
@@ -318,6 +326,51 @@ def held_of(comments) -> bool:
     return False
 
 
+GATE_NAMES = {'grill': 'Spec', 'prototype': 'Prototype', 'merge': 'Merge'}
+STOPPED_LINE = re.compile(r'^dispatch: stopped (.*?),? waiting for the owner')
+
+
+def _first_line(text: str, limit: int = 160) -> str:
+    line = next((re.sub(r'^>\s?', '', l).strip() for l in text.splitlines() if re.sub(r'^>\s?', '', l).strip()), '')
+    return line if len(line) <= limit else line[:limit - 1].rstrip() + '…'
+
+
+def events_of(comments) -> tuple:
+    """The decisions on the issue as (key, line), oldest first (sf#818): what the owner (or the dispatcher for him) decided on a page, one
+    line each (ADR 0016), keyed by the comment so a decision is posted on the item once."""
+    asks = {a['id']: a.get('question', '') for a in parse_asks(comments)[0]}
+    out = []
+    for n, c in enumerate(comments):
+        body = (c.get('body') or '').strip()
+        cid = re.search(r'issuecomment-(\d+)', c.get('url') or '')
+        key = f'comment:{cid.group(1) if cid else n}'
+        approved = re.match(r'^Approved (\w+) by (.+?)(?: on \d{4}-\d\d-\d\d)?:', body)
+        answer = OWNER_ANSWER.match(body)
+        ask = re.match(re.escape(ASK_ANSWER_MARK) + r'(\w+) -->\nOwner answered: (.*)', body, re.S)
+        stopped = STOPPED_LINE.match(body)
+        if approved:
+            name = GATE_NAMES.get(approved.group(1), approved.group(1).capitalize())
+            by = re.sub(r'^(the )?owner\b.*', 'owner', re.sub(r'\s*\(.*', '', approved.group(2)))   # 'the owner in ctx_...' is the owner too
+            line = f'{name} approved.' if by == 'owner' else f'{name} approved by {_first_line(by, 80)}.'
+        elif answer and answer.group(1) == 'Send back':
+            line = f'Sent back: {_first_line(SENDBACK.match(body).group(1)) or "no note"}'
+        elif answer and answer.group(1) in ('Hold', 'Close'):
+            line = {'Hold': 'Held.', 'Close': 'Closed.'}[answer.group(1)]
+        elif answer:
+            said = _first_line(body[answer.end():])
+            line = f'You answered "{answer.group(1)}"' + (f': {said}' if said else '.')
+        elif ask:
+            key = f'ask:{ask.group(1)}'      # one answer, however many times its record was written
+            line = f'You answered "{_first_line(asks.get(ask.group(1), ""), 90)}": {_first_line(ask.group(2))}'
+        elif stopped:
+            line = f'Stopped {stopped.group(1)}; waiting for you.'
+        else:
+            continue
+        if key not in {k for k, _ in out}:
+            out.append((key, line))
+    return tuple(out)
+
+
 def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) -> Optional[Task]:
     labels = [l['name'] for l in issue.get('labels', [])]
     steps = tuple(l[5:] for l in labels if l.startswith('step:'))
@@ -325,13 +378,17 @@ def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) 
         return None
     config = config or stepmod.load_config()
     comments = issue.get('comments', [])
+    signal = 'night-watch' in labels and 'signal' in labels
     task = Task(id=f'{repo}#{issue["number"]}', repo=repo, number=issue['number'], title=issue.get('title', ''),
                 body=issue.get('body') or '', step=steps[0], ui=False, step_labels=steps,
                 stopped=STOPPED in labels, held=held_of(comments), returns=returns_of(comments, config), spend_usd=metrics.spend_since_reset(comments),
                 machine=next((l[3:] for l in labels if l.startswith('on:')), None), pinned='pin' in labels, separate='separate' in labels, fix='fix' in labels,
-                friction=tuple(retromod.friction(comments, labelled='friction' in labels)),
                 retro='retro' in labels or bool(re.search(r'^From: retro\b', issue.get('body') or '', re.M)),
                 approvals=frozenset(l[9:] for l in labels if l.startswith('approved:')) & answered_gates(comments, config))
+    if signal:
+        from . import signals
+        task = replace(task, signal=True, tier=signals.tier(task.body), misses=signals.misses(comments),
+                       stalled=signals.stalled_why(comments) if RELEASE_STALLED in labels else None)
     try:
         workers, artifacts, cid = parse_block(comments)
     except (ValueError, TypeError, AttributeError) as err:
@@ -344,7 +401,7 @@ def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) 
     return replace(task, seen=seen, last_move=(moves[-1].group(1), moves[-1].group(2), moves[-1].group(3).strip()[:600]) if moves else (), workers=workers, artifacts=artifacts, seen_artifacts=dict(artifacts), seen_workers=workers, workers_comment=cid,
                    ui=uimod.from_artifacts(artifacts),
                    states=parse_states(comments), asks=asks, ask_answers=answered, notes=notes_of(comments),
-                   should_fix=shouldfixmod.parse(comments))
+                   should_fix=shouldfixmod.parse(comments), events=events_of(comments))
 
 
 def notes_of(comments) -> tuple:
@@ -387,10 +444,17 @@ def _issues(repo: str, cache=None) -> list:
     return issues
 
 
-def load(repos, config: Optional[stepmod.Config] = None, cache=None) -> list:
+def load(repos, config: Optional[stepmod.Config] = None, cache=None, unlabelled: Optional[list] = None) -> list:
+    """The tasks of `repos`. `unlabelled`, when given, collects (repo, issue) for each open issue with no step label (a signal ticket
+    the night watch filed waits there until the tick takes it, dispatcher/signals.py)."""
     tasks = []
     for repo in repos:
-        tasks += [t for t in (parse_task(repo, i, config) for i in _issues(repo, cache)) if t]
+        for i in _issues(repo, cache):
+            t = parse_task(repo, i, config)
+            if t:
+                tasks.append(t)
+            elif unlabelled is not None:
+                unlabelled.append((repo, i))
     return tasks
 
 
@@ -442,7 +506,8 @@ def _relabel(task: Task, to: str, note: str) -> Task:
             args += ['--remove-label', f'step:{old}']
     gh(*args)
     gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'dispatch: {task.step} -> {to}: {note}')
-    return replace(task, step=to, step_labels=(to,), last_move=(task.step, to, note.strip()[:600]))
+    MOVED[task.id] = replace(task, step=to, step_labels=(to,), last_move=(task.step, to, note.strip()[:600]))
+    return MOVED[task.id]
 
 
 def approve_from_parent(task: Task, parent: str, today: Optional[str] = None) -> Task:
@@ -475,6 +540,12 @@ def record_worker(task: Task, ref: WorkerRef) -> Task:
     """Add `ref`, replacing a pending ref for the same role and step (written before worker-start, see bin/dispatch)."""
     workers = tuple(w for w in task.workers if not (w.dispatch == PENDING and w.role == ref.role and w.step == ref.step)) + (ref,)
     return write_workers(task, workers)
+
+
+def heal_worker(task: Task, ref: WorkerRef) -> Task:
+    """Record the Run and machine a healed bind found for `ref` (ADR 0045, sf#897); the rest of its record stays."""
+    out = tuple(replace(w, run=ref.run, machine=ref.machine) if w.dispatch == ref.dispatch else w for w in task.workers)
+    return write_workers(task, out) if out != task.workers else task
 
 
 def drop_pending(task: Task, role: str, step: str) -> Task:
@@ -562,7 +633,8 @@ def require_merge_allowed(task: Task, docs_only: bool):
 def finish(task: Task, note: str) -> Task:
     """After a merge: label step:done and close the issue. Callers have run require_merge_allowed."""
     task = _relabel(task, 'done', note)
-    gh('issue', 'close', str(task.number), '-R', task.repo)
+    if not task.signal:         # only the loop closes a signal ticket, once the error stopped on production (carehub ADR-0020)
+        gh('issue', 'close', str(task.number), '-R', task.repo)
     return task
 
 

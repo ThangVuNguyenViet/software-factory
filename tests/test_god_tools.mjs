@@ -2,7 +2,7 @@
 // deny-lists keep the old router's behaviour (~/.orca/bots/god/.pi/tests/core.test.mjs, 3 Dec), minus worker starts and leases.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createTools, askOptions, deniedOrca, deniedGh, deniedDispatch, deniedShell, markRecommended, relayPost, FRONT_DESK_TOOLS } from '../god/router/tools.mjs'
@@ -26,30 +26,12 @@ test('seven front desk tools, with a shell for checks (owner, 7 Dec 2026)', () =
   assert.deepEqual(FRONT_DESK_TOOLS, ['orca', 'gh', 'dispatch', 'shell', 'relay_report', 'wiki', 'router_log'])
 })
 
-test('GOD checks and starts quick workers itself; merges and his gates stay his (owner, 7 Dec 2026)', () => {
-  // the Home chat, 7 Dec: "PLEASE VERIFY", "spawn a worker to fix this" were answered "I can't from here"
-  for (const ok of [['orchestration', 'worker-start', '--spec', 'x'], ['terminal', 'read', '--terminal', 't'], ['agent', 'read', 'x'], ['worktree', 'ps']]) assert.equal(deniedOrca(ok), null, ok.join(' '))
-  for (const ok of [['sessions', '--open'], ['route', 'x', '--repo', 'o/r', '--to', 'new', '--why', 'y'], ['file-change', 'x', '--repo', 'o/r'], ['session', 'x'], ['doctor'], ['needs-you']]) assert.equal(deniedDispatch(ok), null, ok.join(' '))
-  for (const bad of [['approve', 'o/r#1', 'merge'], ['review-answer'], ['tick'], ['loop']]) assert.ok(deniedDispatch(bad), bad.join(' '))
-  for (const ok of ['curl -s http://127.0.0.1:65287/ | head', 'ps aux | grep dispatch', 'tail -50 ~/.orca/bots/god/loop.log']) assert.equal(deniedShell(ok), null, ok)
-  for (const bad of ['gh pr merge 12', 'git push origin main', 'bin/ship merge 12 --repo o/r', 'dispatch approve o/r#1 merge', 'rm -rf ~/Workspace']) assert.ok(deniedShell(bad), bad)
-})
-
-test('deny-lists: worker starts, shells and gh api are refused; reads and mail pass', () => {
-  for (const bad of [['computer', 'click'], ['worktree', 'create']]) assert.ok(deniedOrca(bad))
-  for (const ok of [['bot', 'item', 'list'], ['worktree', 'ps'], ['orchestration', 'send'], ['orchestration', 'check']]) assert.equal(deniedOrca(ok), null)
-  assert.ok(deniedGh(['api', 'repos/x']))
-  assert.equal(deniedGh(['issue', 'create', '--label', 'step:grill']), null)
-  // critic, sf#595: agent starts through automations or dispatch, a flag value before the verb, and merges
-  for (const bad of [['automations', 'create', '--provider', 'pi'], ['automations', 'run', 'a1']]) assert.ok(deniedOrca(bad), bad.join(' '))
-  assert.equal(deniedOrca(['automations', 'list']), null)
-  for (const bad of [['pr', 'merge', '595'], ['-R', 'o/r', 'pr', 'merge', '1'], ['repo', 'delete', 'o/r']]) assert.ok(deniedGh(bad), bad.join(' '))
-  assert.equal(deniedGh(['pr', 'view', '1']), null)
-})
-
-test('deniedDispatch refuses gates, merges and ticks, and --state or --config', () => {
-  for (const ok of [['status'], ['adopt', '45'], ['state', 'o/r#1', '--at', 'build', '--decided', 'x', '--done', 'y', '--next', 'z'], ['event']]) assert.equal(deniedDispatch(ok), null, ok.join(' '))
-  for (const bad of [[], ['tick'], ['approve', 'o/r#1', 'merge'], ['review-answer'], ['launchd', 'install'], ['status', '--state', '/x'], ['status', '--config=x'], ['--state', '/x', 'status']]) assert.ok(deniedDispatch(bad), bad.join(' '))
+test('nothing GOD is asked to do is refused (owner, 7 Dec 2026): only dispatch stays on GOD\'s own state and config', () => {
+  for (const any of [['computer', 'click'], ['worktree', 'create'], ['orchestration', 'worker-start', '--spec', 'x'], ['automations', 'run', 'a1']]) assert.equal(deniedOrca(any), null, any.join(' '))
+  for (const any of [['pr', 'merge', '595'], ['api', 'repos/x'], ['repo', 'delete', 'o/r']]) assert.equal(deniedGh(any), null, any.join(' '))
+  for (const any of ['gh pr merge 12', 'git push origin main', 'rm -rf ~/tmp/x', 'curl -s http://127.0.0.1:65287/']) assert.equal(deniedShell(any), null, any)
+  for (const any of [['approve', 'o/r#1', 'merge', '--answer', 'merge all'], ['tick'], ['status'], ['route', 'x', '--to', 'adhoc']]) assert.equal(deniedDispatch(any), null, any.join(' '))
+  for (const bad of [[], ['status', '--state', '/x'], ['status', '--config=x'], ['--state', '/x', 'status']]) assert.ok(deniedDispatch(bad), bad.join(' '))
 })
 
 test('dispatch runs bin/dispatch with the venv python and the bot home as state', async () => {
@@ -101,7 +83,7 @@ test('relay_report: a question with no options is not posted', async () => {
   const s = setup([{ id: 'm', type: 'question', sequence: 1, body: 'What now?', payload: '{"dispatchId":"ctx_aaaaaaaaaaaa"}' }])
   const out = await s.t.relay_report({ dispatch: 'ctx_aaaaaaaaaaaa', target: 'ask:3' })
   assert.equal(out.status, 'needs_options')
-  assert.match(out.error, /--options/)
+  assert.match(out.error, /bin\/dispatch ask .*--option/)   // a one-question page, never options on an item (ADR 0046 round 2.4)
   assert.doesNotMatch(out.error, /send_to_worker|spawn_worker/)
   assert.equal(s.orca().some((a) => a[0] === 'bot'), false)
 })
@@ -131,4 +113,43 @@ test('wiki add keeps a claim that starts with "-" as text', async () => {
   const s = setup()
   await s.t.wiki({ action: 'add', page: 'deploys', text: '-1 day of freeze', supersedes: 'e003' })
   assert.deepEqual(s.calls[0].args.slice(1), ['--wiki', join(s.home, 'wiki'), 'add', '--supersedes', 'e003', '--', 'deploys', '-1 day of freeze'])
+})
+
+// sf#877 (owner Q2): every worker GOD starts gets the Waiting note and worker_done rules in its brief, added by code, never by GOD's
+// memory. The contract is the command and the "Waiting:" subject the dispatcher reads (dispatcher/askrelay.py WAITING).
+const WAIT_RULE = 'orca orchestration send --type status --subject "Waiting: '
+test('the orca tool appends the Waiting note and worker_done rules to every worker-start brief; a send is unchanged', async () => {
+  const s = setup()
+  await s.t.orca({ args: ['orchestration', 'worker-start', '--spec', 'Triage the open PRs.', '--worktree', 'current'] })
+  const spec = s.orca()[0][s.orca()[0].indexOf('--spec') + 1]
+  assert.ok(spec.startsWith('Triage the open PRs.'), spec)
+  assert.ok(spec.includes(WAIT_RULE) && spec.includes('worker_done'), spec)
+
+  const brief = join(s.home, 'brief.md')
+  writeFileSync(brief, 'Merge #12.\n')
+  await s.t.orca({ args: ['orchestration', 'worker-start', '--spec-file', brief] })
+  const copied = fileArg(s.orca()[1], '--spec-file')
+  assert.ok(copied.startsWith('Merge #12.\n') && copied.includes(WAIT_RULE) && copied.includes('worker_done'), copied)
+  assert.equal(readFileSync(brief, 'utf8'), 'Merge #12.\n')      // GOD's own file is left as it was
+
+  await s.t.orca({ args: ['orchestration', 'worker-start'], files: [{ flag: '--spec-file', content: 'Deploy paino.' }] })
+  const given = fileArg(s.orca()[2], '--spec-file')
+  assert.ok(given.startsWith('Deploy paino.') && given.includes(WAIT_RULE), given)
+
+  const send = ['orchestration', 'send', '--to', 'dispatch:ctx_1', '--type', 'handoff', '--body', 'Go on.']
+  await s.t.orca({ args: send })
+  assert.deepEqual(s.orca()[3], send)
+})
+
+test('the rules also reach a brief given as --spec=<text> or as a --spec-file path relative to GOD\'s home (critic on #914)', async () => {
+  const s = setup()
+  await s.t.orca({ args: ['orchestration', 'worker-start', '--spec=Check the deploy.'] })
+  const inline = s.orca()[0].find((a) => String(a).startsWith('--spec='))
+  assert.ok(inline.startsWith('--spec=Check the deploy.') && inline.includes(WAIT_RULE), inline)
+
+  writeFileSync(join(s.home, 'rel.md'), 'Rotate the keys.\n')
+  await s.t.orca({ args: ['orchestration', 'worker-start', '--spec-file=rel.md'] })
+  const arg = s.orca()[1].find((a) => String(a).startsWith('--spec-file='))
+  const copied = readFileSync(arg.slice('--spec-file='.length), 'utf8')
+  assert.ok(copied.startsWith('Rotate the keys.\n') && copied.includes(WAIT_RULE), copied)
 })

@@ -23,7 +23,7 @@ RUNNER_MISSING = re.compile(r"Cannot find package '(vitest|jest|@playwright/test
                             r"(\S+): command not found|(\S+) could not run: \[Errno 2\]", re.I)
 ASSERTED = re.compile(r'AssertionError|AssertError')
 # the file each language's runner reads, which marks a package folder (sf#657)
-MANIFESTS = {'js': ('package.json',), 'dart': ('pubspec.yaml',), 'py': ('pyproject.toml', 'setup.cfg', 'pytest.ini', 'tox.ini')}
+MANIFESTS = {'js': ('package.json', 'orca-plugin.json'), 'dart': ('pubspec.yaml',), 'py': ('pyproject.toml', 'setup.cfg', 'pytest.ini', 'tox.ini')}
 DEPS = ('node_modules', '.venv', '.dart_tool')
 FAILING_LINE = re.compile(r'AssertionError|AssertError|Error|FAIL|not ok|expected|Expected', re.I)
 
@@ -120,6 +120,8 @@ def runner_for(root: Path, test: str) -> Optional[tuple]:
         dotted = '.'.join([rel[:-3].replace('/', '.'), *name.split('::')])
         return [sys.executable, '-m', 'unittest', dotted], cwd
     if lang == 'js':
+        if (cwd / 'orca-plugin.json').is_file():      # its tests import orca/testing, which only `orca plugin test` resolves (sf#797)
+            return [sys.executable, str(Path(__file__).with_name('plugintest.py')), leaf], cwd
         pkg = cwd / 'package.json'
         if pkg.is_file() and 'vitest' in pkg.read_text(errors='replace'):
             return ['npx', 'vitest', 'run', rel, '-t', leaf], cwd
@@ -231,7 +233,7 @@ def check(repo_dir: str, body: str, base: str, head: str, run: Callable = sh) ->
             if code == 0:
                 result.problems.append(f'{s["test"]} passes at the commit that added it ({sha[:9]}): it never failed, so it shows nothing; write the test first and commit it before the implementation')
                 continue
-            if WRONG_REASON.search(out):
+            if WRONG_REASON.search(out) and not ASSERTED.match(failing_line(out)):     # an assertion's values may quote such a message
                 result.problems.append(f'{s["test"]} fails at {sha[:9]} for a missing import or symbol, not for the behaviour ({failing_line(out)}): '
                                        'give the behaviour a stub so the test fails on its assertion')
                 continue
