@@ -37,7 +37,7 @@ class Focus(Dispatch):
         self.run_cli('tick')
         calls = [c for c in self.db()['calls'] if c[0] in ('ssh', 'open') and 'wt-cap' not in ' '.join(c) and 'libexec/contain' not in ' '.join(c) and 'reap-holds' not in ' '.join(c) and c[-1] != 'true']
         self.assertEqual([c[0] for c in calls], ['ssh', 'open'])
-        self.assertIn('4317:localhost:4317', calls[0])
+        self.assertIn('4317:127.0.0.1:4317', calls[0])
         self.assertEqual(calls[0][-1], 'brother-vm')
 
     def test_a_tunnel_whose_ssh_keeps_running_does_not_hang_the_tick(self):

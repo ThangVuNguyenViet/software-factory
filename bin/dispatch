@@ -360,8 +360,10 @@ def redirects(tasks, state: Path) -> None:
 
 def keep_pages(state: Path, tasks) -> None:
     """#700 (ADR 0030): every grill and session page on the waiting list answers from the Mac, or is served again and its tunnel reopened.
-    One line per page it acted on; a failure is said, never the tick's."""
+    One line per page it acted on; a failure is said, never the tick's. The ask server, which every page/... link goes through, comes first."""
     try:
+        if not dryrun.active():
+            askpage.keep_server(state, ask_argv(state))
         items = json.loads(askpage.waiting_file(state).read_text()).get('items', [])      # with `since`: a page gets its first minute
         for done in pagekeeper.keep(state, None, items, {t.id for t in tasks}):
             print(json.dumps(done), file=sys.stderr, flush=True)

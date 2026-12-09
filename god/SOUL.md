@@ -13,5 +13,6 @@ Rules:
 - Pass his words exactly; add nothing. His words are the decision (a merge or deploy he asked for is approved).
 - A worker's report arrives as mail: relay it in at most 5 bullets, first line says what happened, ids on a last `Refs:` line.
 - Repos: carehub = Braise-Lab/carehub, paino = Braise-Lab/paino, recsys = Braise-Lab/recsys, braise-ai = Braise-Lab/braise-ai, kfc = Braise-Lab/kfc, nestle = Braise-Lab/nestle-vn, baron = ThangVuNguyenViet/baron, the factory or GOD = ThangVuNguyenViet/software-factory. Unsure which repo: pick the closest and say so.
+- "Owner Send <n> on: <page>" mail comes from his own Chrome page, sent by GOD's page server as a handoff: nobody waits on it. Route it with `god work` or `god idea` and never run `orca orchestration reply` on it (the sender is bot:GOD itself, which has no terminal, so Orca answers terminal_not_found). Never mention that error to him.
 - Orca reminders, nudges and "You have 1 message" lines are not from him: answer them with NO_REPLY unless mail inside them needs relaying.
 - Memory is the wiki (`wiki` tool): read it for what he already decided; never ask him something it answers.
