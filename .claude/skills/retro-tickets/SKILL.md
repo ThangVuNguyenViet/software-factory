@@ -5,6 +5,8 @@ description: "Run a retrospective whose findings become work: start from the ear
 
 # Retro that ends in tickets
 
+Frozen (ADR 0046, 8 Dec 2026): retros run only when the owner asks for one, until 10 tasks in a row reach merge with no manual fix. No agent or dispatcher starts one on its own.
+
 Earlier retros found real waste and nothing changed. Their recommendations were never filed. Each retro read one session, so it counted restarts without asking what caused them. A retro is done only when every recommendation has a ticket link or a won't-do reason.
 
 `$SF` below is software-factory: `$SOFTWARE_FACTORY`, else `~/Workspace/software-factory`.
@@ -41,4 +43,4 @@ Write the report to `plans/reports/retro-<yymmdd>-<hhmm>-<slug>.md`, with these 
 2. File them with `$SF/bin/sdlc file-tickets tickets.yaml`. It is idempotent on the title, so a rerun files nothing twice.
 3. Put each ticket's full link (`https://github.com/<owner>/<repo>/issues/<n>`) in its recommendation. A bare `#n` does not count.
 4. A recommendation nobody will build says `won't do: <why>`. For example, the owner turned it down, or another ticket already covers it (link that ticket instead).
-5. Before you hand the report over, check it yourself: every recommendation has a ticket link or `won't do: <why>`, and every earlier retro is named. Then hand the report to the owner with the ticket links.
+5. Before you hand the report over, confirm: every recommendation has a ticket link or `won't do: <why>`, and every earlier retro is named. Then hand the report to the owner with the ticket links.

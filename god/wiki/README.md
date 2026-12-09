@@ -13,4 +13,4 @@ Entry line (one line each):
 
 `{key}` names the fact a claim is about: two live claims with one key are a contradiction. `{src}` is a file the claim came from: a claim older than its source's last change is stale. A claim with no date reads `undated:`.
 
-Commands: `migrate MEMORY.md` (keeps `MEMORY.md.pre-wiki`, every entry accounted for), `lint` (undated, superseded, contradiction, orphan, dangling, stale, malformed), `add`, `supersede`. The dispatcher starts a worker to run `lint` once a week (`dispatcher/wiki.py`).
+Commands: `migrate MEMORY.md` (keeps `MEMORY.md.pre-wiki`, every entry accounted for), `lint` (undated, superseded, contradiction, orphan, dangling, stale, malformed), `add`, `supersede`. The weekly lint worker is frozen by ADR 0046 (8 Dec 2026): no agent runs `lint` on a schedule.

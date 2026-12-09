@@ -9,7 +9,7 @@
 // (state/reviews.json). A reviewer with --pr needs no --item.
 //   node bin/queue.mjs resume --dispatch <id> --spec-file <path> [--item <n>] [--subject <text>]
 //   node bin/queue.mjs drain | retry [--item <n>] [--uncertain] | cancel --item <n> [--role worker|reviewer] | release-leases | status | clear
-//   node bin/queue.mjs reports [--flush]   launch reports (Needs-you cards, Building lines) not posted yet; --flush posts them
+//   node bin/queue.mjs reports [--flush]   launch reports (Needs-you cards, Building lines) not posted yet; --flush posts them (legacy-ok: old queue code, deleted with the queue)
 //   Optional on enqueue/resume: --building "<what in one sentence>" (the Building line), --no-drain (queue only; the next event drains).
 // Items 187 and 205 (owner, 4 Dec):
 //   - Every launch first rebuilds its selector from the target (lib/launch.mjs): a remote job gets only --repo id:<that server's
