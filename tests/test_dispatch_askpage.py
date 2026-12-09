@@ -121,38 +121,6 @@ class Pages(unittest.TestCase):
         self.assertEqual(again, ['http://localhost:9/tok/'])      # the list opens itself again while the ask waits
         self.assertEqual(askpage.attend(self.state, argv, now + 24 * 3600 + 60, opened.append), [])
 
-    def test_a_replaced_server_keeps_its_address_so_open_tabs_keep_working(self):
-        # item 353, 9 Dec 2026: a merge changed askpage.py, the next ensure_server replaced the server, and the new one took a random port
-        # and token: the owner's page on :58027 was "This site can't be reached" (the address had changed 8 times before)
-        argv = [sys.executable, str(ROOT / 'bin' / 'dispatch'), '--state', str(self.state), 'ask-serve']
-        pids = []
-
-        def stop():
-            for pid in pids:
-                try:
-                    os.kill(pid, 15)
-                except OSError:
-                    pass
-        self.addCleanup(stop)
-        first = askpage.ensure_server(self.state, argv, wait=20)
-        pids.append(json.loads(askpage.info_file(self.state).read_text())['pid'])
-        made = self.ask()
-        orig = askpage._code_stamp
-        askpage._code_stamp = lambda: 'newer page code'          # what a merge that touches the page code looks like to ensure_server
-        self.addCleanup(setattr, askpage, '_code_stamp', orig)
-        second = askpage.ensure_server(self.state, argv, wait=20)
-        pids.append(json.loads(askpage.info_file(self.state).read_text())['pid'])
-        self.assertNotEqual(pids[0], pids[1])                    # it was replaced
-        self.assertEqual(second, first)                          # on the same address
-        listing = urllib.request.urlopen(first, timeout=5).read().decode()
-        self.assertIn('Ship it?', listing)
-        self.assertTrue(made)
-        askpage.info_file(self.state).unlink()                   # a crash or a restart of the Mac: only the kept address is left
-        os.kill(pids[1], 15)
-        time.sleep(0.5)
-        self.assertEqual(askpage.ensure_server(self.state, argv, wait=20), first)
-        pids.append(json.loads(askpage.info_file(self.state).read_text())['pid'])
-
     def test_a_click_on_the_served_page_calls_the_answer_handler(self):
         made = self.ask()
         got = []

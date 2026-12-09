@@ -327,27 +327,6 @@ def info_file(state) -> Path:
     return Path(state) / 'ask-server.json'
 
 
-def address_file(state) -> Path:
-    """The server's last port and token. Never deleted: a server started again (new page code, a crash, a restart of the Mac) binds the
-    same address, so every link and tab the owner has keeps working. Before this, ensure_server deleted ask-server.json before starting
-    the new server, which then took a random port and token: sf item 353, 9 Dec 2026, the owner's tab on :58027 died when a merge
-    changed askpage.py, and the address had changed 8 times in loop.log before."""
-    return Path(state) / 'ask-server.address'
-
-
-def last_address(state) -> tuple:
-    """(port, token) the server last served on, or (0, None) when it never ran."""
-    for f in (address_file(state), info_file(state)):
-        try:
-            url = json.loads(f.read_text())['url']
-            port, token = int(url.split(':')[2].split('/')[0]), url.rstrip('/').rsplit('/', 1)[1]
-            if port and token:
-                return port, token
-        except (OSError, ValueError, KeyError, IndexError, TypeError):
-            continue
-    return 0, None
-
-
 _alive = proc.alive        # a server that exited and was never reaped (a zombie of the loop) is not alive
 
 
@@ -448,9 +427,6 @@ class AskServer:
         tmp = info_file(self.state).with_suffix('.tmp')
         tmp.write_text(json.dumps({'url': self.url, 'pid': os.getpid(), 'code': _code_stamp()}))
         tmp.replace(info_file(self.state))
-        keep = address_file(self.state).with_suffix('.tmp')
-        keep.write_text(json.dumps({'url': self.url}))
-        keep.replace(address_file(self.state))
 
     def run(self) -> None:
         self.announce()
@@ -464,31 +440,33 @@ def _code_stamp() -> str:
 
 
 def ensure_server(state, argv: list, wait: float = 10.0) -> str:
-    """The base url of the ask server for this state dir; starts `argv` (the dispatcher's ask-serve) when none is alive."""
-    info = info_file(state)
+    """The base url of the ask server for this state dir; starts `argv` (the dispatcher's ask-serve) when none is alive. The info file
+    is kept, so ask-serve comes back on the same port and token and every posted link still works (items 353 and 373, 9 Dec 2026)."""
+    info, old = info_file(state), None
     if info.exists():
         got = json.loads(info.read_text() or '{}')
-        if _alive(got.get('pid')) and got.get('code') == _code_stamp():
+        old = got.get('pid')
+        if _alive(old) and got.get('code') == _code_stamp():
             return got['url']
-        if _alive(got.get('pid')):      # it runs older page code (owner, 5 Dec 2026: an old-look page after the style change): replace it
-            try:
-                os.kill(int(got['pid']), 15)
-            except OSError:
-                pass
-            end = time.time() + 5       # the new server binds the same port: wait until the old one let it go
-            while _alive(got.get('pid')) and time.time() < end:
+        if _alive(old):      # it runs older page code (owner, 5 Dec 2026: an old-look page after the style change): replace it
+            os.kill(int(old), 15)
+            end = time.time() + 3
+            while _alive(old) and time.time() < end:     # its port is free before the new server takes it again
                 time.sleep(0.05)
-        if got.get('url') and not address_file(state).exists():     # a server started before the address file: keep its address too
-            address_file(state).write_text(json.dumps({'url': got['url']}))
-        info.unlink(missing_ok=True)
     Path(state).mkdir(parents=True, exist_ok=True)
     subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     end = time.time() + wait
     while time.time() < end:
-        if info.exists():
-            return json.loads(info.read_text())['url']
+        got = json.loads(info.read_text() or '{}') if info.exists() else {}
+        if got.get('url') and got.get('pid') != old:
+            return got['url']
         time.sleep(0.05)
     raise RuntimeError('the ask page server did not start')
+
+
+def keep_server(state, argv: list) -> Optional[str]:
+    """The tick's keeper: a server that ran for this state dir and died comes back on its url; a state dir that never had one gets none."""
+    return ensure_server(state, argv) if info_file(state).exists() else None
 
 
 def url_for(state, ask: dict, argv: list) -> str:
@@ -510,7 +488,6 @@ def attend(state, argv: list, now: Optional[float] = None, opener=focus.open_in_
     mark = Path(state) / 'waiting-opened'
     last = float(mark.read_text() or 0) if mark.exists() else 0.0
     if waiting(state, now)['items']:
-        ensure_server(state, argv)      # a page still waits: its server is up (on its old address) even when no new ask came this tick
         if not last:                    # the first sighting: the pages that wait opened when they were made, the clock starts now
             mark.write_text(str(now))
         elif now - last >= REOPEN_EVERY:
