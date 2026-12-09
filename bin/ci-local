@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+"""Run a repo's own checks against one PR head on this machine and record the result on the PR (libexec/ci_checks.py; ADR 0046, "CI is not a blocker").
+
+    bin/ci-local --repo owner/name --pr N --sha HEAD
+
+Started detached by the dispatcher when CI did not give an answer; safe to run by hand (the owner's Mac or a VM)."""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'libexec'))
+import ci_checks  # noqa: E402
+
+if __name__ == '__main__':
+    raise SystemExit(ci_checks.main())
