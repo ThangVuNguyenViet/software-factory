@@ -72,6 +72,26 @@ export function watchNeedsYou(log: (line: string) => void, sync = () => syncNeed
   return () => { clearInterval(safety); if (timer) clearTimeout(timer); for (const w of watchers) w.close() }
 }
 
+// A worker_done that succeeded closes every In-progress item of GOD's linked to that worker (god work opens one item per owner
+// request). Plain code, no model turn, so a finished request never sits open (owner, 9 Dec 2026: requests were started and forgotten).
+export function closeItemsOnDone(text: string, log: (line: string) => void, orca = orcaAsync) {
+  if (!/\(worker_done\)/.test(text.slice(0, 600))) return
+  const pay = text.match(/\[Payload: (\{.*?\})\]/s)
+  let p: any = {}
+  try { p = pay ? JSON.parse(pay[1]) : {} } catch { return }
+  if (!p.dispatchId || p.outcome !== "succeeded") return
+  const subject = (text.match(/\nSubject: ([^\n]*)/)?.[1] ?? "Worker reported done").slice(0, 200)
+  void (async () => {
+    const listed = await orca(["bot", "item", "list", "--bot", "GOD", "--link", `dispatch:${p.dispatchId}`, "--json"])
+    let items: any[] = []
+    try { items = JSON.parse(listed.stdout)?.result?.items ?? [] } catch {}
+    for (const it of items.filter((i) => i.status === "in_progress")) {
+      const r = await orca(["bot", "item", "done", String(it.number), "--note", `${subject} (${p.dispatchId})`])
+      log(JSON.stringify({ action: "item-done-on-worker-done", item: it.number, dispatch: p.dispatchId, ok: r.code === 0 }) + "\n")
+    }
+  })().catch((e) => log(JSON.stringify({ action: "item-done-failed", why: String(e).slice(0, 200) }) + "\n"))
+}
+
 // pi.exec takes no stdin; this runs a command with stdin without blocking Pi's event loop (dispatch event runs a tick)
 function withStdin(cmd: string, argv: string[], cwd: string, stdin: string): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((done) => {
@@ -96,7 +116,7 @@ const SCHEMAS: Record<string, [string, unknown]> = {
     obj({ args: args("Arguments after `gh`") }, ["args"])],
   dispatch: ["Run the dispatcher (bin/dispatch, plain code) on GOD's state: status, sessions --open, route, file-change, session, state, doctor, needs-you, pages, stats, adopt, event (text in stdin) and the rest. Not available: approve, review-answer, tick, loop, launchd; --state and --config are fixed.",
     obj({ args: args("Verb and its arguments, e.g. [\"status\"]"), stdin: str("Text for `event` (one mail)") }, ["args"])],
-  shell: ["Run a bash command on the Mac to check or fix something quickly: curl a page, ps, logs, git status/log, ssh brother-vm, restart a dead page. Look before you answer; never say you cannot check. Not available: merges, git push, the owner's gates, the dispatcher's tick or loop, rm -r.",
+  shell: ["Run `~/.orca/bots/god/bin/god work|idea|status ...` (SOUL.md). Anything that needs looking into (logs, code, PRs, pages) is `god work`, not your own commands. Not available: merges, git push, the owner's gates, the dispatcher's tick or loop, rm -r.",
     obj({ command: str("The bash command") }, ["command"])],
   relay_report: ["Post a worker's last report or question to the owner BYTE FOR BYTE (never re-type, summarise or shorten it). You choose only the dispatch and where it goes: item:<n> (item comment), reply (the thread or chat that woke you), or ask:<n> (Needs you: the worker's question as an ask line with quick-reply options, the recommended one first). A question with no options comes back needs_options and is not posted.",
     obj({ dispatch: str("ctx_... of the worker that reported"), target: str("item:<n>, reply, or ask:<n>"), message_id: str("msg_... of the exact mail, if you have it") }, ["dispatch", "target"])],
@@ -133,6 +153,7 @@ export default function (pi: any) {
   pi.on("before_agent_start", async () => { pin() })
 
   pi.on("input", async (event: { text: string }) => {
+    closeItemsOnDone(event.text ?? "", logLine)       // owner, 9 Dec 2026: a request's item closes when its worker reports done, in code
     const result = route(event.text ?? "", dispatchSync)
     if (result.replies?.length) await postReplies(result.replies, orcaAsync)    // sf#818: a task with no live worker hears which step holds it
     if (!result.handled && result.text) {
