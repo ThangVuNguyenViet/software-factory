@@ -102,6 +102,11 @@ def package_folder(root: Path, file: str) -> Path:
     return root
 
 
+def js_pattern(name: str) -> str:
+    """A JavaScript RegExp that matches `name` as written: its pattern characters escaped, spaces left alone."""
+    return re.sub(r'[.*+?^${}()|[\]\\/]', lambda match: '\\' + match.group(0), name)
+
+
 def runner_for(root: Path, test: str) -> Optional[tuple]:
     """(argv, cwd): the command that runs one test and the folder it runs from, read from the test's package folder the way its own tests
     run; paths in argv are relative to cwd. None when no runner can be determined."""
@@ -124,7 +129,7 @@ def runner_for(root: Path, test: str) -> Optional[tuple]:
             return [sys.executable, str(Path(__file__).with_name('plugintest.py')), leaf], cwd
         pkg = cwd / 'package.json'
         if pkg.is_file() and 'vitest' in pkg.read_text(errors='replace'):
-            return ['npx', 'vitest', 'run', rel, '-t', re.escape(leaf)], cwd    # -t is a pattern: a name with ( ) must match itself
+            return ['npx', 'vitest', 'run', rel, '-t', js_pattern(leaf)], cwd    # -t is a pattern: a name with ( ) must match itself
         return ['node', '--test', f'--test-name-pattern={re.escape(leaf)}', rel], cwd
     pubspec = cwd / 'pubspec.yaml'
     flutter = pubspec.is_file() and 'sdk: flutter' in pubspec.read_text(errors='replace')
