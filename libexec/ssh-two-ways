@@ -146,12 +146,36 @@ def relay(way: Way, first: bytes) -> int:
 
 
 def main(argv=None) -> int:
+    global WAIT
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('--machine', required=True)
-    ap.add_argument('--way', action='append', required=True)
-    ap.add_argument('--wait', type=float, default=WAIT)
+    ap.add_argument('--way', action='append', required=True, help='<name>=<host>:<port> or <name>=<command>, in the order to try')
+    ap.add_argument('--wait', type=float, default=WAIT, help='seconds a way has to send the ssh greeting (default 8)')
     args = ap.parse_args(argv)
-    record(args.machine, None, [])      # STUB(sf#767): the ways are not tried yet
+    WAIT = args.wait
+    tried = []
+    for spec in args.way:
+        name, _, how = spec.partition('=')
+        way = Way(name.strip(), how.strip())
+        try:
+            first = greet(way, args.wait)
+            why = '' if first else (way.why_failed() or f'no answer in {args.wait:g} s')
+        except OSError as err:
+            first, why = b'', str(err)[:160]
+        if not first:
+            way.close()
+            tried.append({'way': way.name, 'why': why})
+            print(f'ssh-two-ways: {args.machine}: {way.name} failed: {why}', file=sys.stderr, flush=True)
+            continue
+        record(args.machine, way.name, tried)
+        try:
+            return relay(way, first)
+        except (OSError, BrokenPipeError):
+            return 0
+        finally:
+            way.close()
+    record(args.machine, None, tried)
+    print(f'ssh-two-ways: {args.machine}: no way in ({", ".join(t["way"] for t in tried)})', file=sys.stderr, flush=True)
     return 255
 
 
