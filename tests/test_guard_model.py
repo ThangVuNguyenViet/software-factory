@@ -33,7 +33,12 @@ fi
 echo "[]"
 '''
 # `orca worktree show --json` for the task's workspace on another machine: it resolves (Orca up) or Orca answers an error (down)
+# (`worktree ps` and `orchestration worker-list`: no agent or worker runs anywhere, which the cleanup reads before it removes anything)
 FAKE_ORCA = '''#!/bin/sh
+if [ "$1 $2" = "worktree ps" ]; then
+  echo '{"ok":true,"result":{"worktrees":[],"truncated":false,"hostScope":{"hostIds":["local"],"omittedHostIds":[]}}}'; exit 0
+fi
+if [ "$1 $2" = "orchestration worker-list" ]; then echo '{"ok":true,"result":{"workers":[],"scope":{"source":"all"}}}'; exit 0; fi
 if [ "$ORCA_UP" = 1 ]; then
   echo '{"ok":true,"result":{"worktree":{"path":"/home/u/Workspace/remote/worktrees/remote/remote-7-build","branch":"refs/heads/o/remote-7-build","projectId":"github:o/remote"}}}'
   exit 0
