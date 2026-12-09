@@ -1,6 +1,6 @@
 # 0047: A remote worker reads a read-only wiki copy, placement refuses a machine missing a GOD path, and a post-red skip is a flag
 
-Date: 2026-12-07. Status: accepted. Owner (grill of sf#780, rounds 1 and 2, 7 Dec 2026): accepted Q1 A, Q2 A, Q4 A, Q5 A, Q6 A, Q7 B; picked Q3 C over the recommended A.
+Date: 2026-12-07. Status: accepted. Owner (grill of sf#780, rounds 1 and 2, 7 Dec 2026): accepted Q1 A, Q2 A, Q4 A, Q5 A, Q6 A, Q7 B; picked Q3 C over the recommended A. The last round (Approve spec) was taken by the design session on 9 Dec 2026 under the owner's rule of 8 Dec 2026 (GOD memory e158): software-factory work never waits on him.
 
 ## Context
 
