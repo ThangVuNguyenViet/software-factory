@@ -29,6 +29,7 @@ WRITERS_ALLOWED = {
     'dispatcher/focus.py',
     'dispatcher/frontdesk.py',
     'dispatcher/gate.py',
+    'dispatcher/grillpages.py',     # page files only (rule 4: an owner page is a file); replaces the per-session servers' files
     'dispatcher/host.py',
     'dispatcher/hotfiles.py',
     'dispatcher/install.py',
@@ -37,6 +38,7 @@ WRITERS_ALLOWED = {
     'dispatcher/ledger.py',
     'dispatcher/needsyou.py',
     'dispatcher/outcome.py',
+    'dispatcher/pageserver.py',     # review-page inputs built from the pushed PR (rule 4); replaces pagekeeper's and askpage's server files
     'dispatcher/place.py',
     'dispatcher/reach.py',
     'dispatcher/reap.py',
@@ -92,11 +94,9 @@ CLEANERS_ALLOWED = {
     'dispatcher/contain.py',
     'dispatcher/focus.py',
     'dispatcher/install.py',
-    'dispatcher/pagekeeper.py',
     'dispatcher/proc.py',
     'dispatcher/reap.py',
     'dispatcher/resume.py',
-    'dispatcher/reviewsession.py',
     'dispatcher/steps.py',
     'dispatcher/workers.py',
     'dispatcher/wtcap.py',

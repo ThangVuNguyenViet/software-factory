@@ -2,7 +2,6 @@
 
 import json
 import sys
-import urllib.request
 import unittest
 from pathlib import Path
 
@@ -60,11 +59,16 @@ class Stop(__import__('test_dispatch_tracer').Dispatch):
         return asks[0]
 
     def answer(self, label):
-        """The owner's click on the stopped task's page, through the ask server the tick started."""
-        url = json.loads(askpage.info_file(self.home).read_text())['url']
-        req = urllib.request.Request(f'{url}ask/{self.stopped_ask()["id"]}/answer', json.dumps({'label': label, 'text': ''}).encode(),
-                                     {'content-type': 'application/json'})
-        self.assertTrue(json.loads(urllib.request.urlopen(req, timeout=60).read())['ok'])
+        """The owner's Send on the stopped task's page at localhost:8765/ask/<id>/: the page server saves it in the ask's session and
+        runs the dispatcher's `page-event` on that session."""
+        from dispatcher import askgrill
+        ask = self.stopped_ask()
+        session = askgrill.create(self.home, ask)
+        letter = chr(65 + [o['label'] for o in ask['options']].index(label))
+        send = {'seq': 1, 'type': 'send', 'actions': [{'type': 'answer', 'q': 'q1', 'kind': 'option', 'option': letter}]}
+        (session / 'events.jsonl').write_text(json.dumps(send) + '\n')
+        done = self.run_cli('page-event', str(session))
+        self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_three_failed_reviews_stop_with_one_ask_page_and_no_fourth_worker(self):
         self.seed_build(3)

@@ -375,16 +375,18 @@ class Dispatch(unittest.TestCase):
                 and (c[1:3] != ['orchestration', 'worker-list'] or prefix[:2] == ('orchestration', 'worker-list'))]
 
     def run_cli(self, *args, home=None, caller='chat-1'):
-        env = {**os.environ, 'PATH': f'{self.bin}:{os.environ["PATH"]}', 'FAKE_STATE': str(self.state_file), 'FAKE_CALLER': caller,
+        done = subprocess.run([sys.executable, str(ROOT / 'bin' / 'dispatch'), '--config', str(self.config),
+                               '--state', str(home or self.home), *args], capture_output=True, text=True, env=self.cli_env(caller), check=False)
+        return done
+
+    def cli_env(self, caller='chat-1'):
+        return {**os.environ, 'PATH': f'{self.bin}:{os.environ["PATH"]}', 'FAKE_STATE': str(self.state_file), 'FAKE_CALLER': caller,
                'DISPATCH_WT_CAP': str(self.bin / 'wt-cap'), 'DISPATCH_CONTAIN': str(self.bin / 'contain'), 'DISPATCH_PROC_REAP': str(self.bin / 'proc-reap'), 'DISPATCH_SF_INSTALL': str(self.bin / 'sf-install'), 'DISPATCH_UI_BASELINE': str(self.bin / 'ui-baseline'), 'GOD_STATE_DIR': str(self.root / 'godstate'),
                'REVIEW_STAGING': str(self.root / 'review-staging'), 'DISPATCH_CLASSIFIER': str(self.bin / 'classifier'),
                'GOD_SPAWN_GATE': str(self.root / 'gate.sh'), 'HOLD_TARGETS': self.hold,
                # libexec/chrome-open: a fake osascript (no tab found), so a test never reads the owner's Chrome and every machine takes
                # the Chrome path (brother-vm has no Chrome.app)
                'CHROME_OPEN_OSASCRIPT': str(self.bin / 'osascript'), 'CHROME_OPEN_OPEN': str(self.bin / 'open')}
-        done = subprocess.run([sys.executable, str(ROOT / 'bin' / 'dispatch'), '--config', str(self.config),
-                               '--state', str(home or self.home), *args], capture_output=True, text=True, env=env, check=False)
-        return done
 
     def starts(self):
         return self.calls('orca', 'orchestration', 'worker-start')

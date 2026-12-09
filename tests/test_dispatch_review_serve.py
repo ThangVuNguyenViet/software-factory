@@ -4,7 +4,7 @@ own merge at the head the page was built for."""
 import json
 import os
 import shutil
-import signal
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 from dispatcher import ledger, reviewsession, steps
 from tests.test_dispatch_merge import HEAD1, HEAD2, block, issue, pr, worker
-from tests.test_dispatch_tracer import REPO, Dispatch
+from tests.test_dispatch_tracer import REPO, ROOT, Dispatch
 
 
 def post(url, body):
@@ -159,24 +159,12 @@ class Session(unittest.TestCase):
         reviewsession.patch_state(self.session, lambda st: st.update(finished={'at': 'then', 'ts': 1.0, 'note': 'Merging.'}))
         (self.session / 'server.json').write_text(json.dumps({'url': 'http://127.0.0.1:54825/', 'port': 54825, 'pid': 4242}))
 
-    def test_an_answered_page_whose_task_is_still_at_the_merge_gate_stays_up(self):
-        # carehub#1267, 8 Dec 2026: Merge was clicked, the merge waited its turn, and the tick stopped the page 5 minutes later
-        self._answered_long_ago()
-        with mock.patch.object(reviewsession, 'serves', return_value=4242), mock.patch.object(reviewsession.os, 'kill') as kill:
-            self.assertEqual(reviewsession.reap(self.dir, {str(self.session)}), [])
-            kill.assert_not_called()
-            self.assertEqual(reviewsession.reap(self.dir, set()), [str(self.session)])     # the task left the gate: stopped
-            kill.assert_called_once_with(4242, 15)
-
-    def test_a_waiting_merge_serves_its_dead_page_again_and_says_why(self):
+    def test_a_waiting_merge_says_why_on_its_page(self):
         self._answered_long_ago()
         reviewsession.announce(self.dir, self.task, 'http://127.0.0.1:54825/', HEAD1, self.page, self.session)
         why = 'merges after PR #11 (o/r#6), approved earlier: one approved merge at a time per repo, oldest first.'
-        with mock.patch.object(reviewsession.proc, 'alive', return_value=False), \
-                mock.patch.object(reviewsession, 'start_server', return_value={'url': 'http://127.0.0.1:54825/'}) as start:
-            self.assertEqual(reviewsession.merge_waits(self.dir, self.task, why), 'http://127.0.0.1:54825/')
-            reviewsession.merge_waits(self.dir, self.task, why)      # said once, not once per tick
-        start.assert_called_with(self.session)
+        self.assertEqual(reviewsession.merge_waits(self.dir, self.task, why), 'http://127.0.0.1:54825/')
+        reviewsession.merge_waits(self.dir, self.task, why)      # said once, not once per tick
         st = reviewsession.read_state(self.session)
         self.assertIn('PR #11', st['finished']['note'])
         self.assertEqual([m['text'] for m in st['questions'][0].get('thread', [])].count(st['finished']['note']), 1)
@@ -280,20 +268,33 @@ SERVER = reviewsession.grill_home() / 'server.mjs'
 
 @unittest.skipUnless(SERVER.is_file() and shutil.which('node'), 'grill-with-ui and node are needed to serve a session')
 class Open(Dispatch):
-    """The whole path: the page opens as a grill-with-ui session on localhost, a Send from the page is an event its hook answers."""
-    def tearDown(self):
-        for info in (self.home / 'review-serve').glob('*.json'):
-            got = json.loads(info.read_text())
-            for pid in (got.get('server_pid'),):
-                try:
-                    os.kill(pid, signal.SIGTERM)
-                except (OSError, TypeError):
-                    pass
-
-    def run_cli(self, *args, **kw):
-        os.environ['GRILL_WITH_UI'] = str(reviewsession.grill_home())
-        os.environ['ORCA_CLI_COMMAND'] = str(self.bin / 'orca')     # the server's Open in Orca runs the fake, never the real orca
-        return super().run_cli(*args, **kw)
+    """The whole path: the page opens as a grill-with-ui session on the one page server (ADR 0046), a Send from the page is an event its
+    hook answers."""
+    def setUp(self):
+        super().setUp()
+        import socket
+        with socket.socket() as s:
+            s.bind(('127.0.0.1', 0))
+            port = s.getsockname()[1]
+        self.pages = f'http://127.0.0.1:{port}'
+        self.env = {'GRILL_WITH_UI': str(reviewsession.grill_home()), 'FACTORY_PAGES': self.pages, 'GOD_HOME': str(self.home)}
+        for k, v in self.env.items():
+            self.addCleanup(os.environ.__setitem__, k, os.environ[k]) if k in os.environ else self.addCleanup(os.environ.pop, k, None)
+            os.environ[k] = v
+        self.server = subprocess.Popen([sys.executable, str(ROOT / 'bin' / 'factory'), 'serve', '--port', str(port)],
+                                       env=self.cli_env(),
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(self.server.wait)
+        self.addCleanup(self.server.terminate)
+        import time
+        end = time.time() + 15
+        while time.time() < end:
+            try:
+                urllib.request.urlopen(self.pages + '/w/x/y/1/', timeout=2)
+            except urllib.error.HTTPError:
+                break       # it answers (404: nothing waits on that task)
+            except OSError:
+                time.sleep(0.1)
 
     def serve(self, workers=True, page_name='index.html'):
         page = self.root / 'page'
@@ -323,7 +324,7 @@ class Open(Dispatch):
 
     def test_a_page_opens_as_a_grill_session_and_the_page_is_framed_not_squeezed(self):
         url = self.serve()
-        self.assertRegex(url, r'^http://[\w.]+:\d+/$')
+        self.assertEqual(url, self.pages + '/w/acme/app/7/merge/')
         self.assertEqual(len(self.calls('open')), 1)
         st = json.loads(urllib.request.urlopen(url + 'state').read())
         self.assertIn('review', st)
@@ -342,6 +343,7 @@ class Open(Dispatch):
         seq = self.send(url, {'q': 'q1', 'type': 'answer', 'kind': 'accept', 'option': 'A'})
         st = self.wait_handled(url, seq)
         self.assertEqual(st['questions'][0]['status'], 'answered', st)
+        self.run_cli('tick')        # the page server is outside Orca: it records the Merge and wakes the loop, whose tick merges (sf#807)
         self.assertEqual(self.calls('gh', 'pr', 'merge'), [['gh', 'pr', 'merge', '12', '-R', REPO, '--merge']])
 
     def test_a_comment_is_sent_to_the_primary_thread_and_its_reply_shows_on_the_page(self):

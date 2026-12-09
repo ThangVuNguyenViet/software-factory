@@ -1249,6 +1249,8 @@ def page_event(config, state: Path, session: Path, wait: bool = True, who=None) 
     """One page session's saved clicks, handled now (#717): run by the page server on every Send, and by the tick for any it left.
     A review session calls answer_review / comment_on_review; an ask session calls answer_ask. Plain code, no model call."""
     who = reviewsession.who(session) or who or {}
+    if not who and session.parent.name == 'ask-sessions':     # an ask's session is named for its ask, hook or not
+        who = {'kind': 'ask', 'ask': session.name}
     if who.get('kind') == 'review':
         task = SimpleNamespace(repo=who['task'].partition('#')[0], number=who['task'].partition('#')[2])
         reviewsession.handle_pending(session, thread_file(state, task),

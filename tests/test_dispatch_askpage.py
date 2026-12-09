@@ -3,10 +3,8 @@ housekeeping on its own 10-minute round."""
 import json
 import os
 import sys
-import threading
 import time
 import unittest
-import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -109,36 +107,13 @@ class Pages(unittest.TestCase):
     def test_attend_opens_each_ask_once_and_the_list_once_a_day(self):
         self.ask()
         opened = []
-        argv = ['true']
-        orig = askpage.ensure_server
-        askpage.ensure_server = lambda state, argv, wait=10.0: 'http://localhost:9/tok/'
-        self.addCleanup(setattr, askpage, 'ensure_server', orig)
         now = 1_000_000.0
-        first = askpage.attend(self.state, argv, now, opened.append)
-        self.assertEqual(first, ['http://localhost:9/tok/ask/' + askpage.open_asks(self.state)[0]['id']])
-        self.assertEqual(askpage.attend(self.state, argv, now + 60, opened.append), [])
-        again = askpage.attend(self.state, argv, now + 24 * 3600 + 1, opened.append)
-        self.assertEqual(again, ['http://localhost:9/tok/'])      # the list opens itself again while the ask waits
-        self.assertEqual(askpage.attend(self.state, argv, now + 24 * 3600 + 60, opened.append), [])
-
-    def test_a_click_on_the_served_page_calls_the_answer_handler(self):
-        made = self.ask()
-        got = []
-        server = askpage.AskServer(self.state, lambda i, l, t: got.append((i, l, t)) or {'ok': True, 'message': 'Sent.'})
-        threading.Thread(target=lambda: server.httpd.serve_forever(poll_interval=0.1), daemon=True).start()
-        self.addCleanup(server.httpd.shutdown)
-        self.addCleanup(server.httpd.server_close)
-        listing = urllib.request.urlopen(server.url).read().decode()
-        self.assertIn('Ship it?', listing)
-        req = urllib.request.Request(f'{server.url}ask/{made["id"]}/answer', json.dumps({'label': 'No', 'text': ''}).encode(), {'content-type': 'application/json'})
-        self.assertTrue(json.loads(urllib.request.urlopen(req).read())['ok'])
-        self.assertEqual(got, [(made['id'], 'No', '')])
-        bad = urllib.request.Request(f'{server.url}ask/{made["id"]}/answer', json.dumps({'label': 'Maybe'}).encode(), {'content-type': 'application/json'})
-        with self.assertRaises(urllib.error.HTTPError):
-            urllib.request.urlopen(bad)
-        with self.assertRaises(urllib.error.HTTPError):
-            urllib.request.urlopen(server.url.replace(server.token, 'wrong'))
-
+        first = askpage.attend(self.state, now, opened.append)
+        self.assertEqual(first, [f'{askpage.PAGES}/ask/{askpage.open_asks(self.state)[0]["id"]}/'])
+        self.assertEqual(askpage.attend(self.state, now + 60, opened.append), [])
+        again = askpage.attend(self.state, now + 24 * 3600 + 1, opened.append)
+        self.assertEqual(again, [askpage.PAGES + '/'])      # the list opens itself again while the ask waits
+        self.assertEqual(askpage.attend(self.state, now + 24 * 3600 + 60, opened.append), [])
 
 class Loop(unittest.TestCase):
     def setUp(self):

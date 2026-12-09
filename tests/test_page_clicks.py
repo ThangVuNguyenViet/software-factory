@@ -2,21 +2,15 @@
 handler ran; there is no listener process to die. On 6 Dec 2026 the listeners for software-factory#662 and #649 died as zombies of the
 loop, still looked alive, and the owner's Merge clicks sat in events.jsonl unhandled for hours."""
 import json
-import os
-import signal
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
-import urllib.request
-from unittest import mock
 from pathlib import Path
 from types import SimpleNamespace
 
 from dispatcher import askgrill, askpage, reviewsession
 from tests.test_dispatch_merge import HEAD1, block, issue, pr, worker
-from tests.test_dispatch_review_serve import post
 from tests.test_dispatch_tracer import REPO, Dispatch
 
 MERGE = {'q': 'q1', 'type': 'answer', 'kind': 'accept', 'option': 'A'}
@@ -58,24 +52,6 @@ class TickBackstop(Gate):
         self.assertEqual(st['questions'][0]['status'], 'answered')
 
 
-class FromBefore717(Gate):
-    """Critic of #732 at 9623740: an info file written before #717 names no task and no session, so the backstop skipped its page and
-    its listener kept running; on 7 Dec 2026 eight such pages waited on this Mac."""
-    def test_a_page_served_before_the_change_is_handled_by_the_tick_and_its_listener_stopped(self):
-        page = self.page()
-        session = reviewsession.create(self.home, SimpleNamespace(repo=REPO, number=7, title='Add the thing', artifacts={'pr': '12'}), page, HEAD1)
-        listener = subprocess.Popen(['sleep', '60'])        # the old review-serve listener: alive, handling nothing
-        self.addCleanup(listener.kill)
-        self.info().parent.mkdir(parents=True, exist_ok=True)
-        self.info().write_text(json.dumps({'url': 'http://127.0.0.1:9/', 'pid': listener.pid, 'server_pid': listener.pid,
-                                           'head': HEAD1, 'page': str(page)}))
-        save_click(session, 1, MERGE)
-        done = self.run_cli('tick')
-        self.assertEqual(self.calls('gh', 'pr', 'merge'), [['gh', 'pr', 'merge', '12', '-R', REPO, '--merge']], done.stderr)
-        self.assertEqual(reviewsession.read_state(session)['agent']['handled'], 1)
-        self.assertIsNotNone(listener.wait(timeout=5))      # stopped: two handlers never race on one session
-
-
 class WorkerReply(Gate):
     """Spec item 3: a VM worker's reply on the issue reaches the served page's thread from the tick."""
     def test_a_reply_on_the_issue_reaches_the_page_on_the_next_tick(self):
@@ -93,82 +69,6 @@ class WorkerReply(Gate):
         done = self.run_cli('tick')
         thread = reviewsession.read_state(session)['questions'][0]['thread']
         self.assertEqual([(m['who'], m['text']) for m in thread], [('agent', 'because of X')], done.stderr)
-
-
-SERVER = reviewsession.grill_home() / 'server.mjs'
-
-
-@unittest.skipUnless(SERVER.is_file() and 'on-send.json' in SERVER.read_text(), 'grill-with-ui with the on-send hook is needed')
-class Hook(Gate):
-    def run_cli(self, *args, **kw):
-        with mock.patch.dict(os.environ, {'GRILL_WITH_UI': str(reviewsession.grill_home()), 'ORCA_CLI_COMMAND': str(self.bin / 'orca')}):
-            return super().run_cli(*args, **kw)
-
-    def test_the_page_servers_hook_handles_a_click_without_a_tick(self):
-        self.page()
-        done = self.run_cli('tick')
-        self.assertEqual(done.returncode, 0, done.stderr)
-        url = self.calls('open')[0][-1]
-        pid = json.loads(self.info().read_text()).get('pid')
-        if pid:                     # a listener process (before #717): stopped, so only the page server is left
-            os.kill(int(pid), signal.SIGTERM)
-        code, out = post(url + 'send', {'actions': [MERGE]})
-        self.assertEqual(code, 200, out)
-        end, st = time.time() + 20, {}
-        while time.time() < end:
-            st = json.loads(urllib.request.urlopen(url + 'state').read())
-            if st['agent']['handled'] >= out['seq'] and self.calls('gh', 'pr', 'merge'):
-                break
-            time.sleep(0.2)
-        self.assertEqual(st['agent']['handled'], out['seq'])
-        self.assertEqual(self.calls('gh', 'pr', 'merge'), [['gh', 'pr', 'merge', '12', '-R', REPO, '--merge']])
-        self.assertTrue(st.get('handler'))      # the page shows Saved / Handled, never "listening"
-
-
-
-@unittest.skipUnless(SERVER.is_file() and 'on-send.json' in SERVER.read_text(), 'grill-with-ui with the on-send hook is needed')
-class DeadServer(Gate):
-    """#765 (ticket 2 of #721): on 7 Dec 2026 the page servers of sf#709, sf#703, carehub#1157 and paino#173 had died while their
-    listeners lived, and the tick kept them as running until they were served again by hand. A dead server_pid is a dead page."""
-    def run_cli(self, *args, **kw):
-        with mock.patch.dict(os.environ, {'GRILL_WITH_UI': str(reviewsession.grill_home()), 'ORCA_CLI_COMMAND': str(self.bin / 'orca')}):
-            return super().run_cli(*args, **kw)
-
-    def test_a_page_whose_server_died_is_served_again_by_the_next_tick_though_its_listener_lives(self):
-        page = self.page()
-        session = reviewsession.create(self.home, SimpleNamespace(repo=REPO, number=7, title='Add the thing', artifacts={'pr': '12'}), page, HEAD1)
-        listener = subprocess.Popen(['sleep', '60'])        # the listener: alive
-        self.addCleanup(listener.kill)
-        server = subprocess.Popen(['true'])
-        server.wait()                                       # the page server: exited
-        self.info().parent.mkdir(parents=True, exist_ok=True)
-        self.info().write_text(json.dumps({'task': f'{REPO}#7', 'url': 'http://127.0.0.1:9/', 'pid': listener.pid, 'server_pid': server.pid,
-                                           'head': HEAD1, 'page': str(page), 'session': str(session)}))
-        done = self.run_cli('tick')
-        self.assertEqual(done.returncode, 0, done.stderr)
-        got = json.loads(self.info().read_text())
-        self.addCleanup(lambda: subprocess.run(['kill', str(got['server_pid'])], capture_output=True))
-        self.assertNotEqual(got['server_pid'], server.pid)
-        self.assertNotEqual(got['url'], 'http://127.0.0.1:9/')
-        self.assertIn('questions', json.loads(urllib.request.urlopen(got['url'] + 'state', timeout=5).read()))   # the page answers again
-
-    def test_a_page_whose_server_died_is_served_again_though_its_task_is_quiet(self):
-        """The live check of #765: a merge-gate task with nothing new is skipped by the tick for up to 15 minutes, and its dead page with it."""
-        self.page()
-        done = self.run_cli('tick')
-        self.assertEqual(done.returncode, 0, done.stderr)
-        first = json.loads(self.info().read_text())
-        os.kill(int(first['server_pid']), signal.SIGTERM)
-        end = time.time() + 10
-        while time.time() < end and subprocess.run(['kill', '-0', str(first['server_pid'])], capture_output=True).returncode == 0:
-            time.sleep(0.1)
-        done = self.run_cli('tick')
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn('"skipped": 0', done.stderr)          # the task was looked at again, not skipped as quiet
-        got = json.loads(self.info().read_text())
-        self.addCleanup(lambda: subprocess.run(['kill', str(got['server_pid'])], capture_output=True))
-        self.assertNotEqual(got['server_pid'], first['server_pid'])
-        self.assertIn('questions', json.loads(urllib.request.urlopen(got['url'] + 'state', timeout=5).read()))
 
 
 class PendingSession(unittest.TestCase):
@@ -319,8 +219,7 @@ askpage.mark_answered({str(state)!r}, {ask["id"]!r}, 'Go')'''
         def chrome(url):        # while Chrome opens the page, the owner answers it and the hook records the answer
             done = child(code)
             done.communicate(timeout=20)
-        with mock.patch.object(askpage, 'ensure_server', lambda state, argv, wait=10.0: 'http://localhost:9/t/'):
-            askpage.attend(state, ['true'], now=1_000_000.0, opener=chrome)
+        askpage.attend(state, now=1_000_000.0, opener=chrome)
         got = askpage.load(state, ask['id'])
         self.assertEqual(((got['answered'] or {}).get('label'), got['opened']), ('Go', 1_000_000.0))
 

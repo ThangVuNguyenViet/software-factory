@@ -6,7 +6,7 @@ import sys
 import time
 import unittest
 
-from dispatcher import askpage, proc
+from dispatcher import proc
 
 
 class ExitedChildIsNotAlive(unittest.TestCase):
@@ -18,19 +18,6 @@ class ExitedChildIsNotAlive(unittest.TestCase):
 
     def test_a_page_server_that_exited_is_not_alive(self):
         self.assertFalse(proc.alive(self._exited_child()))
-
-    def test_ask_server_that_exited_is_not_alive(self):
-        self.assertFalse(askpage._alive(self._exited_child()))
-
-    def test_running_child_is_alive(self):
-        p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(5)'])
-        try:
-            self.assertTrue(proc.alive(p.pid))
-            self.assertTrue(askpage._alive(p.pid))
-        finally:
-            p.kill()
-            p.wait()
-
 
 if __name__ == '__main__':
     unittest.main()
