@@ -51,7 +51,7 @@ class Step:
 class Machine:
     run: Optional[str] = None       # the dispatcher Run for this machine (run_...)
     max_workers: Optional[int] = None    # no worker-count cap; the spawn gate (RAM, CPU, disk) decides (owner, 6 Dec 2026)
-    gate: Optional[str] = None      # spawn gate script; default $GOD_SPAWN_GATE or GOD's home
+    gate: Optional[str] = None      # spawn gate script; default $GOD_SPAWN_GATE or libexec/spawn-gate.sh
     wt_cap: Tuple[str, ...] = ()    # repo checkouts on this machine that `wt-cap` cleans each tick (merged, pushed, clean worktrees only)
     host: Optional[str] = None      # its hostname (`hostname`, short): how a command running there knows its machine name (ADR 0045)
 
@@ -92,6 +92,7 @@ class Config:
     retro_sample: int = 0             # #561: one merged task in this many gets a retro (0 = none); friction always does
     judge_sample: int = 0             # #660: one merged task in this many gets the judge (0 = none)
     sync: Tuple[str, ...] = ()        # #578: paths the Mac copies to every other machine on each tick (dispatcher/sync.py)
+    sweep_allow: Tuple[str, ...] = ()  # ADR 0035 item 11: regexes on a command line the sweep never ends (dispatcher/reap.py)
 
     @property
     def home_repo(self) -> str:
@@ -186,6 +187,7 @@ def parse(data: dict) -> Config:
                   warm_minutes=(data.get('resume') or {}).get('warm_minutes', 60),
                   small_context_tokens=(data.get('resume') or {}).get('small_context_tokens', 50000),
                   format=fmt.Limits.from_dict(data.get('format')), max_rework=max_rework, max_spend_usd=max_spend, sync=tuple(data.get('sync') or ()),
+                  sweep_allow=tuple(str(a) for a in (data.get('sweep') or {}).get('allow') or ()),
                   retro_sample=int((data.get('retro') or {}).get('sample', 0)),
                   judge_sample=int((data.get('judge') or {}).get('sample', 0)))
 
