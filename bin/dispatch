@@ -1749,6 +1749,7 @@ def adopt_hand_merge(task, done: dict, config, state, tasks) -> int:
         say(task, 'flag', why='hand merge without approved:merge')
     task = ledger.finish(task, note)
     needsyou.note(state, task.id, f'merged:{task.artifacts.get("pr")}', f'Merged PR #{task.artifacts.get("pr")} by hand.')    # sf#818
+    needsyou.finish(state, task.id, f'Merged PR #{task.artifacts.get("pr")} by hand.')     # item 361: the item closes too
     focus.close(state, task)
     reviewsession.stop(state, task)
     say(task, 'merge', head=task.head, via='hand')
@@ -1902,6 +1903,7 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
             MERGED_NOW.add(task.repo)
             task = ledger.finish(task, act.reason)
             needsyou.note(state, task.id, f'merged:{task.artifacts["pr"]}', f'Merged PR #{task.artifacts["pr"]}.')    # sf#818: the item hears of it
+            needsyou.finish(state, task.id, f'Merged PR #{task.artifacts["pr"]}.')     # item 361: and closes
             focus.close(state, task)
             reviewsession.stop(state, task)
             if baseline.get('note'):
@@ -2063,6 +2065,7 @@ def answer_rework(config, state: Path, task, label: str) -> int:
         ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', 'Owner answered "Close".')
         ledger.gh('issue', 'close', str(task.number), '-R', task.repo)
         needsyou.note(state, task.id, 'closed', 'Closed.')     # sf#818: the closed issue is read no more
+        needsyou.finish(state, task.id, 'Closed on your answer.')
     else:
         ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'Owner answered "{label}".')
     print(json.dumps({'task': task.id, 'action': 'rework-answer', 'label': label, 'handled': True}))

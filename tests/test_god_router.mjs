@@ -113,6 +113,17 @@ test('the sync posts each decision on its item as a comment and records it (sf#8
   assert.deepEqual(JSON.parse(runs[1].stdin).map((r) => r.key), ['comment:2'])
 })
 
+test('the sync closes a merged task item with the merge line, and keeps a failed close planned (item 361)', async () => {
+  const plan = [{ op: 'done', key: 'a/b#7', item: '44', task: 'a/b#7', line: 'Merged PR #12.' }, { op: 'done', key: 'a/b#8', item: '46', task: 'a/b#8', line: 'Closed.' }]
+  const runs = [], orcas = []
+  const run = async (args, stdin) => { runs.push({ args, stdin }); return { code: 0, stdout: args[1] === '--plan' ? JSON.stringify(plan) : '{}' } }
+  const orca = async (args) => { orcas.push(args); return { code: args[3] === '46' ? 1 : 0, stdout: '' } }
+  const { syncNeedsYou } = await import('../god/router/core.mjs')
+  const results = await syncNeedsYou(run, orca)
+  assert.deepEqual(orcas, [['bot', 'item', 'done', '44', '--note', 'Merged PR #12.'], ['bot', 'item', 'done', '46', '--note', 'Closed.']])
+  assert.deepEqual(results.map((r) => [r.op, r.item, r.ok]), [['done', '44', true], ['done', '46', false]])
+})
+
 // owner, 6 Dec 2026: the Needs-you sync runs in GOD's process on a file watch; nothing is posted to his chat to trigger it
 test('a leftover needs-you nudge is dropped as code: no dispatch call, no orca call', () => {
   const f = fake('[]')

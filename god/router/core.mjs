@@ -87,6 +87,9 @@ export async function syncNeedsYou(run, orca) {
     } else if (op.op === 'post') {
       // sf#818: a decision made on a page, one line on the task's item; a failed post is planned again
       ok = (await orca(['bot', 'item', 'comment', String(item), '--text', op.line])).code === 0
+    } else if (op.op === 'done') {
+      // item 361: a merged or closed task's item leaves In progress, with the merge line as its close note
+      ok = (await orca(['bot', 'item', 'done', String(item), '--note', op.line || 'Done.'])).code === 0
     } else if (op.op === 'close') {
       ok = !item || (await orca(['bot', 'item', 'set', item, '--status', 'in-progress', '--note', 'Answered on the page.'])).code === 0
     }

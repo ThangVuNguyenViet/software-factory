@@ -183,6 +183,37 @@ def note(state, task_id: str, key: str, line: str) -> None:
         _events_path(state).write_text(json.dumps(events, indent=1, sort_keys=True) + '\n')
 
 
+def _finished_path(state) -> Path:
+    return Path(state) / 'task-finished.json'
+
+
+def _done_path(state) -> Path:
+    return Path(state) / 'item-done.json'
+
+
+def finish(state, task_id: str, line: str) -> None:
+    """The task is over (merged, or closed on the owner's answer): its items leave In progress in the next sync (item 361, paino#204:
+    merged, yet its items stayed In progress with the closed worker's 'failed' as the only state they showed)."""
+    finished = _read(_finished_path(state))
+    if finished.get(task_id) != line:
+        finished[task_id] = line
+        Path(state).mkdir(parents=True, exist_ok=True)
+        _finished_path(state).write_text(json.dumps(finished, indent=1, sort_keys=True) + '\n')
+
+
+def _dones(state, items: dict) -> list:
+    """[{op: done, item, task, line}]: each item of a finished task ('a/b#7', 'merge:a/b#7', ...) not closed yet, once per item."""
+    record = _read(_done_path(state))
+    finished, closed, tries = _read(_finished_path(state)), set(record.get('items', [])), record.get('refused', {})
+    ops, seen = [], set()
+    for key, item in sorted(items.items()):
+        task_id = key.split(':', 1)[-1]
+        if task_id in finished and str(item) not in closed and str(item) not in seen and tries.get(str(item), 0) < GIVE_UP:
+            seen.add(str(item))
+            ops.append({'op': 'done', 'key': key, 'item': str(item), 'task': task_id, 'line': finished[task_id]})
+    return ops
+
+
 def _posts(state, items: dict) -> list:
     """[{op: post, item, task, key, line}]: each decision not yet posted on its task's item, oldest first. A task with no item yet keeps
     its decisions until one is opened for it."""
@@ -220,7 +251,7 @@ def plan(state) -> list:
     for key, row in have.items():
         if key not in want:
             ops.append({'op': 'close', 'key': key, 'item': row.get('item'), 'task': row.get('task')})
-    return ops + _posts(state, items)
+    return ops + _posts(state, items) + _dones(state, items)      # the merge line is posted before the item closes
 
 
 def _task_of_key(key: str, links: dict) -> Optional[str]:
@@ -251,6 +282,8 @@ def applied(state, results: list) -> dict:
     items = frontdesk._items(Path(state))
     linked, refused = _read(_linked_path(state)), _read(_refused_path(state))
     posted = _read(_posts_path(state))
+    record = _read(_done_path(state))
+    closed, tries = record.get('items', []), record.get('refused', {})
     done = 0
     for r in results:
         for ref in r.get('unlinked') or []:
@@ -261,6 +294,8 @@ def applied(state, results: list) -> dict:
             item = str(r['item'])
             linked[item] = linked.get(item, []) + _new(got, linked.get(item))
         if not r.get('ok'):
+            if r['op'] == 'done' and r.get('item'):      # an item Orca will not close (closed by hand, deleted) is tried GIVE_UP times
+                tries[str(r['item'])] = tries.get(str(r['item']), 0) + 1
             continue
         done += 1
         if r['op'] == 'open':
@@ -272,6 +307,10 @@ def applied(state, results: list) -> dict:
             keys = posted.setdefault(str(r['item']), [])
             if r['key'] not in keys:
                 keys.append(r['key'])
+        elif r['op'] == 'done' and r.get('item') and str(r['item']) not in closed:
+            closed.append(str(r['item']))
+    if closed or tries:
+        _done_path(state).write_text(json.dumps({'items': closed, 'refused': tries}, indent=1, sort_keys=True) + '\n')
     if posted:
         _posts_path(state).write_text(json.dumps(posted, indent=1, sort_keys=True) + '\n')
     _path(state).write_text(json.dumps(have, indent=1, sort_keys=True) + '\n')

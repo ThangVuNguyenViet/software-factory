@@ -89,6 +89,26 @@ class Sync(unittest.TestCase):
             self.assertEqual([o['links'] for o in ops], [['dispatch:ctx_gone']] if _ else [['dispatch:ctx_gone', 'pr:a/b#12']])
         self.assertEqual(needsyou.plan(self.state), [])
 
+    def test_a_merged_task_closes_its_items_once_after_the_merge_line(self):
+        # item 361 (paino#204, PR #211, 9 Dec 2026): merged on the owner's Merge, yet its items stayed In progress, so GOD read the
+        # closed worker's 'failed' as the task's state; 32 items were left like that
+        (self.state / 'items.json').write_text(json.dumps({'a/b#7': '44', 'merge:a/b#7': '45', 'a/b#8': '46'}))
+        needsyou.note(self.state, 'a/b#7', 'merged:12', 'Merged PR #12.')
+        needsyou.finish(self.state, 'a/b#7', 'Merged PR #12.')
+        ops = self.apply(None)
+        self.assertEqual([(o['op'], o['item']) for o in ops], [('post', '44'), ('done', '44'), ('done', '45')])
+        self.assertEqual(ops[-1]['line'], 'Merged PR #12.')
+        self.assertEqual(needsyou.plan(self.state), [])
+
+    def test_a_done_that_failed_stays_planned(self):
+        (self.state / 'items.json').write_text(json.dumps({'a/b#7': '44'}))
+        needsyou.finish(self.state, 'a/b#7', 'Closed.')
+        needsyou.applied(self.state, [{**o, 'ok': False} for o in needsyou.plan(self.state)])
+        self.assertEqual([o['op'] for o in needsyou.plan(self.state)], ['done'])
+        for _ in range(needsyou.GIVE_UP - 1):      # an item Orca will not close (closed by hand) is not tried for ever
+            needsyou.applied(self.state, [{**o, 'ok': False} for o in needsyou.plan(self.state)])
+        self.assertEqual(needsyou.plan(self.state), [])
+
     def test_a_failed_op_stays_planned(self):
         askpage.write_waiting(self.state, [{'key': 'merge:a/b#3', 'task': 'a/b#3', 'title': 'x', 'url': 'u', 'what': 'review and merge'}])
         ops = needsyou.plan(self.state)
