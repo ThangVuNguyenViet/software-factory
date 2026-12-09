@@ -104,9 +104,7 @@ def main(argv=None) -> int:
                 head = git('rev-parse', 'HEAD') or head
         core.gh('issue', 'comment', str(n), '-R', repo, '--body',
                 core.record('done', role=a.role, **({'pr': a.pr, 'head': head} if a.pr else {}), **({'page': a.page} if a.page else {})))
-        task = pageserver.find(repo, n)
-        for event in core.events_of(task, time.time()) if task else ():
-            task = core.advance(task, event)
+        task = core.step(repo, n, log=lambda line: None)
         print(json.dumps({'task': a.task, 'state': task.state if task else None}))
         return 0
     if a.cmd == 'checks':

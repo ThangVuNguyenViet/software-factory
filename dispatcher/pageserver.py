@@ -116,18 +116,13 @@ def answer(repo: str, number: int, gate: str, head: str = '', note: str = '') ->
         return 'Unknown answer.'
     core.gh('issue', 'comment', str(number), '-R', repo, '--body',
             core.record('answer', gate=gate, head=head, note=note[:2000]) + (f'\n\n> {note[:2000]}' if note else ''))
-    task = find(repo, number)
-    if task is None:
-        return 'Saved.'
-    before = task.state
-    for event in core.events_of(task, __import__('time').time()):
-        task = core.advance(task, event)
-    return f'Saved. The task is {task.state}.' if task.state != before else 'Saved.'
+    before = getattr(find(repo, number), 'state', None)
+    task = core.step(repo, number, log=lambda line: None)
+    return f'Saved. The task is {task.state}.' if task and task.state != before else 'Saved.'
 
 
 def find(repo: str, number: int) -> Optional[core.Task]:
-    got = json.loads(core.gh('issue', 'view', str(number), '-R', repo, '--json', 'number,title,body,labels,comments,state') or '{}')
-    return core.parse(repo, got)
+    return core.fetch(repo, number)
 
 
 def render(task: core.Task, said: str = '') -> str:

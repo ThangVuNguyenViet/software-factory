@@ -379,9 +379,31 @@ def advance(task: Task, event: dict, run: Callable = None) -> Task:
     return after(task, effects)
 
 
+def fetch(repo: str, number: int) -> Optional[Task]:
+    got = json.loads(gh('issue', 'view', str(number), '-R', repo, '--json', 'number,title,body,labels,comments,state') or '{}')
+    return parse(repo, got)
+
+
+def step(repo: str, number: int, run: Callable = None, now: Optional[float] = None, log: Callable = print) -> Optional[Task]:
+    """Advance one task from fresh facts, one caller at a time: the tick, a worker's done and the owner's click can arrive together,
+    and each reads the issue only after the one before it has written (an flock on the Mac; it holds nothing once released)."""
+    import fcntl
+    from pathlib import Path
+    locks = Path.home() / '.cache' / 'factory' / 'locks'
+    locks.mkdir(parents=True, exist_ok=True)
+    with open(locks / f'{repo.replace("/", "__")}-{number}', 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        task = fetch(repo, number)
+        for event in events_of(task, now or time.time()) if task else ():
+            before = task.state
+            task = advance(task, event, run)
+            if task.state != before:
+                log(json.dumps({'task': task.id, 'action': 'move', 'from': before, 'to': task.state, 'event': event['kind']}))
+        return task
+
+
 def tick(repos, run: Callable = None, now: Optional[float] = None, log: Callable = print) -> int:
-    """The slow safety net: every core task gets advance() for each event its facts show. Nothing is kept between ticks."""
-    now = now or time.time()
+    """The slow safety net: every core task gets step() from its facts. Nothing is kept between ticks."""
     code = 0
     for repo in repos:
         try:
@@ -391,11 +413,7 @@ def tick(repos, run: Callable = None, now: Optional[float] = None, log: Callable
             continue
         for task in tasks:
             try:
-                for event in events_of(task, now):
-                    before = task.state
-                    task = advance(task, event, run)
-                    if task.state != before:
-                        log(json.dumps({'task': task.id, 'action': 'move', 'from': before, 'to': task.state, 'event': event['kind']}))
+                step(repo, task.number, run, now, log)
             except Exception as err:    # noqa: BLE001 -- one task never stops the tick; its error is one line, never a filed issue
                 log(json.dumps({'task': task.id, 'action': 'error', 'why': f'{type(err).__name__}: {err}'[:300]}))
                 code = 1
