@@ -35,6 +35,12 @@ Not seen by the orphan rule: a file deletion (only its folder's time changes) an
 which the patch does not hold either. A patch or bundle that git cannot write (a stale index.lock) keeps the orphan.
 --dry-run prints `would delete` lines and changes nothing. --cap N (default WT_CAP, else 12) makes it report `over cap` when the
 worktrees left still exceed N; it never deletes an unmerged worktree to get under the cap.
+A worktree that would go is kept while Orca says an agent or worker still runs in it (9 Dec 2026: two workers that had just merged
+their PRs, ctx_b6e6b629e148 in lancetfish and ctx_e134daf560b4 in char, lost their worktree mid-turn and Orca closed them as lost):
+`orca worktree ps` names a workspace with an agent in any state but done (idle at its prompt), and `orca orchestration worker-list`
+names a worker on this machine whose dispatch is not settled (no worker_done, not stopped) and whose terminal has not exited. Both
+are read once per run, from this machine's own Orca (the Mac app, the VM's server, my-pc's WSL-managed CLI); when either cannot be
+read in full, every worktree that would go is kept ("Orca state unknown").
 WT_CAP_GH replaces the gh binary (tests). Exit 0 always except 2 when DIR is not a git repository (and --open-task's 1 and 3).
 """
 
@@ -79,6 +85,78 @@ def local_path(path):
     r"""A path as Orca prints it, made this machine's: \\wsl.localhost\<distro>\home\x and \\wsl$\<distro>\home\x are /home/x."""
     m = re.match(r'^[\\/]{2}(?:wsl\.localhost|wsl\$)[\\/][^\\/]+(?P<rest>([\\/].*)?)$', path or '', re.I)
     return (m.group('rest').replace('\\', '/') or '/') if m else path
+
+
+SETTLED = ('succeeded', 'failed', 'stopped', 'cancelled', 'canceled', 'abandoned')
+LIVE_TERMINALS = ('active', 'retained', 'reclaimable', 'release_pending', 'release_unknown')    # not 'released': its process is gone
+
+
+class LiveAgents:
+    """Which worktrees on this machine still have a live Orca agent or worker, read from Orca once per run on first use (a run that
+    deletes nothing never asks). why(path) is the reason to keep it, or None; an unreadable or partial answer keeps every worktree."""
+
+    def __init__(self):
+        self.busy, self.unread = None, None
+
+    def orca(self, *args):
+        """The JSON result of one Orca call, else raises ValueError naming what failed. The terminal binding is dropped so the
+        worker list covers every Run, not the one this terminal belongs to."""
+        env = {k: v for k, v in os.environ.items() if k != 'ORCA_TERMINAL_HANDLE'}
+        try:
+            done = subprocess.run([orca_cli(), *args, '--json'], capture_output=True, text=True, check=False, timeout=60, env=env)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise ValueError(f'orca {args[0]} {args[1]} did not answer ({type(e).__name__})') from None
+        try:
+            answer = json.loads(done.stdout)
+        except ValueError:
+            answer = None
+        if done.returncode != 0 or not isinstance(answer, dict) or not answer.get('ok') or not isinstance(answer.get('result'), dict):
+            raise ValueError(f'orca {args[0]} {args[1]} failed (exit {done.returncode})')
+        return answer['result']
+
+    def load(self):
+        busy = {}
+        ps = self.orca('worktree', 'ps', '--limit', '100000')
+        scope = ps.get('hostScope') or {}
+        if not isinstance(ps.get('worktrees'), list) or ps.get('truncated') or 'local' not in (scope.get('hostIds') or ['local']) \
+                or 'local' in (scope.get('omittedHostIds') or []):
+            raise ValueError('orca worktree ps is cut short')
+        for row in ps['worktrees']:
+            states = [a.get('state') for a in (row.get('agents') or []) if isinstance(a, dict)]
+            running = [st for st in states if st != 'done']
+            if row.get('path') and running:
+                busy.setdefault(local_path(row['path']), f'Orca agent {running[0]}')
+        for terminal in LIVE_TERMINALS:
+            cursor = None
+            for _ in range(1000):
+                page = self.orca('orchestration', 'worker-list', '--terminal-state', terminal, '--limit', '100',
+                                 *(['--cursor', cursor] if cursor else []))
+                if (page.get('scope') or {}).get('source', 'all') != 'all' or not isinstance(page.get('workers'), list):
+                    raise ValueError('orca orchestration worker-list does not cover every Run')
+                for w in page['workers']:
+                    if not isinstance(w, dict) or w.get('host') not in (None, 'local') or w.get('state') in SETTLED \
+                            or w.get('liveness') == 'exited' or w.get('terminalState') == 'released':
+                        continue
+                    path = re.sub(r'::workspace:[^:]*$', '', str(w.get('workspace') or '')).partition('::')[2]
+                    if path:
+                        alive = 'runs' if w.get('liveness') == 'live' else f'liveness {w.get("liveness") or "unknown"}'
+                        busy.setdefault(local_path(path), f'Orca worker {w.get("dispatchId")} {alive}')
+                cursor = page.get('nextCursor')
+                if not cursor:
+                    break
+            else:
+                raise ValueError('orca orchestration worker-list never ended')
+        return busy
+
+    def why(self, path):
+        if self.busy is None and self.unread is None:
+            try:
+                self.busy = self.load()
+            except ValueError as e:
+                self.unread = str(e)
+        if self.unread:
+            return f'Orca state unknown: {self.unread}'
+        return next((why for where, why in self.busy.items() if inside(where, path)), None)
 
 
 def git(cwd, *args):
@@ -481,6 +559,7 @@ def main():
     holds = args.hold + state_holds(args.state)
     repos = list(filter(None, [origin_repo(args.repo)]))
     left = len(items)
+    live = LiveAgents()
     listed, unlisted_why = orca_paths(items[0][0]) if args.orca else (None, None)
     if unlisted_why:
         print(f'orphans not judged: {unlisted_why}')
@@ -491,7 +570,10 @@ def main():
         why = judge(args.repo, path, branch, base, holds=holds, repos=repos)
         if why and listed is not None and os.path.realpath(path) not in listed and not why.startswith('task ') and why != 'page waits':
             days = last_touched(path)
-            if days < ORPHAN_DAYS:
+            busy = live.why(path) if days >= ORPHAN_DAYS and args.save_leftovers else None
+            if busy:
+                print(f'refuse {path} ({branch}): {why}; orphan, {busy}')
+            elif days < ORPHAN_DAYS:
                 print(f'refuse {path} ({branch}): {why}; orphan, touched {days:.0f} days ago')
             elif not args.save_leftovers:
                 print(f'refuse {path} ({branch}): {why}; orphan, untouched {days:.0f} days, no --save-leftovers')
@@ -501,6 +583,8 @@ def main():
             else:
                 left -= remove_orphan(args.repo, path, branch, days, args.save_leftovers)
             continue
+        if why is None or (args.save_leftovers and why in (CRITIC_DONE, *CLOSED_LEFTOVERS)):
+            why = live.why(path) or why      # it would go: never pull it out from under a running agent (9 Dec 2026)
         if why == CRITIC_DONE:
             if not args.save_leftovers:
                 print(f'refuse {path} ({branch}): {why}, no --save-leftovers')
