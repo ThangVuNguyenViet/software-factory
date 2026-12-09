@@ -244,7 +244,7 @@ def tick(config, state: Path) -> int:
     heads = gate.pr_heads(sorted({t.repo for t in tasks if t.artifacts.get('pr')})) if rows is not None else {}
     redirects(tasks, state)
     signal_pass(tasks, unlabelled, state, config)
-    request_pass(asked, config)
+    request_pass(asked, config, state)
     folded = intake(tasks, state, config)
     if full and not dryrun.active():
         hot_stacks(tasks, state)
@@ -415,9 +415,11 @@ def intake(tasks, state: Path, config, skip=frozenset()) -> set:
     return out
 
 
-def request_start(config, repo: str, words: str, req=None, why: str = '', file_only: bool = False) -> dict:
+def request_start(config, repo: str, words: str, req=None, why: str = '', file_only: bool = False, machine: str = 'local',
+                  pr: dict = None) -> dict:
     """dispatcher/requests.py: the owner's request as an owner-request issue (unless it is one already), then its Opus worker, reporting
-    to GOD's chat, then the worker's marker on the issue (a crash between the two leaves an issue no tick starts twice)."""
+    to GOD's chat, then the worker's marker on the issue (a crash between the two leaves an issue no tick starts twice). A restart
+    (machine, pr) runs on that machine from the request's draft PR branch."""
     if req is None:
         ledger.ensure_label(repo, ownerreq.LABEL)
         url = ledger.gh('issue', 'create', '-R', repo, '--title', ('Request: ' + re.sub(r'\s+', ' ', words))[:120],
@@ -426,19 +428,43 @@ def request_start(config, repo: str, words: str, req=None, why: str = '', file_o
     if file_only:
         return {'ok': True, 'request': req.id, 'number': req.number, 'close': f'gh issue close {req.number} -R {repo} --comment "<report>"'}
     brief = Path(tempfile.mkstemp(prefix='request-', suffix='.md')[1])
-    brief.write_text(ownerreq.brief(req, why))
+    brief.write_text(ownerreq.brief(req, why, pr))
     worker = config.worker_for('session')
-    out = workers._orca(['orchestration', 'worker-start', '--spec-file', str(brief), '--agent', worker.agent, '--worktree', 'new-child',
+    out = workers._orca(['orchestration', 'worker-start', '--spec-file', str(brief), '--agent', worker.agent,
+                         '--worktree', 'new-child' if machine == 'local' else 'new-top-level',
                          '--repo', f'name:{repo.split("/")[-1]}', '--task-title', f'#{req.number} {req.words}'[:80], '--json',
+                         *(['--base-branch', f'origin/{pr["branch"]}'] if pr else []), *([] if machine == 'local' else ['--on', machine]),
                          '--from', os.environ.get('DISPATCH_ORCA_FROM', 'bot:GOD'),
                          *(['--model', worker.model] + (['--effort', worker.effort] if worker.effort else []) if worker.model else [])])
     ctx = re.search(r'ctx_[0-9a-f]+', out).group(0)
     if why == '':
         ledger.gh('issue', 'comment', str(req.number), '-R', repo, '--body', f'{ownerreq.marker(ctx)} Worker {ctx} is on it.')
-    return {'ok': True, 'request': req.id, 'dispatchId': ctx}
+    return {'ok': True, 'request': req.id, 'dispatchId': ctx, 'machine': machine}
 
 
-def request_pass(asked, config) -> None:
+def request_pr(req) -> dict:
+    """The request's open PR, found by the line its worker put in the body ({'number', 'branch'}), or None."""
+    try:
+        rows = json.loads(ledger.gh('pr', 'list', '-R', req.repo, '--state', 'open', '--search', f'"{ownerreq.pr_line(req)}" in:body',
+                                    '--json', 'number,headRefName,body') or '[]')
+    except (ledger.GhError, ValueError):
+        return None
+    rows = [r for r in rows if ownerreq.pr_line(req) in (r.get('body') or '').splitlines()]
+    return {'number': rows[0]['number'], 'branch': rows[0]['headRefName']} if rows else None
+
+
+def request_restart(config, state: Path, req, why: str):
+    """A lost request worker's successor: on the machine with the most room (dispatcher/place.py), from the request's draft PR branch
+    when it has one. None when no machine has room: the next tick tries again."""
+    machine = place.place(SimpleNamespace(pinned=False, machine=None), place.read(config, [], state))
+    if machine == place.HOLD:
+        return None
+    got = request_start(config, req.repo, req.words, req, why, machine=machine, pr=request_pr(req))
+    place.note_start(state, machine)
+    return got['dispatchId'], machine
+
+
+def request_pass(asked, config, state: Path = None) -> None:
     """Each tick: a lost request worker is restarted, a reported one with its issue open is told once (dispatcher/requests.py)."""
     if dryrun.active():
         return
@@ -457,7 +483,7 @@ def request_pass(asked, config) -> None:
     def say(req, text):
         ledger.gh('issue', 'comment', str(req.number), '-R', req.repo, '--body', text)
     try:
-        for row in ownerreq.check_all(asked, status, lambda req, why: request_start(config, req.repo, req.words, req, why)['dispatchId'],
+        for row in ownerreq.check_all(asked, status, lambda req, why: request_restart(config, state, req, why),
                                   tell, say):
             if row['action'] != 'none':
                 print(json.dumps({**row, 'action': 'request-' + row['action']}), flush=True)
