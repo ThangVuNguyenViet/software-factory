@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from dispatcher import askpage, reviewsession  # noqa: E402
 from tests.test_dispatch_merge import HEAD2, DIFF, block, issue, pr, worker  # noqa: E402
-from tests.test_dispatch_tracer import REPO, Dispatch  # noqa: E402
+from tests.test_dispatch_tracer import Dispatch  # noqa: E402
 
 
 def free_port() -> int:
@@ -85,12 +85,8 @@ class MovedToTheGateThisTick(Dispatch):
         page.mkdir()
         (page / 'index.html').write_text('<html><body>review of the PR</body></html>')
         patch = subprocess.run(['git', 'patch-id', '--stable'], input=DIFF, capture_output=True, text=True).stdout.split()[0]
-        d = self.root / 'godstate'
-        d.mkdir(exist_ok=True)
-        (d / 'critic-decisions.json').write_text(json.dumps({f'{REPO}#12@{HEAD2}': {
-            'pr': f'{REPO}#12', 'head': HEAD2, 'decision': 'big', 'decidedAt': '2026-12-04T10:00:00'}}))
         self.seed(issue(step='verify', labels=['approved:grill'], comments=[block([worker('build', 'build')],
-                  {'pr': '12', 'verified-patch': patch, 'review-page': str(page)})]), prs={'12': pr(head=HEAD2)})
+                  {'pr': '12', 'review-verdict': f'{patch} approve', 'review-page': str(page)})]), prs={'12': pr(head=HEAD2)})
         done = self.run_cli('tick')
         self.assertEqual(done.returncode, 0, done.stderr)
         acts = self.actions(done)

@@ -109,7 +109,8 @@ class ReviewPageCheck(Dispatch):
         self.evidenced()
         done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12')
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn('step:verify', self.labels())
+        tick = self.run_cli('tick')
+        self.assertIn('step:verify', self.labels(), tick.stdout + tick.stderr)
 
     def test_a_docs_only_pr_needs_no_page(self):
         self.seed(self.verify_issue(), prs={'12': pr(files=('docs/a.md', 'README.md'))})

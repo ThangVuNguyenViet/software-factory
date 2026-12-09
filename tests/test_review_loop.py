@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tests'))
 from dispatcher import ledger  # noqa: E402
-from test_dispatch_merge import DIFF, HEAD1, HEAD2, OTHER, block, issue, pr  # noqa: E402
+from test_dispatch_merge import HEAD2, OTHER, block, issue, pr  # noqa: E402
 from test_dispatch_tracer import REPO, Dispatch  # noqa: E402
 
 BUILD = 'ctx_bbbbbbbbbbbb'

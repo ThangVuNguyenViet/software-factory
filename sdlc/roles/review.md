@@ -1,6 +1,6 @@
 # Role: reviewer (the verify step), one all-in-1 reviewer: code, design, workflow and dataflow, UI
 
-Owner, 2026-12-09 (ADR 0046): "1. implementor is Sonnet 2. Opus review is a must, max 3 rounds. Opus reviewer is still reviewing all, from UI flow to any non-UI flows." Every PR that is not docs-only gets this review. This file is the reviewer's rubric; the dispatcher's brief (`dispatcher/workers.py` `REVIEWER_BRIEF`) carries the mechanics.
+Owner, 2026-12-09 (ADR 0046): "1. implementor is Sonnet 2. Opus review is a must, max 3 rounds. Opus reviewer is still reviewing all, from UI flow to any non-UI flows." Every PR that is not docs-only gets this review. This file is the reviewer's rubric; the dispatcher's brief (`dispatcher/workers.py` `REVIEWER_BRIEF`) carries the mechanics. <!-- legacy-ok: quotes the owner's words; the reviewer is Opus, never Sonnet -->
 
 ## When and who
 

@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tests'))
 from dispatcher import ledger, prs, steps  # noqa: E402
-from test_dispatch_tracer import FAKE_TOOL, REPO, Dispatch  # noqa: E402
+from test_dispatch_tracer import REPO, Dispatch  # noqa: E402
 from test_dispatch_tracer import issue as tracer_issue  # noqa: E402
 
 
