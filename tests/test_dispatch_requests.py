@@ -3,7 +3,9 @@ forgotten in the context"). dispatcher/requests.py: an open owner-request issue 
 that reported with the issue still open is told to close it, and after RESTARTS the issue stays open with one comment."""
 
 import json
+import os
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from dispatcher import requests
@@ -102,6 +104,9 @@ class GodWork(Dispatch):
     """`god work` = `dispatch request`, driven with the fake gh and Orca: the issue first, then the worker, then its marker; a later tick
     restarts the worker when Orca says its process exited with no report."""
 
+    OUTSIDE_ORCA = {k: v for k, v in os.environ.items() if k not in ('ORCA_AGENT_SESSION_ID', 'ORCA_TERMINAL_HANDLE')}
+
+    @mock.patch.dict(os.environ, OUTSIDE_ORCA, clear=True)
     def test_a_request_is_an_issue_with_its_worker_and_a_lost_worker_is_restarted_by_the_tick(self):
         self.seed()
         self.state_file.write_text(json.dumps({**self.db(), 'orca': {'bound': {}, 'screens': {}, 'workers': {}}}))
@@ -115,7 +120,7 @@ class GodWork(Dispatch):
         self.assertIn(requests.marker(got['dispatchId']), issue['comments'][-1]['body'])
         brief = Path(self.starts()[0][self.starts()[0].index('--spec-file') + 1]).read_text()
         self.assertIn(f'gh issue close 1 -R {REPO}', brief)
-        self.assertIn('--from', self.starts()[0])                  # its report reaches GOD's chat
+        self.assertEqual(self.starts()[0][self.starts()[0].index('--from') + 1], 'bot:GOD')    # outside Orca: its report reaches GOD's chat
 
         self.worker(got['dispatchId'], liveness='exited', state='ready', progressUpdatedAt='2026-12-08T07:03:53.063Z')
         tick = self.run_cli('tick')
@@ -157,6 +162,23 @@ class GodWork(Dispatch):
         brief = Path(second[second.index('--spec-file') + 1]).read_text()
         self.assertIn('You continue draft PR #31', brief)
         self.assertIn('git push origin HEAD:me/req-1', brief)
+
+    @mock.patch.dict(os.environ, {'ORCA_AGENT_SESSION_ID': 'loop-terminal', 'ORCA_TERMINAL_HANDLE': 'term_loop'})
+    def test_from_inside_an_orca_terminal_the_bind_and_the_restart_act_as_one_caller(self):
+        # 9 Dec 2026, loop.log after #976: the loop runs in an Orca terminal, so its run-use bound that session while the start said
+        # --from bot:GOD, another caller, and was fenced again (sf#969 on my-pc)
+        self.seed()
+        self.state_file.write_text(json.dumps({**self.db(), 'orca': {'bound': {}, 'screens': {}, 'workers': {}}}))
+        got = json.loads(self.run_cli('request', 'check for all red sessions', '--repo', REPO).stdout.strip().splitlines()[-1])
+        self.worker(got['dispatchId'], liveness='exited', state='failed')
+        db = self.db()
+        db['orca']['fail'] = {'worker-start': ['consumer_fenced: worker-start needs the coordinator bound to the Run']}
+        self.state_file.write_text(json.dumps(db))
+        self.assertIn('request-restart', self.run_cli('tick').stdout)
+        binds = [c for c in self.calls('orca') if c[2] == 'run-use']
+        self.assertTrue(binds)
+        for call in [*binds, *self.starts()]:
+            self.assertNotIn('--from', call)
 
 
 if __name__ == '__main__':

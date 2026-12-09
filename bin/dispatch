@@ -455,8 +455,9 @@ def request_start(config, repo: str, words: str, req=None, why: str = '', file_o
            '--worktree', 'new-child' if machine == 'local' else 'new-top-level',
            '--repo', f'name:{repo.split("/")[-1]}', '--task-title', f'#{req.number} {req.words}'[:80], '--json',
            *(['--base-branch', f'origin/{pr["branch"]}'] if pr else []), *([] if machine == 'local' else ['--on', machine]),
-           '--from', os.environ.get('DISPATCH_ORCA_FROM', 'bot:GOD'),
            *(['--model', worker.model] + (['--effort', worker.effort] if worker.effort else []) if worker.model else [])]
+    # no --from of its own: workers._caller gives bot:GOD outside Orca and the session itself inside one (GOD's chat, the loop's terminal),
+    # so the run-use below and the start act as one caller; a --from bot:GOD from the loop's terminal was fenced on every restart (9 Dec)
     try:
         out = workers._orca(cmd)
     except workers.OrcaError as err:    # the tick's caller is bound to the dispatcher Run: every restart was consumer_fenced (9 Dec 2026)
