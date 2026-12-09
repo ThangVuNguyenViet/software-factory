@@ -49,8 +49,8 @@ work)
   # owner, 9 Dec 2026: "if any requests were to made into an issue list, it wouldn't be forgotten". The request is an owner-request
   # issue first; its worker closes it with its report, and the dispatcher's tick restarts a lost worker (dispatcher/requests.py).
   req=$(D request "$words" --repo "$r" --file-only 2>/dev/null | tail -1)
-  req_ref=$(printf '%s' "$req" | grep -oE '"request": "[^"]+"' | cut -d'"' -f4)
-  req_n=$(printf '%s' "$req" | grep -oE '"number": [0-9]+' | grep -oE '[0-9]+$')
+  req_ref=$(printf '%s' "$req" | grep -oE '"request": "[^"]+"' | cut -d'"' -f4 || true)
+  req_n=$(printf '%s' "$req" | grep -oE '"number": [0-9]+' | grep -oE '[0-9]+$' || true)     # no issue filed (gh down): the worker still starts
   spec=$(mktemp "${TMPDIR:-/tmp}/god-work.XXXXXX")
   cat > "$spec" <<EOF
 The owner asked, in his words: "$words"
@@ -112,8 +112,10 @@ except Exception: print("")' || true)
     # Work tied to this Mac stays here (owner, 9 Dec 2026 "agree": a grill-session restart went to khampha and my-pc, where the
     # session does not exist): owner pages (grill, review, ask, Needs you links), UI and screenshots, Chrome, and any /Users/ path.
     # A session found on another machine above (Placement 1) is not overridden here.
-    if printf '%s' "$words" | grep -qiE 'grill|review page|page|session|needs.you|chrome|screenshot|prototype|\bui\b|/Users/|localhost|127\.0\.0\.1'; then
-      best=local; best_load="pinned to the Mac: owner pages, UI or a Mac path"
+    # Orca items and the Mac itself are reachable from the Mac only (sf#971: "close item 404 ... the Mac and brother-vm both answer
+    # pi -p" went to my-pc, which has no ssh to either machine and no GOD items), so an "item <n>" or the Mac named in the words pins too.
+    if printf '%s' "$words" | grep -qiE 'grill|review page|page|session|needs.you|chrome|screenshot|prototype|\bui\b|/Users/|localhost|127\.0\.0\.1|item[ #]*[0-9]+|\bmac\b'; then
+      best=local; best_load="pinned to the Mac: owner pages, UI, Orca items or the Mac itself"
     fi
   fi
   slug=$(printf '%s' "$r" | tr 'A-Z' 'a-z')

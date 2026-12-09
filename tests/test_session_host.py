@@ -130,7 +130,7 @@ esac
 class GodWork(unittest.TestCase):
     """god/bin/god work with Orca and ssh faked: where the worker starts, and what its brief says."""
 
-    def run_god(self, words, mac_session=True, *extra):
+    def run_god(self, words, mac_session=True, *extra, idle_vms=False):
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (tmp / 'Workspace').mkdir()
         (tmp / 'Workspace' / 'software-factory').symlink_to(ROOT)
@@ -142,7 +142,12 @@ class GodWork(unittest.TestCase):
         bin_ = tmp / 'bin'
         bin_.mkdir()
         (bin_ / 'orca').write_text(FAKE_ORCA)
-        (bin_ / 'ssh').write_text('#!/bin/sh\necho "$@" >> "$HOME/ssh.log"\nexit 255\n')     # no other machine answers
+        (bin_ / 'gh').write_text('#!/bin/sh\necho "$@" >> "$HOME/gh.log"\nexit 1\n')     # never a real issue from a test; god work goes on without one
+        if idle_vms:     # every other machine answers idle (load 0 on 8 cores), the Mac is busy: load per core alone picks a VM
+            (bin_ / 'ssh').write_text('#!/bin/sh\necho "$@" >> "$HOME/ssh.log"\nprintf "0.00\\n8\\n"\n')
+            (bin_ / 'sysctl').write_text('#!/bin/sh\nprintf "{ 6.00 5.00 4.00 }\\n8\\n"\n')
+        else:
+            (bin_ / 'ssh').write_text('#!/bin/sh\necho "$@" >> "$HOME/ssh.log"\nexit 255\n')     # no other machine answers
         for f in bin_.iterdir():
             f.chmod(0o755)
         env = {**os.environ, 'HOME': str(tmp), 'PATH': f'{bin_}:{os.environ["PATH"]}', 'TMPDIR': str(tmp)}
@@ -179,6 +184,23 @@ class GodWork(unittest.TestCase):
         self.assertEqual(got.returncode, 0, got.stderr)
         self.assertIn('machine=local (load per core', got.stdout)
         self.assertNotIn('The session this request is about', spec)
+
+    def test_idle_vms_take_plain_work(self):
+        got, log, spec = self.run_god('merge PR 958, the owner said go', False, idle_vms=True)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        [start] = self.starts(log)
+        self.assertIn('--on brother-vm', start)
+
+    def test_sf_971_items_and_the_mac_stay_on_the_mac_however_idle_the_vms(self):
+        # sf#971 went to my-pc, which has no ssh to the Mac or brother-vm and cannot write GOD's items
+        words = ("Check that the brother-vm restore from ctx_7985cdf1e7e4 (item 411) was not overwritten, and that the Mac and "
+                 "brother-vm both answer pi -p on anthropic/ models. Then close item 404 as done with that evidence.")
+        for w in (words, 'close item 404 as done', 'on the Mac, run pi -p on anthropic/claude-haiku-5-5'):
+            got, log, spec = self.run_god(w, False, idle_vms=True)
+            self.assertEqual(got.returncode, 0, got.stderr)
+            self.assertIn('machine=local (', got.stdout, w)
+            [start] = self.starts(log)
+            self.assertNotIn('--on', start, w)
 
 
 if __name__ == '__main__':
