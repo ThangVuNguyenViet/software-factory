@@ -239,6 +239,11 @@ def waiting_list(repos) -> str:
     return f'<!doctype html><meta charset="utf-8"><title>Waiting on you</title><ul>{items or "<li>Nothing waits on you.</li>"}</ul>'
 
 
+def all_repos() -> list:
+    import yaml
+    return list((yaml.safe_load((ROOT / 'dispatcher.yaml').read_text()) or {}).get('repos') or [])
+
+
 class Handler(BaseHTTPRequestHandler):
     repos: tuple = ()
 
@@ -335,6 +340,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if not parts:
                 return self._send(200, waiting_list(self.repos).encode())
+            if parts == ['backlog']:        # the minute check's first pass: everything waiting on him, by repo (ADR 0046)
+                from . import backlog
+                said = urllib.parse.parse_qs(self.path.partition('?')[2]).get('said', [''])[0]
+                return self._send(200, backlog.page(GOD, all_repos(), said).encode())
             if parts[0] == 't' and len(parts) == 4:
                 task = self._task(parts[1:])
                 said = urllib.parse.parse_qs(self.path.partition('?')[2]).get('said', [''])[0]
@@ -354,6 +363,17 @@ class Handler(BaseHTTPRequestHandler):
         if self._old():
             return
         parts = [urllib.parse.unquote(p) for p in self.path.strip('/').split('/') if p]
+        if parts == ['backlog', 'merge']:
+            from . import backlog, ledger, mergestep
+            form = urllib.parse.parse_qs(self.rfile.read(int(self.headers.get('Content-Length') or 0)).decode())
+            try:
+                said = '; '.join(backlog.merge([json.loads(r) for r in form.get('row', [])], ledger.gh, mergestep.merge))
+            except Exception as err:    # noqa: BLE001 -- said on the page
+                said = f'Not merged: {err}'[:400]
+            self.send_response(303)
+            self.send_header('Location', f'/backlog/?said={urllib.parse.quote(said)}')
+            self.end_headers()
+            return
         if parts[:1] != ['a'] or len(parts) != 4:
             return self._send(404, b'Not found')
         form = urllib.parse.parse_qs(self.rfile.read(int(self.headers.get('Content-Length') or 0)).decode())
