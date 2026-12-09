@@ -56,6 +56,77 @@ KEEPER = r'''<script>
 </script>'''
 
 
+SSH = ['ssh', '-o', 'ConnectTimeout=8', '-o', 'BatchMode=yes', '-o', 'ControlMaster=auto',
+       '-o', 'ControlPath=~/.ssh/cm-factory-%r@%h:%p', '-o', 'ControlPersist=600']
+SENDS = Path(os.environ.get('GOD_HOME') or Path.home() / '.orca' / 'bots' / 'god') / 'page-sends.json'
+
+
+class Session:
+    """A grill-with-ui session folder on this Mac (machine 'local') or on another machine, read and written over ssh."""
+
+    def __init__(self, path, machine: str = 'local', key: str = ''):
+        self.path, self.machine, self.key = str(path), machine or 'local', key
+        self.name = Path(self.path).name
+
+    @property
+    def local(self) -> bool:
+        return self.machine == 'local'
+
+    def __str__(self) -> str:
+        return self.path
+
+    def read(self, name: str) -> Optional[bytes]:
+        if self.local:
+            try:
+                return (Path(self.path) / name).read_bytes()
+            except OSError:
+                return None
+        done = subprocess.run([*SSH, self.machine, 'cat', f'{self.path}/{name}'], capture_output=True, timeout=20)
+        return done.stdout if done.returncode == 0 else None
+
+    def exists(self, name: str) -> bool:
+        if self.local:
+            return (Path(self.path) / name).is_file()
+        return subprocess.run([*SSH, self.machine, 'test', '-f', f'{self.path}/{name}'], capture_output=True, timeout=20).returncode == 0
+
+    def append(self, name: str, text: str) -> None:
+        if self.local:
+            with open(Path(self.path) / name, 'a') as f:
+                f.write(text)
+            return
+        subprocess.run([*SSH, self.machine, 'cat', '>>', f'{self.path}/{name}'], input=text.encode(), check=True, timeout=20)
+
+    def write(self, name: str, text: str) -> None:
+        if self.local:
+            (Path(self.path) / name).write_text(text)
+            return
+        subprocess.run([*SSH, self.machine, 'cat', '>', f'{self.path}/{name}'], input=text.encode(), check=True, timeout=20)
+
+
+def _load(session: Session, name: str):
+    raw = session.read(name)
+    try:
+        return json.loads(raw) if raw else None
+    except ValueError:
+        return None
+
+
+def record(key: str, rec: Optional[dict] = None) -> dict:
+    """GOD's view of each page's last Send ({key: {seq, to, said, at, handled}}): the waiting list reads it, so an item clears on a
+    page whose session is on another machine too."""
+    try:
+        data = json.loads(SENDS.read_text())
+    except (OSError, ValueError):
+        data = {}
+    if rec is not None:
+        data[key] = {**data.get(key, {}), **rec}
+        SENDS.parent.mkdir(parents=True, exist_ok=True)
+        tmp = SENDS.with_suffix('.tmp')
+        tmp.write_text(json.dumps(data, indent=1) + '\n')
+        tmp.replace(SENDS)
+    return data.get(key, {}) if key else data
+
+
 def theme() -> str:
     try:
         t = json.loads((GRILL_HOME / 'ui.json').read_text()).get('theme')
@@ -70,23 +141,13 @@ def page(prefix: str) -> bytes:
     return html.replace('</head>', KEEPER + '</head>', 1).encode()
 
 
-def _json(path: Path):
-    try:
-        return json.loads(path.read_text())
-    except (OSError, ValueError):
-        return None
-
-
-def events(session: Path) -> list:
+def events(session: Session) -> list:
     out = []
-    try:
-        for line in (session / 'events.jsonl').read_text().splitlines():
-            try:
-                out.append(json.loads(line))
-            except ValueError:
-                continue
-    except OSError:
-        pass
+    for line in (session.read('events.jsonl') or b'').decode('utf-8', 'replace').splitlines():
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            continue
     return out
 
 
@@ -94,54 +155,62 @@ def last_seq(session: Path) -> int:
     return max((int(e.get('seq') or 0) for e in events(session)), default=0)
 
 
-def state(session: Path) -> Optional[bytes]:
-    st = _json(session / 'state.json')
+def state(session: Session) -> Optional[bytes]:
+    st = _load(session, 'state.json')
     if st is None:
         return None
-    agent = _json(session / 'orca.json')
+    if session.key:
+        handled = int((st.get('agent') or {}).get('handled') or 0)
+        if record(session.key).get('handled') != handled and record(session.key):
+            record(session.key, {'handled': handled})
+    agent = _load(session, 'orca.json')
     if agent and agent.get('terminal'):
         st['canOpenAgent'] = True
         st['opener'] = {'terminal': agent['terminal'], 'cwd': agent.get('cwd') or '', 'host': os.uname().nodename,
-                        'environment': agent.get('environment') or ''}
+                        'environment': agent.get('environment') or ('' if session.local else session.machine)}
     if hook(session):
         st['handler'] = True
     return json.dumps(st).encode()
 
 
-def listener(session: Path) -> dict:
+def listener(session: Session) -> dict:
     """The page server delivers every Send itself, so the page is always heard."""
     return {'listening': True, 'via': 'pageserver', 'at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'session': str(session)}
 
 
-def hook(session: Path) -> Optional[list]:
-    argv = (_json(session / 'on-send.json') or {}).get('argv')
+def hook(session: Session) -> Optional[list]:
+    if not session.local:
+        return None     # a handler is the dispatcher's own (review and question pages), always on this Mac
+    argv = (_load(session, 'on-send.json') or {}).get('argv')
     return argv if isinstance(argv, list) and argv and all(isinstance(a, str) and a for a in argv) else None
 
 
-def file(session: Path, rel: str) -> Optional[Path]:
-    """A file of the session's today view, visual or built review (review/...), never outside them."""
+def file(session: Session, rel: str) -> Optional[tuple]:
+    """(name, bytes) of the session's today view, visual or built review (review/...), never outside them."""
     if rel in ('today', 'visual'):
-        f = session / f'{rel}.html'
-        return f if f.is_file() else None
-    if rel == 'review' or rel.startswith('review/'):
-        root = (session / 'review').resolve()
-        f = (root / (rel[len('review/'):] or 'index.html')).resolve()
-        return f if f.is_file() and (f == root or str(f).startswith(str(root) + os.sep)) else None
-    return None
+        name = f'{rel}.html'
+    elif rel == 'review' or rel.startswith('review/'):
+        sub = rel[len('review/'):] or 'index.html'
+        if '..' in sub.split('/') or sub.startswith('/'):
+            return None
+        name = f'review/{sub}'
+    else:
+        return None
+    body = session.read(name)
+    return (name, body) if body is not None else None
 
 
-def save_send(session: Path, actions: list) -> int:
+def save_send(session: Session, actions: list) -> int:
     seq = last_seq(session) + 1
     line = json.dumps({'type': 'send', 'seq': seq, 'at': time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime()), 'session': str(session),
                        'actions': actions})
-    with open(session / 'events.jsonl', 'a') as f:
-        f.write(line + '\n')
+    session.append('events.jsonl', line + '\n')
     return seq
 
 
-def words(session: Path, actions: list) -> str:
+def words(session: Session, actions: list) -> str:
     """His Send in plain lines, each against its question: what goes in the Orca message."""
-    qs = {q.get('id'): q for q in ((_json(session / 'state.json') or {}).get('questions') or [])}
+    qs = {q.get('id'): q for q in ((_load(session, 'state.json') or {}).get('questions') or [])}
     out = []
     for a in actions:
         q = qs.get(a.get('q')) or {}
@@ -163,11 +232,11 @@ def words(session: Path, actions: list) -> str:
     return '\n'.join(out)
 
 
-def delivered(session: Path) -> int:
-    return int((_json(session / 'forwarded.json') or {}).get('seq') or 0)
+def delivered(session: Session) -> int:
+    return int((_load(session, 'forwarded.json') or {}).get('seq') or 0)
 
 
-def deliver(session: Path, task: str = '', orca: str = 'orca') -> Optional[dict]:
+def deliver(session: Session, task: str = '', orca: str = 'orca') -> Optional[dict]:
     """Every saved Send past the last delivered one, in one message: to the session's handler, else its agent, else Factory."""
     sends = [e for e in events(session) if e.get('type') == 'send' and int(e.get('seq') or 0) > delivered(session)]
     if not sends:
@@ -179,8 +248,8 @@ def deliver(session: Path, task: str = '', orca: str = 'orca') -> Optional[dict]
         to = 'handler' if done.returncode == 0 else None
         address = argv[0]
     else:
-        st = _json(session / 'state.json') or {}
-        agent = _json(session / 'orca.json') or {}
+        st = _load(session, 'state.json') or {}
+        agent = _load(session, 'orca.json') or {}
         address = f'orca_session_id:{agent["agentSession"]}' if agent.get('agentSession') else agent.get('terminal')
         lines = '\n\n'.join(f'Send {e["seq"]}:\n{words(session, e.get("actions") or [])}' for e in sends)
         body = (f'The owner answered on the grill page "{st.get("topic") or session.name}"{f" for {task}" if task else ""}:\n\n{lines}\n\n'
@@ -189,7 +258,8 @@ def deliver(session: Path, task: str = '', orca: str = 'orca') -> Optional[dict]
         if task:
             body += f' The page: http://localhost:8765/w/{task.replace("#", "/")}/'
         subject = f'Owner Send {seq}: {(st.get("topic") or "a grill page")}'[:140]
-        env = ['--environment', agent['environment']] if agent.get('environment') else []
+        where = agent.get('environment') or ('' if session.local else session.machine)
+        env = ['--environment', where] if where else []
 
         def send(to_addr, extra):
             return subprocess.run([orca, 'orchestration', 'send', '--to', to_addr, '--type', 'handoff', '--subject', subject, '--body', body,
@@ -202,7 +272,10 @@ def deliver(session: Path, task: str = '', orca: str = 'orca') -> Optional[dict]
     if not to:
         return None
     rec = {'seq': seq, 'to': to, 'at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'address': address, 'by': 'pageserver'}
-    (session / 'forwarded.json').write_text(json.dumps(rec) + '\n')
+    session.write('forwarded.json', json.dumps(rec) + '\n')
+    if session.key:
+        said = '; '.join(words(session, e.get('actions') or []).replace('\n- ', '; ').lstrip('- ') for e in sends)
+        record(session.key, {'seq': seq, 'to': 'the worker' if to == 'worker' else to, 'said': said[:600], 'at': time.time()})
     return rec
 
 
@@ -214,11 +287,12 @@ def set_theme(t: str) -> bool:
     return True
 
 
-def open_agent(session: Path, orca: str = 'orca') -> dict:
-    agent = _json(session / 'orca.json') or {}
+def open_agent(session: Session, orca: str = 'orca') -> dict:
+    agent = _load(session, 'orca.json') or {}
     if not agent.get('terminal'):
         return {'ok': False, 'error': 'This session has no Orca terminal on record.'}
-    env = ['--environment', agent['environment']] if agent.get('environment') else []
+    where = agent.get('environment') or ('' if session.local else session.machine)
+    env = ['--environment', where] if where else []
     for args in (['terminal', 'switch', '--terminal', agent['terminal']], *([['worktree', 'activate', '--worktree', f'path:{agent["cwd"]}']]
                                                                           if agent.get('cwd') else [])):
         done = subprocess.run([orca, *args, *env], capture_output=True, text=True, timeout=15)

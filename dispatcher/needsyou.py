@@ -64,6 +64,19 @@ def lasting(state, url: str, session=None, base: str = '', by_url: Optional[dict
     return base + rel if rel else url
 
 
+PAGES = 'http://localhost:8765'      # the one page server (ADR 0046; owner, 9 Dec 2026: every owner link on localhost:8765)
+
+
+def page_link(entry: dict, task: Optional[str]) -> str:
+    """The fixed address of the page on the one page server: its task's page, or the question page. '' for a page with neither."""
+    if entry.get('ask') or (entry.get('url') or '').startswith('ask/'):
+        return f'{PAGES}/ask/{entry["url"]}' if entry.get('url') else ''
+    gate = (entry.get('key') or '').split(':', 1)[0]
+    if task and '#' in task and gate in ('grill', 'merge', 'prototype'):
+        return f'{PAGES}/w/{task.replace("#", "/")}/{gate}/'
+    return ''
+
+
 def desired(state) -> dict:
     out = {}
     base = _base(state)
@@ -71,9 +84,9 @@ def desired(state) -> dict:
     for e in askpage.waiting(state)['items']:
         if e.get('sent'):       # the owner sent on its page: it waits on the worker or GOD, not on him (owner, 8 Dec 2026)
             continue
-        url = lasting(state, e.get('url') or '', e.get('session'), base, by_url)
-        out[e['key']] = {'key': e['key'], 'task': e.get('task') or _task_of_ask(state, e['key']), 'title': e.get('title', ''),
-                         'line': line(e), 'url': url}
+        task = e.get('task') or _task_of_ask(state, e['key'])
+        out[e['key']] = {'key': e['key'], 'task': task, 'title': e.get('title', ''), 'line': line(e),
+                         'url': page_link(e, task) or lasting(state, e.get('url') or '', e.get('session'), base, by_url)}
     return out
 
 
@@ -237,11 +250,12 @@ def plan(state) -> list:
         new = _todo(links.get(task_id), item, linked, refused)
         if new and item_key not in opening:
             ops.append({'op': 'link', 'item': str(item), 'item_key': item_key, 'task': task_id, 'links': new})
-    sent = {e['key']: e['sent'] for e in askpage.waiting(state)['items'] if e.get('sent')}
+    sent = {e['key']: e for e in askpage.waiting(state)['items'] if e.get('sent')}
     for key, row in have.items():
         if key not in want:
-            ops.append({'op': 'close', 'key': key, 'item': row.get('item'), 'task': row.get('task'),
-                        **({'note': f'Sent on the page; waiting on {sent[key]}.'} if key in sent else {})})
+            e = sent.get(key) or {}
+            note = (f'Your answer: {e["said"]} Sent to {e["sent"]}.' if e.get('said') else f'Sent on the page; waiting on {e["sent"]}.') if e else None
+            ops.append({'op': 'close', 'key': key, 'item': row.get('item'), 'task': row.get('task'), **({'note': note[:900]} if note else {})})
     return ops + _posts(state, items)
 
 

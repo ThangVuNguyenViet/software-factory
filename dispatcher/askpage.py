@@ -270,7 +270,20 @@ def waiting(state, now: Optional[float] = None) -> dict:
     for a in open_asks(state):
         items.append({'key': a['id'], 'title': a.get('title') or a['question'], 'what': a['question'], 'url': f'ask/{a["id"]}',
                       'since': a.get('opened') or a['created'], 'ask': True, 'sent': sent_to(thread=askgrill.session_dir(state, a) / 'thread.json')})
+    sends = _page_sends()
+    for i in items:     # a Send the one page server delivered (dispatcher/grillpages.py), for a session on any machine
+        r = sends.get(i['key']) or {}
+        if r.get('seq') and int(r['seq']) > int(r.get('handled') or 0) and float(r.get('at') or 0) >= float(i.get('since') or 0):
+            i['sent'], i['said'] = i['sent'] or r.get('to') or 'the worker', r.get('said') or ''
     return {'items': items, 'long': [i for i in items if now - i['since'] >= LONG_WAIT and not i['sent']]}
+
+
+def _page_sends() -> dict:
+    from . import grillpages
+    try:
+        return grillpages.record('')
+    except Exception:   # noqa: BLE001 -- no record is no Send
+        return {}
 
 
 # ---- pages -----------------------------------------------------------------------------------------------------------------------

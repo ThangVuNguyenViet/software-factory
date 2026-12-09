@@ -155,21 +155,29 @@ def old_pages() -> list:
     return [i for i in items if i.get('task') and i.get('url')]
 
 
-def old_target(ref: str) -> Optional[str]:
-    """Where the old page of task `ref` (owner/repo#n) is served now: a grill or review session's own server."""
-    for i in old_pages():
-        if i['task'] == ref:
-            return i['url']
+GATES = ('grill', 'merge', 'prototype')
+
+
+def _pick(ref: str, gate: str = '') -> list:
+    rows = [i for i in old_pages() if i['task'] == ref]
+    return [i for i in rows if i['key'] == f'{gate}:{ref}'] if gate else rows
+
+
+def old_target(ref: str, gate: str = '') -> Optional[str]:
+    """Where the old page of task `ref` (owner/repo#n), at `gate` when named, is served now: a review session's own server."""
+    for i in _pick(ref, gate):
+        return i['url']
     return None
 
 
-def local_session(ref: str) -> Optional[Path]:
-    """The grill-with-ui session of task `ref` when it is on this Mac: served here, with no server of its own."""
-    for i in old_pages():
-        if i['task'] == ref and i.get('session') and i.get('machine') in (None, '', 'local'):
-            p = Path(i['session'])
-            if (p / 'state.json').exists():
-                return p
+def local_session(ref: str, gate: str = '') -> Optional['grillpages.Session']:
+    """The grill-with-ui session of task `ref` (at `gate` when named), on this Mac or another machine: served here, with no server of
+    its own. A page with no session folder (a review page the dispatcher serves) is passed through to its server instead."""
+    for i in _pick(ref, gate):
+        if i.get('session'):
+            s = grillpages.Session(i['session'], i.get('machine') or 'local', i['key'])
+            if s.exists('state.json'):
+                return s
     return None
 
 
@@ -243,7 +251,7 @@ def relay(handler, target: str, rest: str, prefix: str) -> None:
 class Handler(BaseHTTPRequestHandler):
     repos: tuple = ()
 
-    def _grill(self, session: Path, ref: str, rel: str, prefix: str) -> None:
+    def _grill(self, session, ref: str, rel: str, prefix: str) -> None:
         """grill-with-ui's routes for one session, served here (dispatcher/grillpages.py)."""
         g = grillpages
         if self.command == 'GET':
@@ -255,16 +263,13 @@ class Handler(BaseHTTPRequestHandler):
             if rel == 'listener':
                 return self._send(200, json.dumps(g.listener(session)).encode(), 'application/json')
             if rel == 'events':
-                f = session / 'events.jsonl'
-                return self._send(200, f.read_bytes() if f.exists() else b'', 'application/x-ndjson')
-            f = g.file(session, rel)
-            if f is None:
+                return self._send(200, session.read('events.jsonl') or b'', 'application/x-ndjson')
+            got = g.file(session, rel)
+            if got is None:
                 return self._send(404, b'{"error": "not found"}', 'application/json')
-            body = f.read_bytes()
-            if f.name == 'index.html' and f.parent.name == 'review':
-                body = body.replace(b'</body>', b'<script>window.addEventListener("message",function(){});</script></body>', 1)
+            name, body = got
             self.send_response(200)
-            self.send_header('Content-Type', g.TYPES.get(f.suffix.lower(), 'application/octet-stream'))
+            self.send_header('Content-Type', g.TYPES.get(Path(name).suffix.lower(), 'application/octet-stream'))
             self.send_header('Cache-Control', 'no-store')
             self.send_header('Content-Security-Policy', 'sandbox allow-scripts')
             self.send_header('Content-Length', str(len(body)))
@@ -300,25 +305,24 @@ class Handler(BaseHTTPRequestHandler):
         q = f'?{query}' if query else ''
         if parts[0] == 'w' and len(parts) >= 4:
             ref = f'{parts[1]}/{parts[2]}#{parts[3]}'
-            session = local_session(ref)
-            if session is not None:
-                if path.count('/') == 4 and not path.endswith('/'):
-                    self.send_response(301)
-                    self.send_header('Location', path + '/' + q)
-                    self.end_headers()
-                    return True
-                self._grill(session, ref, '/'.join(parts[4:]), '/' + '/'.join(parts[:4]))
-                return True
-            target = old_target(ref)
-            if not target:
-                self._send(404, f'Nothing waits on you for {ref}.'.encode())
-                return True
-            if path.count('/') == 4 and not path.endswith('/'):
+            gate = parts[4] if len(parts) >= 5 and parts[4] in GATES else ''
+            depth = 5 if gate else 4
+            prefix = '/' + '/'.join(parts[:depth])
+            if len(parts) == depth and not path.endswith('/'):
                 self.send_response(301)
                 self.send_header('Location', path + '/' + q)
                 self.end_headers()
                 return True
-            relay(self, target, '/'.join(parts[4:]) + q, '/' + '/'.join(parts[:4]))
+            rest = '/'.join(parts[depth:])
+            session = local_session(ref, gate)
+            if session is not None:
+                self._grill(session, ref, rest, prefix)
+                return True
+            target = old_target(ref, gate)
+            if not target:
+                self._send(404, f'Nothing waits on you for {ref}.'.encode())
+                return True
+            relay(self, target, rest + q, prefix)
             return True
         if parts[0] == 'ask':
             target = ask_target()
