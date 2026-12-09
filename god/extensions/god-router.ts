@@ -2,9 +2,9 @@
 // 1. The input hook: worker mail, nudges and the owner's words on a task's item (sf#818) go to bin/dispatch with no model turn: the Pi `input`
 //    event returns "handled" (docs/research/orca-dispatcher-facts-261204.md, question a). Only what needs GOD's judgement
 //    (an ask, an escalation, the owner's own words) continues to the model.
-// 3. The Needs-you sync (owner, 6 Dec 2026: no messages in GOD's chat to trigger code): a watch of the waiting list (waiting.json,
-//    owner-pages.json, the asks folder) and a slow safety timer run `dispatch needs-you --plan`, the orca item writes and `--applied`
-//    from this process, which holds GOD's bot token, so nothing is posted to the chat and no model turn runs.
+// 3. The minute check (ADR 0046, dispatcher/minute.py): a watch of the waiting list and a one-minute timer run `dispatch needs-you --plan`
+//    (everything waiting on the owner is in Needs you with its page linked; merged, closed or answered items move on), the orca item
+//    writes and `--applied`, from this process, which holds GOD's bot token: no chat message, no model turn.
 // 2. The tools the front desk needs (../router/tools.mjs): orca, gh, dispatch, relay_report, wiki, router_log. None starts a
 //    worker: workers start only through the dispatcher. The active tool list is pinned to exactly these.
 // Plain JSON Schema parameters (Pi validates any JSON Schema), so the file imports nothing outside node: and ../router.

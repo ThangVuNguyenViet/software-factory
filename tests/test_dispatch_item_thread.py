@@ -35,7 +35,7 @@ class Decisions(unittest.TestCase):
         needsyou.write_links(self.state, [ledger.parse_task('a/b', issue(*comments, step=step))])
 
     def sync(self):
-        ops = [o for o in needsyou.plan(self.state) if o['op'] == 'post']
+        ops = needsyou.posts(self.state)
         needsyou.applied(self.state, [{**o, 'ok': True} for o in ops])
         return [(o['item'], o['line']) for o in ops]
 

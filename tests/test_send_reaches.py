@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from dispatcher import askgrill, askpage, needsyou, reviewsession
+from dispatcher import askgrill, askpage, minute, reviewsession
 from tests.test_dispatch_merge import HEAD1, block, issue, pr, worker
 from tests.test_dispatch_tracer import REPO, Dispatch
 from tests.test_page_clicks import save_click
@@ -57,11 +57,11 @@ class Review(Page):
         self.assertEqual(self.sends('bot:GOD'), [])
         self.assertEqual(self.thread(), [('owner', 'why a pin?')])
         self.assertEqual(self.sent(), {f'merge:{REPO}#7': 'the worker'})
-        self.assertEqual(needsyou.desired(self.home), {})                    # out of Needs you
+        self.assertEqual(minute.pages(self.home), [])                         # out of Needs you
         done = self.run_cli('review-reply', f'{REPO}#7', '--to', '1', '--text', 'because')
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.sent(), {f'merge:{REPO}#7': ''})              # the reply puts it back
-        self.assertEqual(list(needsyou.desired(self.home)), [f'merge:{REPO}#7'])
+        self.assertEqual([p['key'] for p in minute.pages(self.home)], [f'merge:{REPO}#7'])
 
     def test_a_comment_whose_worker_send_fails_goes_to_god(self):
         self.gate()
@@ -81,10 +81,11 @@ class Review(Page):
 
     def test_a_comment_with_no_worker_goes_to_god_and_its_needs_you_closes_with_where_it_went(self):
         self.gate(workers=False)
-        (self.home / 'needs-you.json').write_text(json.dumps({f'merge:{REPO}#7': {'item': '44', 'task': f'{REPO}#7'}}))
         self.click(1, COMMENT)
         self.assertEqual(len(self.sends('bot:GOD')), 1)
-        ops = needsyou.plan(self.home)
+        page = f'http://localhost:8765/w/{REPO.replace("#", "/")}/7/merge/'
+        item = {'number': 44, 'status': 'needs_you', 'title': 'x', 'links': [{'kind': 'url', 'ref': page}]}
+        ops = minute.plan([item], minute.pages(self.home), {}, minute.sent(self.home))
         self.assertEqual([(o['op'], o['item'], o.get('note')) for o in ops], [('close', '44', 'Sent on the page; waiting on GOD.')])
 
     def test_send_back_with_no_worker_and_no_note_still_goes(self):

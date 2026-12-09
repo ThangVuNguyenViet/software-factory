@@ -99,6 +99,7 @@ except Exception as import_error:   # a python without yaml or with a broken pye
     print(_doctor.report()[1] + f'\nimport failed: {import_error}', file=sys.stderr)
     raise SystemExit(1)
 from dispatcher import doctor  # noqa: E402
+from dispatcher import minute  # noqa: E402
 from dispatcher import stack  # noqa: E402
 from dispatcher import contain  # noqa: E402
 from dispatcher import hotfiles  # noqa: E402
@@ -2306,9 +2307,8 @@ def main(argv=None) -> int:
     ap_sweep = sub.add_parser('sweep', help="ADR 0035: end what no open task or waiting page holds on this machine (each machine's timer runs it)")
     ap_sweep.add_argument('--dry-run', action='store_true', help='say what would end, end nothing')
     sub.add_parser('pages', help='every page waiting on the owner: is it up; a dead grill or session page is served again now (GOD, 7 Dec 2026)')
-    ap_ny = sub.add_parser('needs-you', help="the waiting list mirrored to Orca's Needs you (GOD's router extension runs the plan on a file watch)")
+    ap_ny = sub.add_parser('needs-you', help="the minute check: the Orca item writes that put everything waiting on the owner in Needs you (ADR 0046)")
     ap_ny.add_argument('--plan', action='store_true', help='print the item operations to run')
-    ap_ny.add_argument('--pending', action='store_true', help='exit 0 only when there is something to sync (the automation precheck)')
     ap_ny.add_argument('--applied', action='store_true', help='record the results (JSON list on stdin)')
     ap_sos = sub.add_parser('sessions', help='the open design sessions, for GOD to route an idea (ADR 0026)')
     ap_sos.add_argument('--open', action='store_true', required=True)
@@ -2524,13 +2524,16 @@ def main(argv=None) -> int:
             return 0
         if args.cmd == 'pages':
             return pages_now(Path(args.state))
-        if args.cmd == 'needs-you':
-            if args.pending:
-                return 0 if needsyou.pending(Path(args.state)) else 1
+        if args.cmd == 'needs-you':      # the minute check (dispatcher/minute.py), run by GOD's router from GOD's process
             if args.applied:
                 print(json.dumps(needsyou.applied(Path(args.state), json.loads(sys.stdin.read() or '[]'))))
                 return 0
-            print(json.dumps(needsyou.plan(Path(args.state))))
+            try:
+                ops = minute.run(Path(args.state))
+            except (RuntimeError, OSError, ValueError, ledger.GhError) as err:     # Orca or GitHub did not answer: next minute
+                print(f'dispatch: minute check: {err}', file=sys.stderr)
+                ops = []
+            print(json.dumps(ops + needsyou.posts(Path(args.state))))
             return 0
         if args.cmd == 'sessions':
             tasks = ledger.load([args.repo] if args.repo else config.repos, config)

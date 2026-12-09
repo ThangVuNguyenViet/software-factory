@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tests'))
-from dispatcher import askpage, ledger, needsyou, signals  # noqa: E402
+from dispatcher import askpage, ledger, minute, signals  # noqa: E402
 from test_dispatch_merge import block, issue, pr, worker  # noqa: E402
 from test_dispatch_tracer import REPO, Dispatch  # noqa: E402
 
@@ -168,16 +168,18 @@ class ReleaseStalled(Dispatch):
                                note('Night watch: Release r-40 failed on production. It carries PR #11. Signal tickets: #7.', 30, 2),
                                note(STALLED, 1, 3)])
 
-    def opens(self):
-        return [op for op in needsyou.plan(self.home) if op['op'] == 'open' and op['key'] == self.KEY]
+    def opens(self, items=()):
+        return [op for op in self.minute(items) if op['op'] == 'open' and op['key'] == self.KEY]
+
+    def minute(self, items=()):
+        return minute.plan(list(items), minute.pages(self.home), {}, minute.sent(self.home))
 
     def test_a_labelled_ticket_is_stuck_in_needs_you_and_on_status_with_the_night_watchs_latest_word(self):
         self.seed(self.ticket(), prs={'12': {**pr(), 'state': 'MERGED'}})
         done = self.run_cli('tick')
         self.assertEqual(done.returncode, 0, done.stderr)
         opens = self.opens()
-        self.assertEqual(len(opens), 1, needsyou.plan(self.home))
-        self.assertEqual(opens[0]['task'], f'{REPO}#7')
+        self.assertEqual(len(opens), 1, self.minute())
         self.assertIn('Stuck', opens[0]['line'])
         self.assertIn('PR #12 merged 7 hours ago and is not on production', opens[0]['line'])
         self.assertNotIn('r-40', opens[0]['line'])              # the latest comment, not an older one
@@ -191,14 +193,15 @@ class ReleaseStalled(Dispatch):
         self.seed(self.ticket(), prs={'12': {**pr(), 'state': 'MERGED'}})
         self.assertEqual(self.run_cli('tick').returncode, 0)
         self.assertEqual(len(self.opens()), 1)
-        needsyou.applied(self.home, [{'op': 'open', 'key': self.KEY, 'item': '5', 'task': f'{REPO}#7', 'ok': True}])
+        shown = [{'number': 5, 'status': 'needs_you', 'title': 'x', 'links': [{'kind': 'url', 'ref': self.opens()[0]['url']}]}]
+        self.assertEqual(self.opens(shown), [])
         db = self.db()
         db['issues'][0]['labels'] = [l for l in db['issues'][0]['labels'] if l['name'] != 'release-stalled']
         self.state_file.write_text(json.dumps(db))
         done = self.run_cli('tick')
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(self.opens(), [])
-        self.assertIn({'op': 'close', 'key': self.KEY, 'item': '5', 'task': f'{REPO}#7'}, needsyou.plan(self.home))
+        self.assertEqual(self.opens(shown), [])
+        self.assertEqual([(o['op'], o['item']) for o in self.minute(shown)], [('close', '5')])
         shown = self.run_cli('status')
         self.assertNotIn('Stuck', shown.stdout)
         self.assertEqual(self.starts() + self.calls('orca', 'orchestration', 'send'), [])

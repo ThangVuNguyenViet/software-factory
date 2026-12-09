@@ -1,32 +1,16 @@
-"""The waiting list and Orca's Needs you are one list (owner, 6 Dec 2026). The waiting list (askpage.waiting: gate pages and ask pages)
-is the source; each entry is mirrored to its task's Orca item as Needs you with one line and the page link, and leaves Needs you in the
-next sync once the page is answered. Only a bot's own process writes its items, so this module only plans: `dispatch needs-you --plan`
-prints the operations, GOD's router extension runs them with the orca CLI from GOD's Pi process on a watch of the waiting list (no chat
-message, no model turn; owner, 6 Dec 2026) and reports back with `dispatch needs-you --applied`. The same sync links each task's item to
-its live session and PR (sf#786): the tick writes task-links.json, the plan links what an item does not show yet."""
+"""What a Needs-you item says and links (owner, 6 Dec 2026): one line per waiting page and its fixed address, each task's refs (its live
+session and PR, sf#786, written by the tick to task-links.json) and the decisions posted on its item (sf#818). Which items open, move or
+close is the minute check's (dispatcher/minute.py, ADR 0046): it reads the facts each minute, so nothing here mirrors Orca's list."""
 
 from __future__ import annotations
 
 import json
-import time
 import urllib.parse
 from pathlib import Path
 from typing import Optional
 
 from . import askpage, frontdesk, ledger
 
-NUDGE = 'nudge: needs-you sync'      # the retired automation's prompt; GOD's router drops a leftover one
-
-
-def _path(state) -> Path:
-    return Path(state) / 'needs-you.json'
-
-
-def mirrored(state) -> dict:
-    try:
-        return json.loads(_path(state).read_text())
-    except (OSError, ValueError):
-        return {}
 
 
 def line(entry: dict) -> str:
@@ -52,17 +36,6 @@ def page_link(entry: dict, task: Optional[str]) -> str:
     if entry.get('session') and entry.get('key'):       # a page a session put up with no gate behind it (`dispatch page`)
         return f'{PAGES}/page/{urllib.parse.quote(entry["key"], safe="")}/'
     return ''
-
-
-def desired(state) -> dict:
-    out = {}
-    for e in askpage.waiting(state)['items']:
-        if e.get('sent'):       # the owner sent on its page: it waits on the worker or GOD, not on him (owner, 8 Dec 2026)
-            continue
-        task = e.get('task') or _task_of_ask(state, e['key'])
-        out[e['key']] = {'key': e['key'], 'task': task, 'title': e.get('title', ''), 'line': line(e),
-                         'url': page_link(e, task) or e.get('url') or ''}
-    return out
 
 
 def _task_of_ask(state, ask_id: str) -> Optional[str]:
@@ -91,14 +64,6 @@ def refs(task) -> list:
 
 def _links_path(state) -> Path:
     return Path(state) / 'task-links.json'
-
-
-def _linked_path(state) -> Path:
-    return Path(state) / 'item-links.json'
-
-
-def _refused_path(state) -> Path:
-    return Path(state) / 'item-links-refused.json'
 
 
 def _read(path: Path) -> dict:
@@ -205,89 +170,21 @@ def _posts(state, items: dict) -> list:
     return ops
 
 
-def plan(state) -> list:
-    """[{op: open|link|close, key, item?, task?, title?, line?, url?, links?}]: open what waits and is not mirrored yet, link an item to
-    its task's refs it does not show yet (refs), close what is mirrored and no longer waits. A task's item comes from frontdesk's
-    items.json; an entry with no item yet gets one (op add first, by the router)."""
-    want, have = desired(state), mirrored(state)
-    items = frontdesk._items(Path(state))
-    links, linked, refused = _read(_links_path(state)), _read(_linked_path(state)), _read(_refused_path(state))
-    ops = []
-    for key, e in want.items():
-        if key in have:
-            continue
-        item = items.get(e['task']) if e['task'] else items.get(key)
-        ops.append({'op': 'open', **e, 'item': item, 'item_key': e['task'] or key,
-                    'links': _todo(links.get(e['task'] or _task_of_key(key, links)), item, linked, refused)})
-    opening = {o['item_key'] for o in ops}
-    for item_key, item in items.items():      # an item already open: link what is new, a fresh worker after a lost one (sf#702)
-        task_id = _task_of_key(item_key, links)
-        new = _todo(links.get(task_id), item, linked, refused)
-        if new and item_key not in opening:
-            ops.append({'op': 'link', 'item': str(item), 'item_key': item_key, 'task': task_id, 'links': new})
-    sent = {e['key']: e for e in askpage.waiting(state)['items'] if e.get('sent')}
-    for key, row in have.items():
-        if key not in want:
-            e = sent.get(key) or {}
-            note = (f'Your answer: {e["said"]} Sent to {e["sent"]}.' if e.get('said') else f'Sent on the page; waiting on {e["sent"]}.') if e else None
-            ops.append({'op': 'close', 'key': key, 'item': row.get('item'), 'task': row.get('task'), **({'note': note[:900]} if note else {})})
-    return ops + _posts(state, items)
-
-
-def _task_of_key(key: str, links: dict) -> Optional[str]:
-    """A gate page's item is keyed by its page ('grill:<task>', 'merge:<task>'; item 284 for carehub#1238), a task's by its id."""
-    return key if key in links else key.split(':', 1)[-1] if key.split(':', 1)[-1] in links else None
-
-
-GIVE_UP = 3      # a ref Orca refused this many times for an item (a worker it does not know) is not tried again
-
-
-def _new(want, done) -> list:
-    return [r for r in (want or []) if r not in (done or [])]
-
-
-def _todo(want, item, linked: dict, refused: dict) -> list:
-    tried = refused.get(str(item), {})
-    return [r for r in _new(want, linked.get(str(item))) if tried.get(r, 0) < GIVE_UP]
-
-
-def pending(state) -> bool:
-    return bool(plan(state))
+def posts(state) -> list:
+    """The decisions not yet posted on their tasks' items (GOD's router posts them with the minute check's plan)."""
+    return _posts(state, frontdesk._items(Path(state)))
 
 
 def applied(state, results: list) -> dict:
-    """Record what the router did: [{op, key, item, task, ok, linked, unlinked}]. A failed op stays planned for the next sync; so does a link
-    that failed under an open that worked (it is not in `linked`)."""
-    have = mirrored(state)
-    items = frontdesk._items(Path(state))
-    linked, refused = _read(_linked_path(state)), _read(_refused_path(state))
+    """Record the posts the router made: [{op, item, key, ok}]. A failed post stays planned for the next minute."""
     posted = _read(_posts_path(state))
     done = 0
     for r in results:
-        for ref in r.get('unlinked') or []:
-            counts = refused.setdefault(str(r['item']), {})
-            counts[ref] = counts.get(ref, 0) + 1
-        got = r['linked'] if 'linked' in r else (r.get('links') if r.get('ok') else None)    # no `linked`: an op that worked linked all
-        if r.get('item') and got:
-            item = str(r['item'])
-            linked[item] = linked.get(item, []) + _new(got, linked.get(item))
-        if not r.get('ok'):
-            continue
-        done += 1
-        if r['op'] == 'open':
-            have[r['key']] = {'item': str(r['item']), 'task': r.get('task'), 'at': time.time()}
-            items.setdefault(r.get('item_key') or r.get('task') or r['key'], str(r['item']))
-        elif r['op'] == 'close':
-            have.pop(r['key'], None)
-        elif r['op'] == 'post' and r.get('item'):
+        if r.get('op') == 'post' and r.get('ok') and r.get('item'):
             keys = posted.setdefault(str(r['item']), [])
             if r['key'] not in keys:
                 keys.append(r['key'])
+            done += 1
     if posted:
         _posts_path(state).write_text(json.dumps(posted, indent=1, sort_keys=True) + '\n')
-    _path(state).write_text(json.dumps(have, indent=1, sort_keys=True) + '\n')
-    frontdesk._save_items(Path(state), items)
-    for path, data in ((_linked_path(state), linked), (_refused_path(state), refused)):
-        if data:
-            path.write_text(json.dumps(data, indent=1, sort_keys=True) + '\n')
-    return {'applied': done, 'mirrored': len(have)}
+    return {'applied': done}

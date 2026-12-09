@@ -124,6 +124,9 @@ async function syncOnce(run, orca) {
     } else if (op.op === 'post') {
       // sf#818: a decision made on a page, one line on the task's item; a failed post is planned again
       ok = (await orca(['bot', 'item', 'comment', String(item), '--text', op.line])).code === 0
+    } else if (op.op === 'done') {
+      // the minute check (dispatcher/minute.py): its PR merged or closed, or its workers finished with nothing open
+      ok = (await orca(['bot', 'item', 'done', String(item), '--note', op.note || 'Nothing on it is open.'])).code === 0
     } else if (op.op === 'close') {
       // the owner's Send moves the item to In progress with his answer as its comment (owner, 9 Dec 2026)
       ok = !item || (await orca(['bot', 'item', 'set', item, '--status', 'in-progress', '--note', 'Answered on the page.',

@@ -85,7 +85,6 @@ STATE_FILES_ALLOWED = {
     'dispatcher/doctor.py',
     'dispatcher/frontdesk.py',
     'dispatcher/itemthread.py',
-    'dispatcher/needsyou.py',
 }
 
 # modules whose job is to clean up, re-serve or reconcile after another module
