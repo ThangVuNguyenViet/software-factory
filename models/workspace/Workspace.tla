@@ -8,6 +8,7 @@
 \* outside: loop/scripts/after_merge.py#cleanup - removes only after the PR merged and nothing is unpushed (task closing)
 \* outside: libexec/ui_baseline.py#_promote - its own throwaway worktree for a UI baseline, never a task's workspace
 \* outside: bin/dispatch#end_trackers - a tracker's design session ends once every ticket is closed; a tracker is no task
+\* outside: dispatcher/core.py#run_effects - release(task) of the new core, modelled in models/factory/Factory.tla (LeaseEnds); removes a worktree only once its branch is pushed
 \* Moved from docs/research/sf-691-model (sf#701, sf#702). Actions with no handler line stand for code outside this repo or not built yet:
 \* DocMerges (a worker's own PR), OwnerAnswers (grill-with-ui server.mjs: Send to Agent writes events.jsonl), KeeperRestores (the page keeper, sf#700).
 EXTENDS TLC

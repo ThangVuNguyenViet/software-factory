@@ -7,7 +7,6 @@ Driven through bin/dispatch with the fake gh of test_dispatch_tracer, which answ
 import json
 import os
 import shutil
-import signal
 import sys
 import tempfile
 import time
@@ -21,6 +20,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tests'))
 from dispatcher import askpage, gate, ledger, merge, reviewsession, steps  # noqa: E402
 from test_dispatch_merge import DIFF, HEAD1, HEAD2, OTHER, block, issue, pr, worker  # noqa: E402
+from test_dispatch_review_serve import ServedPages  # noqa: E402
 from test_dispatch_tracer import REPO, Dispatch  # noqa: E402
 
 
@@ -219,22 +219,8 @@ SERVER = reviewsession.grill_home() / 'server.mjs'
 
 
 @unittest.skipUnless(SERVER.is_file() and shutil.which('node'), 'grill-with-ui and node are needed to serve a session')
-class UpdatingWithMain(Dispatch):
+class UpdatingWithMain(ServedPages, Dispatch):
     """The whole path on a served page: it waits, main moves, the page turns Merge off, the worker pushes, Merge comes back."""
-    def tearDown(self):
-        for info in (self.home / 'review-serve').glob('*.json'):
-            got = json.loads(info.read_text())
-            for pid in (got.get('pid'), got.get('server_pid')):
-                try:
-                    os.kill(pid, signal.SIGTERM)
-                except (OSError, TypeError):
-                    pass
-
-    def run_cli(self, *args, **kw):
-        os.environ['GRILL_WITH_UI'] = str(reviewsession.grill_home())
-        os.environ['ORCA_CLI_COMMAND'] = str(self.bin / 'orca')
-        return super().run_cli(*args, **kw)
-
     def state_of(self, url):
         return json.loads(urllib.request.urlopen(url + 'state').read())
 
@@ -288,6 +274,7 @@ class UpdatingWithMain(Dispatch):
             {'actions': [{'q': 'q1', 'type': 'answer', 'kind': 'accept', 'option': 'A'}]}).encode(), {'content-type': 'application/json'}))
         seq = json.loads(code.read())['seq']
         self.assertEqual(self.wait_handled(url, seq)['questions'][0]['status'], 'answered')
+        self.run_cli('tick')        # the page server records the Merge and wakes the loop, whose tick merges (sf#807)
         self.assertEqual(self.calls('gh', 'pr', 'merge'), [['gh', 'pr', 'merge', '12', '-R', REPO, '--merge']])
         self.assertEqual(self.db()['merged_heads'], [HEAD2])
 
@@ -334,6 +321,7 @@ class UpdatingWithMain(Dispatch):
         self.assertEqual(st['intent'], '')
         self.assertEqual([o['k'] for o in st['questions'][0]['options']], ['A', 'B', 'C'])
         self.click(url, 'A')
+        self.run_cli('tick')        # the loop's tick merges after the page server records the Merge (sf#807)
         self.assertEqual((self.calls('gh', 'pr', 'merge'), self.db()['merged_heads']), ([['gh', 'pr', 'merge', '12', '-R', REPO, '--merge']], ['e' * 40]))
         self.assertEqual([c for c in self.calls('orca', 'orchestration', 'send') if 'dispatch:ctx_aaaaaaaaaaaa' in c], [])
 

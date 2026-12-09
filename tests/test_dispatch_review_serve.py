@@ -266,10 +266,8 @@ class Answer(Dispatch):
 SERVER = reviewsession.grill_home() / 'server.mjs'
 
 
-@unittest.skipUnless(SERVER.is_file() and shutil.which('node'), 'grill-with-ui and node are needed to serve a session')
-class Open(Dispatch):
-    """The whole path: the page opens as a grill-with-ui session on the one page server (ADR 0046), a Send from the page is an event its
-    hook answers."""
+class ServedPages:
+    """The one page server (bin/factory serve, ADR 0046) on a free port for this test's state dir; every page url points at it."""
     def setUp(self):
         super().setUp()
         import socket
@@ -296,6 +294,13 @@ class Open(Dispatch):
             except OSError:
                 time.sleep(0.1)
 
+
+
+
+@unittest.skipUnless(SERVER.is_file() and shutil.which('node'), 'grill-with-ui and node are needed to serve a session')
+class Open(ServedPages, Dispatch):
+    """The whole path: the page opens as a grill-with-ui session on the one page server (ADR 0046), a Send from the page is an event its
+    hook answers."""
     def serve(self, workers=True, page_name='index.html'):
         page = self.root / 'page'
         page.mkdir()

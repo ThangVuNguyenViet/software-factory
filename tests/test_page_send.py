@@ -1,7 +1,6 @@
 """A Send on a grill page served by the one page server (ADR 0046): his words go in the Orca message to the session's agent, else to
 Factory; a Send is delivered once; the waiting list then says it was sent, with his words, so the Needs-you item moves on."""
 import json
-import os
 import stat
 import sys
 import tempfile

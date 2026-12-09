@@ -47,7 +47,7 @@ class Sync(unittest.TestCase):
                              title='Hand prototype')
         (self.state / 'items.json').write_text(json.dumps({'a/b#9': '51'}))
         ops = self.apply(None)
-        self.assertEqual([(o['op'], o['item'], o['url']) for o in ops], [('open', '51', f'http://localhost:9/c/ask/{ask["id"]}')])
+        self.assertEqual([(o['op'], o['item'], o['url']) for o in ops], [('open', '51', f'{askpage.PAGES}/ask/{ask["id"]}/')])     # the one page server's fixed address
         askpage.mark_answered(self.state, ask['id'], 'Go')
         self.assertEqual([(o['op'], o['item']) for o in self.apply(None)], [('close', '51')])
 
@@ -58,7 +58,7 @@ class Sync(unittest.TestCase):
         (session / 'state.json').write_text(json.dumps({'questions': []}))
         askpage.add_page(self.state, 'page:rule-audit', 'Rule audit', 'your keep, guidance or delete calls', 'http://127.0.0.1:7/', session)
         ops = self.apply('60')
-        self.assertEqual([(o['op'], o['key'], o['url']) for o in ops], [('open', 'page:rule-audit', 'http://127.0.0.1:7/')])
+        self.assertEqual([(o['op'], o['key'], o['url']) for o in ops], [('open', 'page:rule-audit', f'{askpage.PAGES}/page/page%3Arule-audit/')])
         (session / 'state.json').write_text(json.dumps({'questions': [], 'finished': {'at': 'now'}}))
         self.assertEqual([(o['op'], o['item']) for o in self.apply(None)], [('close', '60')])
 
