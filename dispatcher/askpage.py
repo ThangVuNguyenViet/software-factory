@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import askgrill, focus, proc, reviewsession
+from . import askgrill, focus, host, proc, reviewsession
 
 LONG_WAIT = 3600            # an ask opened and not answered after this long is listed as over an hour
 REOPEN_EVERY = 24 * 3600    # the waiting list opens itself again this often while anything waits
@@ -447,8 +447,7 @@ def ensure_server(state, argv: list, wait: float = 10.0) -> str:
             while _alive(old) and time.time() < end:     # its port is free before the new server takes it again
                 time.sleep(0.05)
     Path(state).mkdir(parents=True, exist_ok=True)
-    from . import host     # never the starting session's Orca identity (host.SESSION_IDENTITY): the server speaks as GOD's bot
-    subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=host.server_env())
+    subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=host.server_env())  # speaks as GOD's bot
     end = time.time() + wait
     while time.time() < end:
         got = json.loads(info.read_text() or '{}') if info.exists() else {}

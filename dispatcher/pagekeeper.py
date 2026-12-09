@@ -13,7 +13,6 @@ The keeper never opens a browser tab. Before #700 Mac grill pages died with thei
 from __future__ import annotations
 
 import json
-import os
 import posixpath
 import shlex
 import subprocess
@@ -25,7 +24,7 @@ from types import SimpleNamespace
 from typing import Optional
 from urllib.parse import urlsplit, urlunsplit
 
-from . import askpage, focus, reviewsession
+from . import askpage, focus, host, reviewsession
 
 PROBE_SECONDS = 3
 FIRST_MINUTE = 60           # a page listed less than this ago was just started (and opened) by its worker
@@ -70,11 +69,9 @@ def _port(url: str) -> Optional[int]:
 
 
 def serve_here(session: str, port: int) -> None:
-    """`server.mjs serve --detach` on the Mac in its own session: it outlives this tick and any terminal."""
-    from . import host
-    env = host.server_env()   # the page's Open-in-Orca stays the worker's, and the server never speaks as this session
+    """`server.mjs serve --detach` on the Mac in its own session: it outlives this tick and any terminal, never as this session."""
     subprocess.run([reviewsession.node(), str(reviewsession.grill_home() / 'server.mjs'), 'serve', '--session', session, '--port', str(port), '--detach'],
-                   stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False, timeout=30, env=env, start_new_session=True)
+                   stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False, timeout=30, env=host.server_env(), start_new_session=True)
 
 
 def serve_there(host: str, session: str, port: int) -> None:

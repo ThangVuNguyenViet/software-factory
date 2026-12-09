@@ -30,13 +30,12 @@ def wake(state: Path) -> None:
     (Path(state) / WAKE).write_text(f'{time.time()} {os.getpid()}\n')
 
 
-# Orca's names for the calling session. A server we leave running without them speaks as GOD's bot; with them it spoke as the worker that
-# started it, Orca refused its run-use, and the owner's ask-page answers never reached their workers (7 to 9 Dec 2026, carehub#1158).
 SESSION_IDENTITY = ('ORCA_TERMINAL_HANDLE', 'ORCA_AGENT_SESSION_ID', 'ORCA_AGENT_SESSION_SPAWN_TOKEN', 'ORCA_STRUCTURED_SESSION', 'ORCA_PI_STATUS_OWNED', 'ORCA_ENVIRONMENT')
 
 
 def server_env(base=None) -> dict:
-    """This process's environment without the calling Orca session's identity: for every long-lived server it starts."""
+    """This process's environment without the calling Orca session's identity, for every long-lived server it starts: so it speaks as GOD's bot.
+    With the identity, Orca refused its run-use and the owner's ask-page answers never reached their workers (7 to 9 Dec 2026, carehub#1158)."""
     return {k: v for k, v in (os.environ if base is None else base).items() if k not in SESSION_IDENTITY}
 
 
