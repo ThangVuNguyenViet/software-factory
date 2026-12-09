@@ -18,6 +18,7 @@ with gh and orca, from Factory's one coordinating chat (it never calls run-use).
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import time
@@ -28,9 +29,9 @@ STATES = ('design', 'waiting-spec', 'build', 'checks', 'waiting-merge', 'done', 
 WORKING = ('design', 'build')
 MARK = '<!-- factory '
 RECORD = re.compile(r'<!-- factory (\{.*?\}) -->', re.S)
-NUDGE_AFTER = 3600          # a worker with no progress for an hour gets one nudge (sf#901)
-EXPIRE_AFTER = 3 * 3600     # and after three hours its lease expires: a new worker on the same branch
-CI_STUCK_AFTER = 1800       # CI that has not finished in half an hour is run on our own machine (owner, 9 Dec 2026: CI is not a blocker)
+NUDGE_AFTER = int(os.environ.get('FACTORY_NUDGE_AFTER') or 3600)          # a worker with no progress for an hour gets one nudge (sf#901)
+EXPIRE_AFTER = int(os.environ.get('FACTORY_EXPIRE_AFTER') or 3 * 3600)     # and after three hours its lease expires: a new worker on the same branch
+CI_STUCK_AFTER = int(os.environ.get('FACTORY_CI_STUCK_AFTER') or 1800)       # CI that has not finished in half an hour is run on our own machine (owner, 9 Dec 2026: CI is not a blocker)
 MAX_REWORK = 3
 
 
@@ -125,7 +126,7 @@ def move(task: Task, to: str, because: str, rework: bool = False) -> list:
 
 def start_worker(task: Task, role: str, why: str) -> list:
     """One worker for the task's role, on its one branch; never a second while a lease is held and its worker runs."""
-    return [('start', role, task.branch or f'factory/{task.repo.split("/")[1]}-{task.number}', why)]
+    return [('start', role, task.branch, why)]
 
 
 def release(task: Task) -> list:
@@ -165,7 +166,7 @@ def on_answer(task: Task, event: dict) -> list:
     if gate == 'spec':
         return move(task, 'build', 'answer:spec') + start_worker(task, 'build', 'the owner approved the spec')
     if gate == 'change':
-        return move(task, 'design', 'answer:change') + [('start', 'design', '', event.get('note') or 'the owner asked for a change')]
+        return move(task, 'design', 'answer:change') + start_worker(task, 'design', event.get('note') or 'the owner asked for a change')
     if gate == 'back':
         return rework_or_stop(task, 'answer:back', event.get('note') or 'the owner sent it back')
     head = event.get('head') or task.head
@@ -389,26 +390,29 @@ BRIEF = """You are the {role} worker of {repo}#{number}: {title}
 {body}
 
 Read the issue, its comments and the branch before anything else: they are the whole state of the task (ADR 0046).
-Your branch is {branch}; commit and push to it. {why}
+Commit and push to your worktree's branch{branch_note}. {why}
 {role_brief}
 When you are done, record it with
-  bin/dispatch core done {repo}#{number} --role {role}{done_args}
+  {factory} done {repo}#{number} --role {role}{done_args}
 and send worker_done. Never end your turn idle without one of those: a question for the owner goes through `bin/dispatch ask`.
 """
 ROLE_BRIEF = {
-    'design': 'Run the design session (/batch-grill-me on a grill-with-ui page), and end with the design doc as the spec page.',
-    'build': 'Build the spec in the issue with /implement (/tdd where it fits), open a PR that names the issue, and write the review '
-             'notes (system.md, and screens.json for UI) in the PR description; the Mac builds the review page from it.',
+    'design': 'Run the design session (/batch-grill-me on a grill-with-ui page; a task that says the design is small writes the spec '
+              'itself), and end with the spec as one HTML page committed on the branch, named with --page <its absolute path>.',
+    'build': 'Build the spec in the issue with /implement (/tdd where it fits), open a PR (ready, never a draft) with "Closes #<n>", and put '
+             'the review notes in its description as a ```system.md fenced block (a heading, a sentence, a small mermaid flowchart of '
+             'what changed); UI work also commits review/screens.json. The Mac builds the review page from them.',
 }
 
 
 def brief(task: Task, role: str, branch: str, why: str) -> str:
-    return BRIEF.format(role=role, repo=task.repo, number=task.number, title=task.title, body=task.body[:4000], branch=branch,
+    from pathlib import Path
+    return BRIEF.format(factory=Path(__file__).resolve().parent.parent / 'bin' / 'factory', role=role, repo=task.repo, number=task.number, title=task.title, body=task.body[:4000], branch_note=f' ({branch}, where the last worker left off)' if branch else '',
                         why=why, role_brief=ROLE_BRIEF.get(role, ''),
                         done_args=' --page <spec page path>' if role == 'design' else ' --pr <n>')
 
 
-def run_effects(task: Task, effects: list, model: str = 'anthropic/claude-opus-5-5') -> None:
+def run_effects(task: Task, effects: list, model: str = os.environ.get('FACTORY_MODEL') or 'anthropic/claude-opus-5-5') -> None:
     """Carry out decide's effects. Labels and records go to the issue first, so a crash after them repeats nothing on the next tick."""
     n, repo = str(task.number), task.repo
     for e in effects:
@@ -422,18 +426,22 @@ def run_effects(task: Task, effects: list, model: str = 'anthropic/claude-opus-5
             gh('issue', 'comment', n, '-R', repo, '--body', e[1])
         elif kind == 'start':
             _, role, branch, why = e
-            branch = branch or task.branch or f'factory/{repo.split("/")[1]}-{n}'
+            branch = branch or task.branch
             cmd = ['orchestration', 'worker-start', '--spec', brief(task, role, branch, why), '--agent', 'pi', '--model', model,
                    '--effort', 'medium', '--json']
-            exists = subprocess.run(['orca', 'worktree', 'ps', '--json'], capture_output=True, text=True).stdout.find(branch) >= 0
-            cmd += ['--worktree', f'branch:{branch}'] if exists else ['--worktree', 'new-top-level', '--name', branch.replace('/', '-'),
+            cmd += ['--worktree', f'branch:{branch}'] if branch else ['--worktree', 'new-top-level', '--name', f'{repo.split("/")[1]}-{n}',
                                                                        '--repo', f'name:{repo.split("/")[1]}']
             if task.item:
                 cmd += ['--item', str(task.item)]
             got = json.loads(orca(*cmd))
-            ctx = (got.get('result') or got).get('dispatchId') or re.search(r'ctx_[0-9a-f]+', json.dumps(got)).group(0)
+            text = json.dumps(got)
+            ctx = re.search(r'ctx_[0-9a-f]+', text).group(0)
+            if not branch:      # the branch Orca gave the new worktree is the task's one branch from now on
+                path = re.search(r'::(/[^"]+)', text)
+                branch = subprocess.run(['git', '-C', path.group(1), 'branch', '--show-current'], capture_output=True,
+                                        text=True).stdout.strip() if path else ''
             gh('issue', 'comment', n, '-R', repo, '--body', record('lease', dispatch=ctx, role=role, branch=branch, machine='local', at=time.time()))
-            task = replace(task, lease=Lease(ctx, role, branch))
+            task = replace(task, lease=Lease(ctx, role, branch), branch=branch)
         elif kind == 'stop' or kind == 'release':
             lease = task.lease
             if lease:

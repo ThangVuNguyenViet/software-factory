@@ -188,7 +188,7 @@ def parse(data: dict) -> Config:
                   warm_minutes=(data.get('resume') or {}).get('warm_minutes', 60),
                   small_context_tokens=(data.get('resume') or {}).get('small_context_tokens', 50000),
                   format=fmt.Limits.from_dict(data.get('format')), max_rework=max_rework, max_spend_usd=max_spend, sync=tuple(data.get('sync') or ()),
-                  hold=tuple(data.get('hold') or ()),
+                  hold=tuple(data.get('hold') or ()) + tuple((c.get('repo') if isinstance(c, dict) else c) for c in data.get('core') or ()),
                   sweep_allow=tuple(str(a) for a in (data.get('sweep') or {}).get('allow') or ()),
                   retro_sample=int((data.get('retro') or {}).get('sample', 0)),
                   judge_sample=int((data.get('judge') or {}).get('sample', 0)))

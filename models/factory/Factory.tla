@@ -11,6 +11,8 @@
 \* recorded by code instead of the owner, the same Merge edge).
 \* outside: dispatcher/core.py#tick - calls advance(task, "tick") for each open task; the same function, no state of its own
 \* outside: dispatcher/core.py#load - reads the issue into a task; writes nothing
+\* outside: dispatcher/core.py#move - the label and move record every action below writes (Label)
+\* outside: dispatcher/core.py#run_effects - carries out the effects decide returned, on GitHub and Orca; decides nothing
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS MaxRework, MaxHead, MaxSends, Red
@@ -93,7 +95,7 @@ SendBack == /\ inbox["back"] > 0 /\ Fits("back") /\ st \notin {"done", "stopped"
             /\ UNCHANGED <<head, ci, sent, merged, mergedOk, hand, specActs>>
 
 \* An answer that fits no state is read and dropped: the comment stays, nothing moves.
-\* handler: dispatcher/core.py#on_answer
+\* handler: dispatcher/core.py#on_answer, dispatcher/core.py#fits
 Ignore(g) == /\ inbox[g] > 0 /\ ~Fits(g)
              /\ inbox' = [inbox EXCEPT ![g] = @ - 1]
              /\ UNCHANGED <<st, labels, lease, live, branches, head, ci, approved, reworks, sent, merged, mergedOk, hand, specActs>>
@@ -122,7 +124,7 @@ HeadMoves == /\ st = "waiting-merge" /\ head < MaxHead
              /\ UNCHANGED <<lease, live, branches, approved, reworks, sent, inbox, merged, mergedOk, hand, specActs>>
 
 \* The merge step: the head the owner named, CI green on it, then gh pr merge --match-head-commit.
-\* handler: dispatcher/mergestep.py#merge, dispatcher/core.py#advance, dispatcher/core.py#release
+\* handler: dispatcher/core.py#on_merge_ready, dispatcher/mergestep.py#merge, dispatcher/core.py#advance, dispatcher/core.py#release
 Merge == /\ st = "waiting-merge" /\ ~merged
          /\ IF Red = "MergeSafe" THEN approved > 0 ELSE (approved = head /\ approved > 0 /\ ci = "green")
          /\ merged' = TRUE /\ mergedOk' = (approved = head /\ ci = "green")

@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""The simple core's command (ADR 0046). The repos under `core:` in dispatcher.yaml run here; the old tick leaves them alone.
+
+  factory new <owner/repo> --title T [--body B] [--build]   a task: an issue in state:design (state:build with --build: no design)
+  factory tick [--repo R]                                   advance every core task once from its facts (the safety net)
+  factory loop [--every 60]                                 tick forever
+  factory serve [--port 8765]                               the one page server (launchd on the Mac)
+  factory done <owner/repo#n> --role design|build [--pr N] [--page PATH]   a worker records its result, and the task advances now
+  factory checks <owner/repo> <pr> <head>                   the repo's own checks at head, on our machine, as the PR's check
+  factory deploy <owner/repo> <pr> <head>                   the repo's deploy at head, after the merge
+  factory show <owner/repo#n>                               the task as the issue reads
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from dispatcher import core, mergestep, pageserver  # noqa: E402
+
+
+def core_repos() -> list:
+    import yaml
+    data = yaml.safe_load((ROOT / 'dispatcher.yaml').read_text()) or {}
+    return [c.get('repo') if isinstance(c, dict) else c for c in data.get('core') or ()]
+
+
+def split(ref: str):
+    repo, _, n = ref.partition('#')
+    return repo, int(n)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog='factory')
+    sub = ap.add_subparsers(dest='cmd', required=True)
+    p = sub.add_parser('new')
+    p.add_argument('repo')
+    p.add_argument('--title', required=True)
+    p.add_argument('--body', default='')
+    p.add_argument('--build', action='store_true')
+    p.add_argument('--item', type=int)
+    p = sub.add_parser('tick')
+    p.add_argument('--repo', action='append')
+    p = sub.add_parser('loop')
+    p.add_argument('--every', type=int, default=60)
+    p = sub.add_parser('serve')
+    p.add_argument('--port', type=int, default=pageserver.PORT)
+    p = sub.add_parser('done')
+    p.add_argument('task')
+    p.add_argument('--role', required=True, choices=('design', 'build'))
+    p.add_argument('--pr', type=int)
+    p.add_argument('--page', default='')
+    for name in ('checks', 'deploy'):
+        p = sub.add_parser(name)
+        p.add_argument('repo')
+        p.add_argument('pr', type=int)
+        p.add_argument('head')
+    p = sub.add_parser('show')
+    p.add_argument('task')
+    a = ap.parse_args(argv)
+
+    if a.cmd == 'new':
+        state = 'build' if a.build else 'design'
+        core.gh('label', 'create', f'state:{state}', '-R', a.repo, '--force', '--color', 'ededed')
+        link = core.gh('issue', 'create', '-R', a.repo, '--title', a.title, '--body', a.body or a.title, '--label', f'state:{state}').strip()
+        n = int(link.rsplit('/', 1)[1])
+        if a.item:
+            core.gh('issue', 'comment', str(n), '-R', a.repo, '--body', core.record('item', item=a.item))
+        task = core.Task(repo=a.repo, number=n, title=a.title, body=a.body, state=state, labels=(f'state:{state}',), item=a.item)
+        core.run_effects(task, core.start_worker(task, state, 'A new task.'))
+        print(link)
+        return 0
+    if a.cmd == 'tick':
+        return core.tick(a.repo or core_repos())
+    if a.cmd == 'loop':
+        while True:
+            core.tick(core_repos())
+            time.sleep(a.every)
+    if a.cmd == 'serve':
+        pageserver.serve(core_repos(), a.port)
+        return 0
+    if a.cmd == 'done':
+        repo, n = split(a.task)
+        head = ''
+        if a.pr:
+            head = json.loads(core.gh('pr', 'view', str(a.pr), '-R', repo, '--json', 'headRefOid'))['headRefOid']
+        core.gh('issue', 'comment', str(n), '-R', repo, '--body',
+                core.record('done', role=a.role, **({'pr': a.pr, 'head': head} if a.pr else {}), **({'page': a.page} if a.page else {})))
+        task = pageserver.find(repo, n)
+        for event in core.events_of(task, time.time()) if task else ():
+            task = core.advance(task, event)
+        print(json.dumps({'task': a.task, 'state': task.state if task else None}))
+        return 0
+    if a.cmd == 'checks':
+        return 0 if mergestep.run_checks(a.repo, a.pr, a.head) else 1
+    if a.cmd == 'deploy':
+        return 0 if mergestep.run_deploy(a.repo, a.pr, a.head) else 1
+    if a.cmd == 'show':
+        repo, n = split(a.task)
+        task = pageserver.find(repo, n)
+        print(json.dumps(task.__dict__ if task else None, default=lambda o: o.__dict__, indent=1))
+        return 0
+    return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main())
