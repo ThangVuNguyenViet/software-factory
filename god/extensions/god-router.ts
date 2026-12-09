@@ -100,6 +100,14 @@ function closeLinked(p: any, subject: string, log: (line: string) => void, orca:
   })().catch((e) => log(JSON.stringify({ action: "item-done-failed", why: String(e).slice(0, 200) }) + "\n"))
 }
 
+// Pi loads this file for every session whose cwd is GOD's home (<home>/.pi/extensions), so a worker started there (god work's
+// `--worktree new-child` from GOD's chat) got GOD's front desk: the tools pinned to read and bash, the work guard and the 6000-character
+// cut, and refused builds, tests, file writes and lookups (owner, 10 Dec 2026: "Yes, lift the guard for workers", sf#998). A session
+// whose first message is Orca's dispatch preamble is a worker: none of GOD's limits apply to it. GOD's own chat keeps them all.
+export function isWorkerBrief(text: string): boolean {
+  return /You are a dispatched worker\.|^Your task ID is: task_[0-9a-z]+/m.test(text)
+}
+
 // What counts as doing the work. Coordinating stays allowed: orca, gh reads and comments, git reads, god, curl, ps, ls, cat.
 export function workReason(tool: string, input: any, n: number): string {
   if (tool === "edit" || tool === "write") return "Changing files is doing the work."
@@ -165,13 +173,22 @@ export default function (pi: any) {
       },
     })
   }
-  const pin = () => pi.setActiveTools(["read", "bash", ...FRONT_DESK_TOOLS])     // Pi's own read and bash, minus edit and write (owner, 9 Dec 2026)
+  // "unknown" until the session's first message; a worker (isWorkerBrief) gets back every tool and none of the limits below
+  let role: "unknown" | "god" | "worker" = "unknown"
+  const pin = () => { if (role !== "worker") pi.setActiveTools(["read", "bash", ...FRONT_DESK_TOOLS]) }    // Pi's own read and bash, minus edit and write (owner, 9 Dec 2026)
   const logLine = (line: string) => { mkdirSync(HOME, { recursive: true }); appendFileSync(join(HOME, "router.log"), `${new Date().toISOString()} ${line}`) }
   let stopWatch: (() => void) | null = null
   pi.on("session_start", async () => {
     pin()
     if (!stopWatch && !process.env.GOD_NO_WATCH) stopWatch = watchNeedsYou(logLine)
   })
+  const becomeWorker = () => {
+    role = "worker"
+    stopWatch?.(); stopWatch = null      // the Needs-you sync is GOD's chat's job
+    const all: string[] = (pi.getAllTools?.() ?? []).map((t: any) => t.name)
+    pi.setActiveTools([...new Set(["read", "bash", "edit", "write", ...all])].filter((n) => !FRONT_DESK_TOOLS.includes(n)))
+    logLine(JSON.stringify({ action: "worker-session", why: "first message is an Orca dispatch preamble: GOD's front desk is off" }) + "\n")
+  }
   pi.on("session_shutdown", async () => { stopWatch?.(); stopWatch = null })
   pi.on("before_agent_start", async () => { pin() })
 
@@ -182,16 +199,20 @@ export default function (pi: any) {
   let calls = 0
   pi.on("before_agent_start", async () => { calls = 0 })
   pi.on("tool_call", async (event: any) => {
+    if (role === "worker") return
     const why = workReason(event.toolName, event.input ?? {}, ++calls)
     if (why) return { block: true, reason: `${why} That is a worker's job: hand it over with \`god work "<his words>"\` (one job) or \`god sweep "<his words>"\` (many projects or machines).` }
     if (event.toolName === "read" && !(event.input?.limit > 0 && event.input.limit <= 200)) event.input.limit = 200
   })
   pi.on("tool_result", async (event: any) => {
+    if (role === "worker") return
     const text = (event.content ?? []).map((c: any) => c.text ?? "").join("\n")
     if (text.length > 6000) return { content: [{ type: "text", text: text.slice(0, 6000) + `\n[... ${text.length - 6000} more characters cut: a deeper look is a worker's job]` }] }
   })
 
   pi.on("input", async (event: { text: string }) => {
+    if (role === "unknown") isWorkerBrief(event.text ?? "") ? becomeWorker() : (role = "god")
+    if (role === "worker") return { action: "continue" }     // a worker's own mail is its own, never routed as GOD's
     closeItemsOnDone(event.text ?? "", logLine)       // owner, 9 Dec 2026: a request's item closes when its worker reports done, in code
     const result = route(event.text ?? "", dispatchSync)
     if (result.replies?.length) await postReplies(result.replies, orcaAsync)    // sf#818: a task with no live worker hears which step holds it
