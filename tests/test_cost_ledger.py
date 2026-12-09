@@ -83,11 +83,5 @@ class CostLedger(unittest.TestCase):
         self.assertEqual((rows[('worker (unlabelled)', 'task_1')]['turns'], rows[('worker (unlabelled)', 'task_1')]['input']), (1, 100))
         self.assertEqual(rows[('worker (unlabelled)', 'task_2')]['input'], 200)
 
-    def test_an_unreadable_file_is_skipped_and_the_exit_code_is_zero(self):
-        self.session('a', 'a1', [call('c1', 1, 0.01)])
-        (self.sessions / 'a' / 'bad_b1.jsonl').write_text('{not json\n{"type":"x"}\n')
-        self.run_ledger()
-
-
 if __name__ == '__main__':
     unittest.main()

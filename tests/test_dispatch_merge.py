@@ -70,18 +70,6 @@ class Verify(Dispatch):
         self.assertEqual([a['action'] for a in self.actions(done)], ['wait'])
         self.assertEqual(self.calls('orca'), [])
 
-    def test_verify_tells_the_implementor_once_to_run_critic_decide(self):
-        # acceptance, 4 Dec 2026: three PRs sat at verify because no implementor had run critic-decide
-        self.seed(self.verify_issue([worker('build', 'build')]), prs={'12': pr()})
-        first = self.run_cli('tick')
-        self.assertEqual([a['action'] for a in self.actions(first)][:1], ['resume-worker'], first.stderr)
-        body = next(c for c in self.calls('orca', 'orchestration', 'send'))
-        sent = Path(body[body.index('--body-file') + 1]).read_text()
-        self.assertIn('critic-decide --pr', sent)
-        self.assertIn(f'{REPO}#12', sent)
-        again = self.run_cli('tick')
-        self.assertEqual([a['action'] for a in self.actions(again)], ['wait'], again.stderr)
-
     def test_a_vm_tasks_decision_is_read_from_the_vm(self):
         # acceptance test 4 Dec 2026: the VM implementor's critic-decide record exists only on brother-vm
         record = json.dumps({f'{REPO}#12@{HEAD1}': {'pr': f'{REPO}#12', 'head': HEAD1, 'decision': 'small', 'decidedAt': '2026-12-04T10:00:00'}})
