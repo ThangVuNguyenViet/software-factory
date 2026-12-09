@@ -53,8 +53,6 @@
                                                                the product repos' pre-push hook (libexec/push-guard) refuses any other push
   dispatch dream [--pending|--brief|--done]                    the nightly "GOD dream" automation: --pending is its precheck (exit 0 only on new owner
                                                                feedback), --brief its prompt, --done stamps the run (dispatcher/feedback.py)
-  dispatch metrics [--since 7d] [--tasks]                       #652: per-repo metrics (Warp's four numbers, flow efficiency, first-time-right), the biggest problems
-                                                               and (#679) the judge's labels per repo and its outliers (key judge), JSON
   dispatch should-fix <task> [--pr N] (--manifest F | --item "P2 | what | where" ...)
                                                                the critic's Should-Fix list goes on the issue (#664; filing them after the merge
                                                                is frozen by ADR 0046)
@@ -70,8 +68,8 @@ tick is skipped; a full pass every 15 minutes ignores it. Where code cannot deci
 a cheap model is asked once per issue (dispatcher/classify.py) and its answer kept in the task's artifacts; facts override it.
 Whether a task has screens is decided by code (dispatcher/ui.py), never by the `ui` label.
 
-ADR 0046 freezes the learning and reporting jobs (retro, judge, weekly metrics, outcome checks, the wiki lint), folding and fix filing:
-a failed run goes back to the task's own session (a transient one resumes it once), and nothing is filed.
+ADR 0046 deleted the learning and reporting jobs (retro, judge, weekly metrics, the wiki lint), folding and fix filing: a failed run
+goes back to the task's own session (a transient one resumes it once), and nothing is filed.
 
 A task is a GitHub issue labelled step:<name>. A task cannot pass an owner gate without approved:<gate> (dispatcher/ledger.py move);
 a step label set by hand past an unapproved gate is put back at the gate on the next tick. The tracker is the truth: delete the state
@@ -93,7 +91,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 try:
-    from dispatcher import adopt as adoptmod, askgrill, askpage, pagekeeper, bench, askrelay, checks, classify, dryrun, feedback, gate, outcome, reach, trust, fixes, fmt, focus, frontdesk, host, install, launchd, ledger, merge, metrics, pages, place, prs, reviewsession, weekly, needsyou, route as routemod, sdlcsync, shouldfix, sessions, status, steps, sync, ui, workers, wtcap, reap, machines as machinecheck  # noqa: E402
+    from dispatcher import adopt as adoptmod, askgrill, askpage, pagekeeper, bench, askrelay, checks, classify, dryrun, feedback, gate, outcome, reach, trust, fixes, fmt, focus, frontdesk, host, install, launchd, ledger, merge, metrics, pages, place, prs, reviewsession, needsyou, route as routemod, sdlcsync, shouldfix, sessions, status, steps, sync, ui, workers, wtcap, reap, machines as machinecheck  # noqa: E402
 except Exception as import_error:   # a python without yaml or with a broken pyexpat: say so instead of a traceback
     from dispatcher import doctor as _doctor    # noqa: E402
     print(_doctor.report()[1] + f'\nimport failed: {import_error}', file=sys.stderr)
@@ -229,6 +227,7 @@ def tick(config, state: Path) -> int:
     data = {} if dryrun.active() else gate.load(state)
     full = dryrun.active() or gate.full_due(data, now)
     unlabelled = []
+    ledger.MOVED.clear()
     tasks = ledger.load(config.repos, config, cache=None if dryrun.active() else Path(state) / 'state' / 'issue-cache', unlabelled=unlabelled)
     every = tasks          # ADR 0046: a held repo's tasks are not acted on (no worker, page or issue); its pages and asks are left as they are
     tasks = [t for t in tasks if t.repo not in config.hold]
@@ -302,6 +301,7 @@ def tick(config, state: Path) -> int:
     if not dryrun.active():
         gate.save(state, {'tasks': kept, 'full_at': now if full else data.get('full_at', 0)})
         gate.log(state, 'tick', **counts, full=full, woke=woke)
+        every = [ledger.MOVED.get(t.id, t) for t in every]      # where each task is now, not when it was read
         close_answered_asks(state, every)
         if not dryrun.active():
             clean_outbox(state)
@@ -1000,10 +1000,6 @@ def _raw_config(config_path=None) -> dict:
         return yaml.safe_load(Path(config_path or steps.default_config_path()).read_text()) or {}
     except (OSError, yaml.YAMLError):
         return {}
-
-
-def _critic_small_max() -> int:
-    return int((_raw_config(CONFIG_PATH).get('critic') or {}).get('small_max_lines') or 150)
 
 
 def ci_green(task) -> bool:
@@ -2237,9 +2233,6 @@ def main(argv=None) -> int:
     ap_sos = sub.add_parser('sessions', help='the open design sessions, for GOD to route an idea (ADR 0026)')
     ap_sos.add_argument('--open', action='store_true', required=True)
     ap_sos.add_argument('--repo')
-    ap_metrics = sub.add_parser('metrics', help='#652: per-repo metrics and the biggest problems over a window, as JSON (no filing, no page)')
-    ap_metrics.add_argument('--since', default='7d', help='how far back: 24h, 7d, 30d')
-    ap_metrics.add_argument('--tasks', action='store_true', help='also print each task\'s per-step facts')
     sub.add_parser('replay-routes', help='ask every recorded routing decision again with the facts it saw and the current guidance')
     ap_rt = sub.add_parser('route', help="GOD's routing decision: send an idea to an open design session, or record a new one (ADR 0026)")
     ap_rt.add_argument('idea', help="the idea, in the owner's words")
@@ -2427,12 +2420,6 @@ def main(argv=None) -> int:
             ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body',
                       f'{REPLY_MARK} to={args.to or 0} -->\nReply on the review page: {args.text}')
             print(json.dumps({'ok': True, 'id': msg['id']}))
-            return 0
-        if args.cmd == 'metrics':
-            data = weekly.gather(config, Path(args.state), time.time(), small_max=_critic_small_max(), window=gate.parse_since(args.since))
-            if not args.tasks:
-                data.pop('facts')
-            print(json.dumps(data, indent=1, default=str))
             return 0
         if args.cmd == 'stats':
             print(json.dumps({**gate.stats(Path(args.state), gate.parse_since(args.since)), 'outcomes': outcome.per_repo(Path(args.state)),
