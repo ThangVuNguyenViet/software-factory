@@ -14,9 +14,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
+
+try:
+    import yaml  # noqa: F401 -- dispatcher.yaml is read with it
+except ImportError:     # a worker's python3 has no PyYAML: run under the factory's own venv (the same one the loop runs on)
+    venv = Path.home() / '.orca' / 'bots' / 'god' / 'venv' / 'bin' / 'python'
+    if venv.exists() and Path(sys.executable).resolve() != venv.resolve():
+        os.execv(str(venv), [str(venv), __file__, *sys.argv[1:]])
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
