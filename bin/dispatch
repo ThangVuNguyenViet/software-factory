@@ -83,6 +83,7 @@ import socket
 import shutil
 import os
 import sys
+import tempfile
 import time
 import traceback
 from dataclasses import replace
@@ -102,6 +103,8 @@ from dispatcher import contain  # noqa: E402
 from dispatcher import hotfiles  # noqa: E402
 from dispatcher import joins  # noqa: E402
 from dispatcher import resume  # noqa: E402
+from dispatcher import designbuild  # noqa: E402
+from dispatcher import requests as ownerreq  # noqa: E402
 from dispatcher import selfrun  # noqa: E402
 from dispatcher import itemthread  # noqa: E402
 from dispatcher import signals  # noqa: E402
@@ -231,6 +234,7 @@ def tick(config, state: Path) -> int:
     tasks = ledger.load(config.repos, config, cache=None if dryrun.active() else Path(state) / 'state' / 'issue-cache', unlabelled=unlabelled)
     every = tasks          # ADR 0046: a held repo's tasks are not acted on (no worker, page or issue); its pages and asks are left as they are
     tasks = [t for t in tasks if t.repo not in config.hold]
+    asked = list(unlabelled)      # owner requests run in held repos too: he asked for them (ADR 0046 holds the factory's own ideas)
     unlabelled = [(repo, i) for repo, i in unlabelled if repo not in config.hold]
     reach.forget()                         # a machine is probed afresh each tick: one that answers again takes work again
     WAITING.clear()
@@ -241,6 +245,7 @@ def tick(config, state: Path) -> int:
     heads = gate.pr_heads(sorted({t.repo for t in tasks if t.artifacts.get('pr')})) if rows is not None else {}
     redirects(tasks, state)
     signal_pass(tasks, unlabelled, state, config)
+    request_pass(asked, config)
     folded = intake(tasks, state, config)
     if full and not dryrun.active():
         hot_stacks(tasks, state)
@@ -425,6 +430,56 @@ def intake(tasks, state: Path, config, skip=frozenset()) -> set:
         except (ledger.GhError, workers.OrcaError) as err:
             say(task, 'error', why=f'intake: {err}')
     return out
+
+
+def request_start(config, repo: str, words: str, req=None, why: str = '', file_only: bool = False) -> dict:
+    """dispatcher/requests.py: the owner's request as an owner-request issue (unless it is one already), then its Opus worker, reporting
+    to GOD's chat, then the worker's marker on the issue (a crash between the two leaves an issue no tick starts twice)."""
+    if req is None:
+        ledger.ensure_label(repo, ownerreq.LABEL)
+        url = ledger.gh('issue', 'create', '-R', repo, '--title', ('Request: ' + re.sub(r'\s+', ' ', words))[:120],
+                        '--body', ownerreq.issue_body(words), '--label', ownerreq.LABEL).strip().splitlines()[-1]
+        req = ownerreq.Request(repo, {'number': int(url.rstrip('/').split('/')[-1]), 'title': words, 'body': ownerreq.issue_body(words)})
+    if file_only:
+        return {'ok': True, 'request': req.id, 'number': req.number, 'close': f'gh issue close {req.number} -R {repo} --comment "<report>"'}
+    brief = Path(tempfile.mkstemp(prefix='request-', suffix='.md')[1])
+    brief.write_text(ownerreq.brief(req, why))
+    worker = config.worker_for('session')
+    out = workers._orca(['orchestration', 'worker-start', '--spec-file', str(brief), '--agent', worker.agent, '--worktree', 'new-child',
+                         '--repo', f'name:{repo.split("/")[-1]}', '--task-title', f'#{req.number} {req.words}'[:80], '--json',
+                         '--from', os.environ.get('DISPATCH_ORCA_FROM', 'bot:GOD'),
+                         *(['--model', worker.model] + (['--effort', worker.effort] if worker.effort else []) if worker.model else [])])
+    ctx = re.search(r'ctx_[0-9a-f]+', out).group(0)
+    if why == '':
+        ledger.gh('issue', 'comment', str(req.number), '-R', repo, '--body', f'{ownerreq.marker(ctx)} Worker {ctx} is on it.')
+    return {'ok': True, 'request': req.id, 'dispatchId': ctx}
+
+
+def request_pass(asked, config) -> None:
+    """Each tick: a lost request worker is restarted, a reported one with its issue open is told once (dispatcher/requests.py)."""
+    if dryrun.active():
+        return
+
+    def status(req):
+        try:
+            return workers.status_or_gone(ledger.WorkerRef(req.worker, None, req.machine, 'request', 'request'))
+        except workers.OrcaError:
+            return None
+
+    def tell(req):
+        workers._orca(['orchestration', 'send', *workers._env(req.machine), '--to', f'dispatch:{req.worker}', '--type', 'handoff', '--subject', f'{req.id} is still open',
+                       '--body', f'You reported, but {req.id} is still open. Close it with your report (gh issue close {req.number} -R '
+                       f'{req.repo} --comment "<report>"), or comment what is left.'])
+
+    def say(req, text):
+        ledger.gh('issue', 'comment', str(req.number), '-R', req.repo, '--body', text)
+    try:
+        for row in ownerreq.check_all(asked, status, lambda req, why: request_start(config, req.repo, req.words, req, why)['dispatchId'],
+                                  tell, say):
+            if row['action'] != 'none':
+                print(json.dumps({**row, 'action': 'request-' + row['action']}), flush=True)
+    except Exception as err:        # noqa: BLE001 -- said, never the tick's failure
+        print(f'dispatch: owner requests: {type(err).__name__}: {err}', file=sys.stderr, flush=True)
 
 
 def signal_pass(tasks, unlabelled, state: Path, config) -> None:
@@ -1605,6 +1660,19 @@ def resume_lost(task, kind, config, state, old=None) -> int:
     return 0
 
 
+def design_build(task, tasks) -> None:
+    """dispatcher/designbuild.py: a docs-only merge of an approved design with no ticket to build it files that ticket."""
+    if dryrun.active() or not task.artifacts.get('pr'):
+        return
+    try:
+        files = [f.get('path', f) if isinstance(f, dict) else f for f in prs.facts(task.repo, task.artifacts['pr']).get('files', [])]
+        docs = designbuild.needs_build(task, files, tasks) if prs.docs_only(files) else []
+        if docs:
+            say(task, 'design-build', ticket=designbuild.file(task, task.artifacts['pr'], docs, ledger.gh))
+    except Exception as err:        # noqa: BLE001 -- said, never the tick's failure
+        print(f'dispatch: design build ticket for {task.id}: {type(err).__name__}: {err}', file=sys.stderr, flush=True)
+
+
 def adopt_hand_merge(task, done: dict, config, state, tasks) -> int:
     """A PR merged outside the dispatcher (owner, 7 Dec 2026: any work may go the ad hoc way): close the task and clean up as after the
     dispatcher's own merge. A merge with no owner decision on record (approved:merge, or a decision GOD recorded) is said on the issue."""
@@ -1614,6 +1682,7 @@ def adopt_hand_merge(task, done: dict, config, state, tasks) -> int:
                   f'dispatch: PR #{task.artifacts["pr"]} was {note} with no owner Merge on record (approved:merge). Flagged for the owner.')
         say(task, 'flag', why='hand merge without approved:merge')
     task = ledger.finish(task, note)
+    design_build(task, tasks)
     needsyou.note(state, task.id, f'merged:{task.artifacts.get("pr")}', f'Merged PR #{task.artifacts.get("pr")} by hand.')    # sf#818
     focus.close(state, task)
     reviewsession.stop(state, task)
@@ -1766,6 +1835,7 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
                 return 0
             MERGED_NOW.add(task.repo)
             task = ledger.finish(task, act.reason)
+            design_build(task, tasks)
             needsyou.note(state, task.id, f'merged:{task.artifacts["pr"]}', f'Merged PR #{task.artifacts["pr"]}.')    # sf#818: the item hears of it
             focus.close(state, task)
             reviewsession.stop(state, task)
@@ -2233,6 +2303,15 @@ def main(argv=None) -> int:
     ap_sos.add_argument('--open', action='store_true', required=True)
     ap_sos.add_argument('--repo')
     sub.add_parser('replay-routes', help='ask every recorded routing decision again with the facts it saw and the current guidance')
+    ap_req = sub.add_parser('request', help="`god work`: the owner's request as an owner-request issue, and its worker")
+    ap_req.add_argument('words', help="the request, in the owner's words")
+    ap_req.add_argument('--repo', required=True)
+    ap_req.add_argument('--from', dest='origin', default='GOD chat')
+    ap_req.add_argument('--file-only', action='store_true', help='file the issue and print it; start no worker')
+    ap_req.add_argument('--mark', type=int, help='the issue number whose worker --worker started')
+    ap_req.add_argument('--worker')
+    ap_req.add_argument('--machine', default='local')
+    sub.add_parser('requests', help='the open owner-request issues, one JSON line each')
     ap_rt = sub.add_parser('route', help="GOD's routing decision: send an idea to an open design session, or record a new one (ADR 0026)")
     ap_rt.add_argument('idea', help="the idea, in the owner's words")
     ap_rt.add_argument('--repo', required=True)
@@ -2474,6 +2553,21 @@ def main(argv=None) -> int:
             kept.parent.mkdir(parents=True, exist_ok=True)
             kept.write_text(json.dumps({'at': time.time(), 'result': result}))
             print(json.dumps(result, indent=1))
+            return 0
+        if args.cmd == 'request':       # god work: --file-only files the issue, --mark records the worker it started (on its machine)
+            if args.mark:
+                ledger.gh('issue', 'comment', str(args.mark), '-R', args.repo, '--body',
+                          f'{ownerreq.marker(args.worker, args.machine)} Worker {args.worker} on {args.machine} is on it.')
+                print(json.dumps({'ok': True}))
+            else:
+                print(json.dumps(request_start(config, args.repo, args.words, file_only=args.file_only)))
+            return 0
+        if args.cmd == 'requests':
+            for repo in config.repos:
+                for i in json.loads(ledger.gh('issue', 'list', '-R', repo, '--label', ownerreq.LABEL, '--state', 'open', '--json',
+                                              'number,title,body,comments,labels') or '[]'):
+                    r = ownerreq.Request(repo, i)
+                    print(json.dumps({'request': r.id, 'title': r.title, 'worker': r.worker or '-', 'gave_up': r.gave_up}))
             return 0
         if args.cmd == 'route':
             if args.to == 'adhoc':      # owner, 7 Dec 2026: no ticket fits; GOD does it itself or with one worker, and only the decision is kept

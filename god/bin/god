@@ -6,7 +6,8 @@
 #       Anything that is not a new product feature: fix, check, verify, merge, deploy, diagnose,
 #       research, explain, ops, factory changes. Starts one Opus worker NOW (ad hoc: no grill,
 #       no design session, no owner page). The worker finds the root cause, does the job and
-#       reports back to GOD. Prints the worker's dispatch id. A request about a grill or review
+#       reports back to GOD. Prints the worker's dispatch id. The request is filed first as an
+#       owner-request issue the worker closes; the dispatcher restarts a lost worker. A request about a grill or review
 #       session (its path, its id, or an "item <n>" whose text names one) runs on the machine
 #       that holds the session; anything else on the least-loaded machine.
 #   god idea "<owner's words>" --repo owner/repo [--to <issue number>]
@@ -37,6 +38,11 @@ work)
   [ -n "$words" ] || { echo 'usage: god work "<owner words>" [--repo owner/repo] [--on <machine>]' >&2; exit 2; }
   r="${repo:-ThangVuNguyenViet/software-factory}"
   name=$(basename "$r")
+  # owner, 9 Dec 2026: "if any requests were to made into an issue list, it wouldn't be forgotten". The request is an owner-request
+  # issue first; its worker closes it with its report, and the dispatcher's tick restarts a lost worker (dispatcher/requests.py).
+  req=$(D request "$words" --repo "$r" --file-only 2>/dev/null | tail -1)
+  req_ref=$(printf '%s' "$req" | grep -oE '"request": "[^"]+"' | cut -d'"' -f4)
+  req_n=$(printf '%s' "$req" | grep -oE '"number": [0-9]+' | grep -oE '[0-9]+$')
   spec=$(mktemp "${TMPDIR:-/tmp}/god-work.XXXXXX")
   cat > "$spec" <<EOF
 The owner asked, in his words: "$words"
@@ -51,6 +57,7 @@ You are an ad hoc worker (~/AGENTS.md, Worker rules). Do the job fully yourself,
 - Report to GOD when done: first line what happened, then at most 5 bullets with evidence, then Refs.
 Repo: $r
 EOF
+  [ -n "$req_n" ] && printf '%s\n' "- This request is $req_ref. When done, close it with your report: gh issue close $req_n -R $r --comment \"<report>\"" >> "$spec"
   route_out=$(D route "$words" --repo "$r" --to adhoc --why "god work: owner's request, done ad hoc" --from "GOD chat" 2>&1 || true)
   # One Orca item per request (owner, 9 Dec 2026: requests were started and forgotten). The item stays open until the
   # worker reports done; Orca flags an In-progress item with nothing running, so a stalled request comes back to GOD.
@@ -121,6 +128,9 @@ except Exception: print("")' || true)
     [ -n "$item" ] && [ -n "$d" ] && orca bot item link "$item" "dispatch:$d" >/dev/null 2>&1 || true
   fi
   rm -f "$spec"
+  d=$(echo "$out" | grep -oE 'dispatchId=[a-z0-9_]+' | head -1 | cut -d= -f2)
+  [ -n "$req_n" ] && [ -n "$d" ] && D request "$words" --repo "$r" --mark "$req_n" --worker "$d" --machine "$best" >/dev/null 2>&1
+  echo "request=${req_ref:-none (the issue could not be filed; the worker still started)}"
   if [ -n "$pinned" ]; then echo "machine=$best ($pinned)"; else echo "machine=$best (load per core $best_load)"; fi
   echo "$out" | grep -oE 'dispatchId=[a-z0-9_]+' | head -1
   [ -n "$item" ] && echo "item=$item" || echo "item=none (orca bot item add failed; the worker still started)"
@@ -152,6 +162,16 @@ for l in sys.stdin:
     up += bool(ok); dead += (not ok)
     print(("LIVE " if ok else "DEAD ") + d.get("url", "") + "  " + d.get("title", "")[:90])
 print(f"{up} live, {dead} dead")'
+  echo
+  echo "== owner requests still open (god work) =="
+  D requests 2>/dev/null | "$PY" -c '
+import sys, json
+n = 0
+for l in sys.stdin:
+    if not l.startswith("{"): continue
+    d = json.loads(l); n += 1
+    print(d["request"] + "  worker " + d["worker"] + (" (restarts used up)" if d.get("gave_up") else "") + "  " + d["title"][9:90])
+print(f"{n} open")'
   echo
   echo "== tasks =="
   D status 2>&1
