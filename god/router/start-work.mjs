@@ -116,12 +116,12 @@ export function createStartWork({
       const l = await orca(['bot', 'item', 'link', String(item), `dispatch:${got.dispatchId}`])
       if (l.code !== 0) warnings.push(`item ${item} was not linked to the worker: ${errorOf(l)}`)
     }
-    store.update((s) => {
+    try { store.update((s) => {
       s.workers[got.dispatchId] = {
         task: got.taskId, title: taskTitle, items: item ? [item] : [], agent: got.agent ?? cfg.agent ?? 'pi', model: got.model ?? cfg.model, effort: got.effort ?? cfg.effort,
         ...(target === 'local' ? {} : { on: target }), mode: target === 'local' ? 'new-child' : 'new-top-level', repo, workspace: got.workspace, startedAt: now(),
       }
-    })
+    })} catch (e) { warnings.push(`the worker started, but its record could not be saved (${String(e).slice(0, 120)}), so code will not retry it`) }      // never report a failed start for a running worker
     return {
       status: 'started', dispatch: got.dispatchId, task: got.taskId, machine: target,
       placed: machine ? 'named in the request' : `least loaded (load per core ${JSON.stringify(pick.loads)})`,

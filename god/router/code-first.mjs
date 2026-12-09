@@ -139,7 +139,7 @@ function withLock(path, fn) {
   for (;;) {
     try { closeSync(openSync(lock, 'wx')); break } catch (e) {
       if (e.code !== 'EEXIST') throw e
-      try { if (Date.now() - statSync(lock).mtimeMs > 10_000) { unlinkSync(lock); continue } } catch {}
+      try { if (Date.now() - statSync(lock).mtimeMs > 10_000) { renameSync(lock, `${lock}.stale.${process.pid}`); try { unlinkSync(`${lock}.stale.${process.pid}`) } catch {}; continue } } catch {}      // one rename wins
       if (Date.now() - t0 > 15_000) throw new Error('code-state.json is locked')
       sleep(15)
     }
@@ -152,7 +152,8 @@ export const EXITED_KIND = 'providerExited'       // failureKind of "Pi stopped 
 // failureKind values Orca puts on an errored worker that a second try can fix. Others (usageLimitReached waits for its reset, cancelled was a
 // choice, hostFault, parse) stay for GOD; a worker Orca already continued once (autoContinued) is left to Orca.
 export const RETRYABLE_KINDS = ['providerResponseFailed', 'server', 'network']
-const RETRYABLE_ERROR = /auth_unavailable|\b5\d\d\b|service unavailable|overloaded/i
+const NEVER_RETRIED = ['usageLimitReached', 'cancelled', 'parse', 'hostFault']
+const RETRYABLE_ERROR = /auth_unavailable|\b(?:HTTP|status|code)[\s:]*5\d\d\b|\b5\d\d (?:service|internal|bad gateway|gateway)|service unavailable|overloaded/i
 export const MAX_RETRIES = 2
 export const ERROR_RETRY_MS = 120_000
 const DROPPED_ITEMS_MAIL = [/^Another agent linked to it\b/, /^Orca checked back\b/, /^Orca changed \(\d+ items?\)/]
@@ -230,7 +231,7 @@ export function createCodeFirst({
       }
       closed = done.length > 0 && done.every(Boolean)
     }
-    await release(p.dispatchId, rec)
+    if (!asks) await release(p.dispatchId, rec)      // a worker that asks waits for the answer in its terminal
     return closed
   }
 
@@ -292,7 +293,7 @@ export function createCodeFirst({
     if (!rec) return false                       // only workers GOD's tool started: a dispatcher task's workers stay with the dispatcher
     if (p.autoContinued) return true            // Orca restarted this worker itself and says to wait for it: a retry would kill the live one
     const kind = STOP_REASONS.includes(p.stopReason) || p.failureKind === EXITED_KIND ? 'stop'
-      : RETRYABLE_KINDS.includes(p.failureKind) || (p.failureKind && RETRYABLE_ERROR.test(String(p.error ?? ''))) ? 'error' : null
+      : RETRYABLE_KINDS.includes(p.failureKind) || (p.failureKind && !NEVER_RETRIED.includes(p.failureKind) && RETRYABLE_ERROR.test(String(p.error ?? ''))) ? 'error' : null
     if (!kind) return false                      // waiting on a prompt, no progress, a usage limit, a cancel: for GOD to judge
     // One update decides who acts: the first caller (any GOD chat, any repeat of the mail) claims this dispatch, the rest see it taken.
     const claim = store.update((s) => {
@@ -314,7 +315,10 @@ export function createCodeFirst({
       log({ action: 'worker-retry-scheduled', dispatch: p.dispatchId, task: p.taskId, afterMs: retryDelayMs, why: String(p.error ?? p.failureKind).slice(0, 160) })
       return true
     }
-    const got = await startRetry(p.dispatchId, p.taskId, rec)
+    const got = await startRetry(p.dispatchId, p.taskId, rec).catch((e) => {
+      store.update((s) => { if (s.retried[p.dispatchId] === 'starting') delete s.retried[p.dispatchId] })      // a throw before the start: the claim is not left behind
+      return { ok: false, error: String(e).slice(0, 200) }
+    })
     log({ action: 'worker-retry', from: p.dispatchId, task: p.taskId, via: m.subject, ...got })
     return got.ok            // a start Orca refused stays for GOD
   }

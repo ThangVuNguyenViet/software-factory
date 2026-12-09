@@ -387,12 +387,48 @@ test('the same stop mail twice at once starts one retry', async () => {
   assert.equal(w.orcaCalls('orchestration worker-start').length, 1)
 })
 
-test('two processes sharing one state file never lose a write', async () => {
+test('three processes writing one state file at once never lose a write', async () => {
+  const { spawn } = await import('node:child_process')
   const dir = mkdtempSync(join(tmpdir(), 'cf-lock-'))
   const path = join(dir, 'code-state.json')
-  const a = fileStore(path), b = fileStore(path)
-  for (let i = 0; i < 50; i++) { a.update((s) => { s.workers[`a${i}`] = { startedAt: i } }); b.update((s) => { s.workers[`b${i}`] = { startedAt: i } }) }
-  assert.equal(Object.keys(a.get().workers).length, 100)
+  const mod = new URL('../god/router/code-first.mjs', import.meta.url).href
+  const child = (id) => new Promise((done, fail) => {
+    const c = spawn(process.execPath, ['-e', `import(${JSON.stringify(mod)}).then(({fileStore}) => { const s = fileStore(${JSON.stringify(path)}); for (let i = 0; i < 40; i++) s.update((x) => { x.workers['${id}'+i] = { startedAt: i } }) })`])
+    c.on('close', (code) => (code === 0 ? done() : fail(new Error(`child ${id} exited ${code}`))))
+  })
+  await Promise.all([child('a'), child('b'), child('c')])
+  assert.equal(Object.keys(fileStore(path).get().workers).length, 120)
+})
+
+test('a usage limit or cancel whose text holds a 5xx-looking number is still left for GOD', async () => {
+  for (const kind of ['usageLimitReached', 'cancelled']) {
+    const w = setup()
+    w.worker('ctx_a')
+    const r = await w.cf.process(errored('ctx_a', 'task_1', kind, 'You hit your usage limit; it resets in 540 minutes (status 503)'))
+    assert.equal(r.handled, false, kind)
+    assert.equal(w.timers.length, 0, kind)
+  }
+})
+
+test('a worker that asks is not released, even when it started new-top-level', async () => {
+  const w = setup({ items: { 'dispatch:ctx_c9': [{ number: 493, status: 'in_progress' }] } })
+  w.worker('ctx_c9', { mode: 'new-top-level' })
+  const q = mail('STRUCTWORKER_0965A8CD (structworker_0965a8cd) (question)', 'Merge it?', 'Merge it?', { taskId: 'task_1', dispatchId: 'ctx_c9' })
+  const r = await w.cf.process(`${done('ctx_c9')}\n\n${q}`)
+  assert.equal(w.orcaCalls('orchestration worker-release').length, 0)
+  assert.equal(w.orcaCalls('bot item done').length, 0)
+  assert.equal(r.handled, false)
+})
+
+test('a throw between the claim and the start does not leave the dispatch claimed', async () => {
+  const w = setup()
+  w.worker('ctx_a')
+  let first = true
+  const exec = async (cmd, argv, o) => { if (first && argv.includes('worker-stop')) { first = false; throw new Error('lock timeout') } return w.exec(cmd, argv, o) }
+  const cf = createCodeFirst({ exec, store: w.store, log: () => {}, schedule: () => {} })
+  const text = stopped('ctx_a', 'task_1', 'exited')
+  assert.equal((await cf.process(text)).handled, false)
+  assert.equal((await cf.process(text)).handled, true, 'the repeat can retry')
 })
 
 test('a give-up with no item to carry the reason leaves the mail for GOD', async () => {
