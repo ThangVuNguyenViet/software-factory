@@ -44,7 +44,7 @@ def place(task, readings: dict) -> str:
         return machine in readings and readings[machine].open
     if task.pinned:
         return LOCAL if is_open(LOCAL) else HOLD
-    if task.machine:
+    if task.machine in readings:      # a machine that left dispatcher.yaml (ADR 0046: the Mac only) is not kept: the task moves
         return task.machine if is_open(task.machine) else HOLD
     candidates = [m for m in readings if is_open(m)]       # readings keep the order of dispatcher.yaml
     if not candidates:

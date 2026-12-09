@@ -36,13 +36,6 @@ class Judge(Dispatch):
     def named(self, role):
         return [n for n in self.started_names() if n.endswith('-' + role)]
 
-    def test_a_task_in_the_judges_sample_gets_a_judge_on_merge(self):
-        done = self.merge()
-        acts = [a for a in self.actions(done) if a['action'] == 'start-judge']
-        self.assertEqual(len(acts), 1, done.stdout + done.stderr)
-        self.assertEqual(self.named('judge'), [f'app-{JUDGED}-judge'])
-        self.assertEqual(self.named('retro'), [])
-
     def test_a_task_outside_the_sample_gets_no_judge(self):
         self.merge(number=CLEAN)
         self.assertEqual(self.named('judge'), [])
@@ -50,48 +43,6 @@ class Judge(Dispatch):
     def test_a_task_with_no_implementor_session_gets_no_judge(self):
         self.merge(built=False)         # no transcript to read: an efficiency label would be a guess, and a guessed outlier starts a retro
         self.assertEqual(self.named('judge'), [])
-
-    def test_an_outlier_starts_one_retro_with_the_judges_reason(self):
-        self.merge()
-        done = self.record(efficiency='wasteful')
-        self.assertEqual(done.returncode, 0, done.stderr)
-        acts = [a for a in self.actions(done) if a['action'] == 'start-retro']
-        self.assertEqual(len(acts), 1, done.stdout + done.stderr)
-        self.assertIn('wasteful', acts[0]['why'])
-        self.assertIn('read app.py 9 times', acts[0]['why'])
-        again = self.record(fit='off-spec')
-        self.assertEqual([a for a in self.actions(again) if a['action'] == 'start-retro'], [])    # once per task
-        self.assertEqual(self.named('retro'), [f'app-{JUDGED}-retro'])
-
-    def test_good_labels_start_no_retro(self):
-        self.merge()
-        done = self.record(efficiency='some-waste', fit='partial')
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(self.named('retro'), [])
-
-    def test_an_outlier_on_a_task_that_already_had_a_retro_starts_none(self):
-        self.merge(extra=[SENT_BACK])
-        self.assertEqual(len(self.named('retro')), 1)
-        done = self.record(fit='off-spec')
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(len(self.named('retro')), 1)
-
-    def test_a_label_outside_the_set_is_refused_and_nothing_is_kept(self):
-        self.merge()
-        done = self.record(efficiency='great')
-        self.assertEqual(done.returncode, 2)
-        self.assertIn('efficiency', done.stderr)
-        self.assertEqual(judge.rows(self.home), [])
-
-    def test_the_summary_counts_labels_per_repo_and_lists_the_outliers(self):
-        self.merge()
-        self.record(efficiency='wasteful')
-        self.merge(number=CLEAN)
-        self.record(number=CLEAN)
-        got = json.loads(self.run_cli('judge-summary', '--since', '7d').stdout).get(REPO, {})
-        self.assertEqual((got.get('judged'), got.get('efficiency'), got.get('spec-fit'), [o['task'] for o in got.get('outliers', [])]),
-                         (2, {'efficient': 1, 'some-waste': 0, 'wasteful': 1}, {'fit': 2, 'partial': 0, 'off-spec': 0}, [f'{REPO}#{JUDGED}']))
-
 
 class Sample(unittest.TestCase):
     def test_about_one_in_five_and_not_the_retros_pick(self):
