@@ -2,7 +2,9 @@
 forgotten in the context"). `god work` files an owner-request issue with his words, then starts its worker; the worker closes the issue
 with its report. Each tick: a worker lost with the issue still open (its process exited with no report, it failed or was stopped) gets
 one fresh worker, at most RESTARTS times; a worker that reported with the issue open is told once to close it or say what is left.
-Plain code, no model call."""
+Durable (ADR 0046, 9 Dec 2026): a worker that changes code opens a draft PR from its first push, its body naming the request
+(`Request: <owner/repo>#<n>`), and pushes every commit; a restart starts from that PR's branch on whichever machine has room, so no
+pushed commit is lost and the work does not depend on the machine that lost it. Plain code, no model call."""
 import re
 import time
 
@@ -40,7 +42,13 @@ class Request:
         self.gave_up = any(GAVE_UP in b for b in bodies)
 
 
-def brief(req: Request, why: str = '') -> str:
+def pr_line(req: Request) -> str:
+    """The line in a request's draft PR body that ties it to the request (the restart finds the PR by it)."""
+    return f'Request: {req.id}'
+
+
+def brief(req: Request, why: str = '', pr: dict = None) -> str:
+    """pr: the request's draft PR ({'number', 'branch'}) a restart continues from."""
     return (f'The owner asked, in his words ({req.id}):\n\n"""\n{req.words}\n"""\n\n'
             'You are an ad hoc worker (~/AGENTS.md, Worker rules). Do the job fully yourself, now: no grill, no design session, no step '
             'labels, no owner page. A change users of a product would see is filed with `bin/dispatch file-change` at the end.\n'
@@ -49,6 +57,10 @@ def brief(req: Request, why: str = '') -> str:
             '- Merge or deploy only when his words ask for it; name his words in the merge.\n'
             f'- When done, close the request with your report: `gh issue close {req.number} -R {req.repo} --comment "<report>"`, then '
             'report to GOD: first line what happened, at most 5 bullets with evidence, then Refs.\n'
+            + (f'- You continue draft PR #{pr["number"]}: this worktree starts from its branch `{pr["branch"]}` as last pushed. Push to it '
+               f'(`git push origin HEAD:{pr["branch"]}`) after every commit; open no other PR.\n' if pr else
+               f'- If the job changes code: after your first commit push the branch and open a draft PR whose body has the line '
+               f'`{pr_line(req)}`, then push after every commit, so a worker that takes over loses nothing.\n')
             + (f'\n{why}\n' if why else ''))
 
 
@@ -61,7 +73,8 @@ def is_lost(st, now: float) -> bool:
 
 
 def check_all(issues, status, restart, tell, say, now=None) -> list:
-    """issues: (repo, issue) pairs; status(dispatch) -> workers.Status or None (Orca cannot say); restart(req, why) -> new dispatch;
+    """issues: (repo, issue) pairs; status(dispatch) -> workers.Status or None (Orca cannot say); restart(req, why) -> (new dispatch,
+    its machine), or None when no machine has room (the next tick tries again);
     tell(req) messages the worker; say(req, text) comments on the issue. status is asked with the Request (its worker and machine). One {'request', 'action'} per owner-request issue."""
     now, out = now or time.time(), []
     for repo, issue in issues:
@@ -79,8 +92,13 @@ def check_all(issues, status, restart, tell, say, now=None) -> list:
         elif is_lost(st, now):
             why = (f'Restarted by the dispatcher: worker {req.worker} ended with no report. Its workspace may hold work it never pushed '
                    f'(`orca orchestration worker-show --dispatch {req.worker} --json`): carry it over before you redo anything.')
-            new = restart(req, why)
-            say(req, f'{marker(new)} Worker {req.worker} ended with no report; {new} takes over.')
-            action = 'restart'
+            got = restart(req, why)
+            if got:
+                new, machine = got
+                say(req, f'{marker(new, machine)} Worker {req.worker} ended with no report; {new} takes over'
+                         + ('' if machine == 'local' else f' on {machine}') + '.')
+                action = 'restart'
+            else:
+                action = 'held'
         out.append({'request': req.id, 'action': action, 'worker': req.worker})
     return out
