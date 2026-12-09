@@ -190,6 +190,15 @@ class NestedPackages(unittest.TestCase):
         self.assertEqual(got.problems, [])
         self.assertEqual(got.slices[0]['commit'], red)
 
+    def test_a_name_split_over_adjacent_string_literals_is_found(self):
+        # Dart's formatter splits a long test name into adjacent literals, so the whole name never stands on one line (paino PR #222).
+        red = self.repo.commit({'x.test.mjs': "it('an oom-pah left hand, bass then the chord an octave up, '\n"
+                                              "    'every eighth at 120 bpm', () => {})\n"}, 'test')
+        self.repo.commit({'x.mjs': 'export {}\n'}, 'impl')
+        got = self.check(body(test='x.test.mjs::an oom-pah left hand, bass then the chord an octave up, every eighth at 120 bpm'), Runs())
+        self.assertEqual(got.problems, [])
+        self.assertEqual(got.slices[0]['commit'], red)
+
     def test_a_missing_test_runner_is_not_checked_and_no_problem(self):
         self.add_vitest_package()
         runs = Runs(red="Error: Cannot find package 'vitest' imported from /tmp/at/pkg/a/test/x.test.ts\ncode: 'ERR_MODULE_NOT_FOUND'")
