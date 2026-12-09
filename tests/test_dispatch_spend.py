@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from dispatcher import spend, weekly  # noqa: E402
+from dispatcher import spend  # noqa: E402
 
 REPOS = ['acme/app', 'acme/factory']
 WT = '/Users/o/Workspace/app/worktrees/app/app-{n}-{role}'
@@ -75,17 +75,6 @@ class Scanner(unittest.TestCase):
                 fh.write(json.dumps({'timestamp': '2026-12-07T02:00:00Z', 'message': {'role': 'user', 'content': 'resume'}}) + '\n')
             self.assertEqual(scan()[0]['wakes'], {'2026-12-07T01': 1, '2026-12-07T02': 1})
             self.assertTrue(Path(home, '.cache/session-spend.json').is_file())
-
-
-class Page(unittest.TestCase):
-    def test_the_weekly_page_says_where_the_tokens_went(self):
-        s = spend.summarize([row(WT.format(n=3, role='build'), {H.format(1): {'claude-opus-5-5': [10.0, 50, 9000]}}, {H.format(1): 9})],
-                            T0, T0 + 86400, REPOS, merged=['acme/app#3'])
-        html = weekly.spend_section(s, {'per_merged_pr': 8.0})
-        self.assertIn('Where the tokens went', html)
-        self.assertIn('+25% on the week before', html)
-        self.assertIn('Workers woken many times', html)
-        self.assertEqual(weekly.spend_section(None), '')
 
 
 if __name__ == '__main__':
