@@ -97,7 +97,10 @@ def parse(repo: str, issue: dict) -> Optional[Task]:
     for r in records(issue.get('comments') or ()):
         kind = r.get('kind')
         if kind == 'move':
-            t, since = replace(t, reworks=t.reworks + (r.get('to') == 'build' and r.get('rework', False))), []
+            # the last move record is the state; the label mirrors it for people and search, and GitHub can serve a stale label
+            # right after an edit (proof run: a conflict fix's done was read in waiting-merge, so its Merge did not carry)
+            t, since = replace(t, state=r.get('to') if r.get('to') in STATES else t.state,
+                               reworks=t.reworks + (r.get('to') == 'build' and r.get('rework', False))), []
             continue
         if kind == 'lease':
             t = replace(t, lease=Lease(r['dispatch'], r.get('role', ''), r.get('branch', ''), r.get('machine', 'local'), r.get('at', 0)),

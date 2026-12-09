@@ -195,5 +195,11 @@ class Rules(unittest.TestCase):
         self.assertEqual(core.decide(t, ev[0])[0], ('label', 'done'))
 
 
+    def test_the_last_move_is_the_state_whatever_the_label_says(self):
+        c = [{'body': core.record('move', to='build', because='conflict')}, {'body': core.record('carry', head='h1')}]
+        t = core.parse('o/app', {'number': 9, 'labels': [{'name': 'state:waiting-merge'}], 'comments': c, 'state': 'OPEN'})
+        self.assertEqual((t.state, t.carry), ('build', 'h1'))
+
+
 if __name__ == '__main__':
     unittest.main()
