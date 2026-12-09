@@ -1555,7 +1555,7 @@ def comment_on_review(config, state: Path, task_id: str, anchor: str, text: str)
                     f'Answer it with: bin/dispatch review-reply {task.id} --to {msg_id} --text "<your reply>"\n')
     try:
         task, god = deliver(primary_ref(task), task, f'Review comment on {task.title}', body)
-    except workers.OrcaError as err:
+    except (workers.OrcaError, ledger.GhError) as err:
         return {'ok': False, 'error': str(err)[:300]}
     reviewsession.thread_add(thread, 'owner', text, anchor)       # kept only once the send worked (#597): a failed send is not in the thread
     reviewsession.thread_add(thread, 'dispatcher', god)            # where his words went

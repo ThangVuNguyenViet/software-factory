@@ -63,6 +63,24 @@ class Send(unittest.TestCase):
     def sent(self) -> list:
         return [json.loads(l) for l in self.calls.read_text().splitlines()] if self.calls.exists() else []
 
+    def test_two_deliveries_at_once_send_his_words_once(self):
+        """The Send's own request and the minute loop deliver on two threads; the slow Orca send leaves both a wide window."""
+        import threading
+        self.orca.write_text(f'#!{sys.executable}\nimport json, sys, time\ntime.sleep(0.5)\n'
+                             f'open({str(self.calls)!r}, "a").write(json.dumps(sys.argv[1:]) + "\\n")\n')
+        grillpages.save_send(self.session, [{'q': 'q1', 'type': 'answer', 'kind': 'accept', 'option': 'A'}])
+        runs = [threading.Thread(target=grillpages.deliver, args=(self.session, 'a/b#7'), kwargs={'orca': str(self.orca)}) for _ in range(2)]
+        [t.start() for t in runs]
+        [t.join() for t in runs]
+        self.assertEqual(len(self.sent()), 1)
+
+    def test_the_page_says_where_his_send_went(self):
+        grillpages.save_send(self.session, [{'q': 'q1', 'type': 'answer', 'kind': 'accept', 'option': 'A'}])
+        self.assertNotIn('delivered', json.loads(grillpages.state(self.session)))
+        grillpages.deliver(self.session, 'a/b#7', orca=str(self.orca))
+        self.assertEqual(json.loads(grillpages.state(self.session))['delivered'], {'seq': 1, 'to': 'worker'})
+        self.assertIn("'the issue': 'is on the issue", grillpages.KEEPER)       # the page's words for each place his Send can go
+
     def test_his_words_reach_the_agent_once_and_the_waiting_list_says_so(self):
         grillpages.save_send(self.session, [{'q': 'q1', 'type': 'answer', 'kind': 'accept', 'option': 'A'},
                                             {'q': 'q2', 'type': 'thread', 'text': 'only for new shops'}])

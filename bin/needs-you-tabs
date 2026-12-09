@@ -90,14 +90,20 @@ def answers(url: str) -> bool:
 
 
 def answers_once(url: str) -> bool:
+    """Only a refused connection is down: a slow page or an error page still has its server, and a restart would cut off a Send
+    that is being carried out (the page server's restarts exited -15 mid-request, 9 Dec 2026)."""
     try:
         req = urllib.request.Request(url, method='GET')
-        with urllib.request.urlopen(req, timeout=10) as r:
-            return r.status < 500
-    except urllib.error.HTTPError as e:
-        return e.code < 500
-    except Exception:  # noqa: BLE001 -- refused, reset, timeout: the page does not answer
+        with urllib.request.urlopen(req, timeout=10):
+            return True
+    except urllib.error.HTTPError:
+        return True
+    except urllib.error.URLError as e:
+        return not isinstance(e.reason, ConnectionRefusedError)
+    except ConnectionRefusedError:
         return False
+    except Exception:  # noqa: BLE001 -- a timeout or a reset: the server is there, busy
+        return True
 
 
 def port_of(url: str) -> int:

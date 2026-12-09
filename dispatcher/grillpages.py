@@ -49,10 +49,22 @@ KEEPER = r'''<script>
       return new Response(JSON.stringify({ ok: true, seq: 0, queued: true }), { headers: { 'content-type': 'application/json' } });
     }
   };
-  const flush = async () => { const q = queue(); if (!q.length) return; const left = [];
-    for (const s of q) { try { const r = await real(s.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: s.body }); if (!r.ok) left.push(s); } catch (e) { left.push(s); } }
+  const WHERE = { worker: 'reached the worker', handler: 'was carried out', 'the issue': 'is on the issue: no worker runs now, and the next worker on this task answers it first', Factory: 'went to Factory, since no worker runs now' };
+  const say = (text) => { if (!document.body) return; let el = document.getElementById('keeper-said');
+    if (!el) { el = document.createElement('div'); el.id = 'keeper-said';
+      el.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:9999;max-width:420px;padding:10px 14px;border-radius:8px;font:14px system-ui;background:#1d3b5a;color:#fff;box-shadow:0 2px 8px #0004';
+      document.body.appendChild(el); }
+    el.textContent = text; };
+  const flush = async () => { const q = queue(); if (!q.length) return; const left = []; let refused = 0;
+    for (const s of q) { try { const r = await real(s.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: s.body }); if (r.status >= 500) left.push(s); else if (!r.ok) refused = r.status; } catch (e) { left.push(s); } }
+    if (refused) say('A Send saved in this tab was refused by the page server (' + refused + '); type it again.');
     keep(left); };
   setInterval(flush, 5000); flush();
+  const check = async () => { const q = queue();
+    if (q.length) { say('Saved in this tab: ' + q.length + ' Send(s) go out when the page server answers.'); return; }
+    try { const r = await real(location.pathname.replace(/\/?$/, '/') + 'state', { cache: 'no-store' }); if (!r.ok) return;
+      const d = (await r.json()).delivered; if (d && d.seq) say('Your Send ' + d.seq + ' ' + (WHERE[d.to] || ('went to ' + d.to)) + '.'); } catch (e) {} };
+  setInterval(check, 5000); setTimeout(check, 1500);
 })();
 </script>'''
 
@@ -230,6 +242,9 @@ def state(session: Session) -> Optional[bytes]:
                         'environment': agent.get('environment') or ('' if session.local else session.machine)}
     if hook(session):
         st['handler'] = True
+    sent = _load(session, 'forwarded.json')
+    if sent and sent.get('seq'):    # where his last Send went, said on the page (KEEPER)
+        st['delivered'] = {'seq': sent['seq'], 'to': sent.get('to')}
     return json.dumps(st).encode()
 
 
@@ -300,7 +315,18 @@ def delivered(session: Session) -> int:
 
 
 def deliver(session: Session, task: str = '', orca: str = 'orca') -> Optional[dict]:
-    """Every saved Send past the last delivered one, in one message: to the session's handler, else its agent, else Factory."""
+    """Every saved Send past the last delivered one, in one message: to the session's handler, else its agent, else Factory. One delivery
+    of a session at a time (a Send's own request and the minute loop on another thread both deliver): a Send goes out once."""
+    import fcntl
+    import hashlib
+    locks = SENDS.parent / 'page-locks'
+    locks.mkdir(parents=True, exist_ok=True)
+    with open(locks / (hashlib.sha1(str(session.copy).encode()).hexdigest()[:16] + '.lock'), 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _deliver(session, task, orca)
+
+
+def _deliver(session: Session, task: str, orca: str) -> Optional[dict]:
     sends = [e for e in events(session) if e.get('type') == 'send' and int(e.get('seq') or 0) > delivered(session)]
     if not sends:
         return None

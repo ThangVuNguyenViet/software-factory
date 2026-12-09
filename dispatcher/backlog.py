@@ -78,10 +78,16 @@ def _hidden(r: dict) -> str:
     return f'<input type="hidden" name="row" value="{html.escape(json.dumps({"repo": r["repo"], "pr": r["pr"], "head": r["head"]}))}">'
 
 
-def merge(rows_: list, gh, merge_at) -> list:
-    """His Merge on each row: recorded on the PR in his name with the head he saw, then merged only at that head."""
+def merge(rows_: list, gh, merge_at, tasks=None, answer=None) -> list:
+    """His Merge on each row. A PR of a dispatcher task (`tasks`: 'owner/repo#pr' -> task id) takes the review page's Merge, `answer(task,
+    head)`: the approval on the issue and the task's next step under the tick lock. Any other PR: recorded on the PR in his name with the
+    head he saw, then merged only at that head."""
     said = []
     for r in rows_:
+        task = (tasks or {}).get(f'{r["repo"]}#{r["pr"]}')
+        if task and answer:
+            said.append(f'{r["repo"]}#{r["pr"]}: {answer(task, r["head"])}')
+            continue
         gh('pr', 'comment', str(r['pr']), '-R', r['repo'], '--body',
            f'<!-- owner-merge {json.dumps({"head": r["head"]})} -->\nMerge (owner, on the backlog page) at {r["head"][:7]}.')
         said.append(f'{r["repo"]}#{r["pr"]}: {merge_at(r["repo"], int(r["pr"]), r["head"])}')

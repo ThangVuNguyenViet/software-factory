@@ -28,6 +28,15 @@ class Rows(unittest.TestCase):
         self.assertIn('Merge PR #3?', page)
         self.assertNotIn('Merge the', page)        # one recommended merge: no group button
 
+    def test_a_task_pr_takes_the_review_pages_merge(self):
+        """A dispatcher task's PR: the approval on the issue and the next step under the tick lock, never a merge behind the task's back."""
+        calls, merged, answered = [], [], []
+        said = backlog.merge([{'repo': 'a/b', 'pr': 3, 'head': 'c' * 40}], lambda *a: calls.append(a) or '',
+                             lambda *a: merged.append(a) or 'merged', {'a/b#3': 'a/b#7'},
+                             lambda task, head: answered.append((task, head)) or 'Merged.')
+        self.assertEqual((calls, merged, answered), ([], [], [('a/b#7', 'c' * 40)]))
+        self.assertEqual(said, ['a/b#3: Merged.'])
+
     def test_his_merge_is_recorded_with_the_head_then_merged_at_that_head(self):
         calls, merged = [], []
         said = backlog.merge([{'repo': 'a/b', 'pr': 3, 'head': 'c' * 40}], lambda *a: calls.append(a) or '',

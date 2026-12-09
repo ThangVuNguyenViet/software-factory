@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-LINE_BUDGET = 14436    # #953 (owner, 9 Dec 2026): one page server, the minute check, instant clicks; dead code and page tunnels deleted. +39 from main (red check names, per-request pass, Orca-run wt-cap), merged in. The PR body lists what replaces the rest
+LINE_BUDGET = 14543    # #953 (owner, 9 Dec 2026): one page server, the minute check, instant clicks; dead code and page tunnels deleted. +39 from main (red check names, per-request pass, Orca-run wt-cap), merged in. +107 for review round 1 (same-origin POSTs, answered pages kept, one delivery at a time, the backlog Merge through review-answer). The PR body lists what replaces the rest
 
 # modules that write a file of their own today (task state, pages, caches, logs): each goes or moves its state to the issue
 WRITERS_ALLOWED = {

@@ -163,21 +163,63 @@ def _pick(ref: str, gate: str = '') -> list:
     return [i for i in rows if i['key'] == f'{gate}:{ref}'] if gate else rows
 
 
+INDEX = GOD / 'page-index.json'     # every session a page address has named: an answered page stays at its address
+INDEX_DAYS = 14
+_INDEX_LOCK = None
+
+
+def _index(update: Optional[dict] = None) -> dict:
+    """{'<gate>:<task>': {session, machine, at}}. A page leaves the waiting list the moment it is answered (in the click's own request),
+    and his comment after the answer, or the page's next poll, must still find it there (rule 2; carehub#1358)."""
+    import threading
+    global _INDEX_LOCK
+    _INDEX_LOCK = _INDEX_LOCK or threading.Lock()
+    with _INDEX_LOCK:
+        try:
+            data = json.loads(INDEX.read_text())
+        except (OSError, ValueError):
+            data = {}
+        if update:
+            now = time.time()
+            data = {k: v for k, v in {**data, **update}.items() if now - float(v.get('at') or 0) < INDEX_DAYS * 86400}
+            tmp = INDEX.with_suffix(f'.{os.getpid()}.tmp')
+            tmp.write_text(json.dumps(data, indent=1) + '\n')
+            tmp.replace(INDEX)
+        return data
+
+
+def _remember(s: 'grillpages.Session') -> 'grillpages.Session':
+    if s.key and _index().get(s.key, {}).get('session') != s.path:
+        _index({s.key: {'session': s.path, 'machine': s.machine, 'at': time.time()}})
+    return s
+
+
+def _recall(ref: str, gate: str = '') -> Optional['grillpages.Session']:
+    rows = sorted(((k, v) for k, v in _index().items() if k == f'{gate}:{ref}' or (not gate and k.endswith(f':{ref}'))),
+                  key=lambda kv: -float(kv[1].get('at') or 0))
+    for k, v in rows:
+        s = grillpages.Session(v['session'], v.get('machine') or 'local', k)
+        if s.exists('state.json'):
+            return s
+    return None
+
+
 def local_session(ref: str, gate: str = '') -> Optional['grillpages.Session']:
     """The grill-with-ui session of task `ref` (at `gate` when named), on this Mac or another machine: served here, with no server of
-    its own. A review page's session is the dispatcher's (reviewsession.current)."""
+    its own. A review page's session is the dispatcher's (reviewsession.current). An answered page is found where it was (INDEX)."""
     for i in _pick(ref, gate):
         if i.get('session'):
             s = grillpages.Session(i['session'], i.get('machine') or 'local', i['key'])
             if s.exists('state.json'):
-                return s
-    return review_session(ref) if gate in ('', 'merge') else None
+                return _remember(s)
+    s = review_session(ref) if gate in ('', 'merge') else None
+    return _remember(s) if s else _recall(ref, gate)
 
 
 def deliver_all(log=print) -> None:
     """The minute loop: every Send saved on a page here and not delivered yet goes out (Orca down, a chat gone)."""
     for i in old_pages():
-        session = local_session(i['task'])
+        session = local_session(i['task'], i['key'].split(':', 1)[0] if i['key'].split(':', 1)[0] in GATES else '')
         if session is None:
             continue
         try:
@@ -199,6 +241,24 @@ def review_session(ref: str) -> Optional['grillpages.Session']:
         if row.get('task') == ref and Path(row['session'], 'state.json').exists():
             return grillpages.Session(row['session'], 'local', f'merge:{ref}')
     return None
+
+
+def backlog_tasks() -> dict:
+    """'owner/repo#pr' -> the dispatcher task whose PR it is (task-links.json, written by the tick)."""
+    from . import minute
+    return {r[3:]: t for t, refs in minute.task_refs(GOD).items() for r in refs if r.startswith('pr:')}
+
+
+def review_merge(task: str, head: str) -> str:
+    """The review page's Merge for a task's PR from the backlog page: `dispatch review-answer`, so the approval is on the issue and the
+    task takes its next step under the tick lock (advance_now), as from the review page itself."""
+    got = subprocess.run([sys.executable, str(ROOT / 'bin' / 'dispatch'), '--state', str(GOD), 'review-answer', task, '--head', head,
+                          '--choice', 'merge'], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=600)
+    try:
+        out = json.loads(got.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return f'not merged: {(got.stderr or got.stdout).strip()[-200:]}'
+    return out.get('message') or f'not merged: {out.get("error")}'
 
 
 def ask_session(ask_id: str) -> Optional['grillpages.Session']:
@@ -254,6 +314,20 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def _refused(self) -> bool:
+        """Only this Mac's own pages talk to this server: Host must name it (no DNS rebinding), and a POST must come from its own pages
+        (any web page in Chrome can POST a form here, and a POST merges PRs). Refused: 403, True."""
+        port = self.server.server_address[1]
+        host = self.headers.get('Host') or ''
+        ok = host in (f'127.0.0.1:{port}', f'localhost:{port}')
+        if ok and self.command == 'POST':
+            origin = self.headers.get('Origin')
+            site = self.headers.get('Sec-Fetch-Site')
+            ok = (origin is None or origin == f'http://{host}') and site in (None, 'same-origin', 'none')
+        if not ok:
+            self._send(403, b'Only pages of this server may do that.')
+        return not ok
 
     def _grill(self, session, ref: str, rel: str, prefix: str) -> None:
         """grill-with-ui's routes for one session, served here (dispatcher/grillpages.py)."""
@@ -334,7 +408,7 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def do_GET(self):   # noqa: N802
-        if self._old():
+        if self._refused() or self._old():
             return
         parts = [urllib.parse.unquote(p) for p in self.path.split('?')[0].strip('/').split('/') if p]
         try:
@@ -360,14 +434,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(500, f'{type(err).__name__}: {err}'.encode())
 
     def do_POST(self):  # noqa: N802
-        if self._old():
+        if self._refused() or self._old():
             return
         parts = [urllib.parse.unquote(p) for p in self.path.strip('/').split('/') if p]
         if parts == ['backlog', 'merge']:
             from . import backlog, ledger, mergestep
             form = urllib.parse.parse_qs(self.rfile.read(int(self.headers.get('Content-Length') or 0)).decode())
             try:
-                said = '; '.join(backlog.merge([json.loads(r) for r in form.get('row', [])], ledger.gh, mergestep.merge))
+                said = '; '.join(backlog.merge([json.loads(r) for r in form.get('row', [])], ledger.gh, mergestep.merge, backlog_tasks(),
+                                               review_merge))
             except Exception as err:    # noqa: BLE001 -- said on the page
                 said = f'Not merged: {err}'[:400]
             self.send_response(303)
