@@ -33,6 +33,7 @@ STOPPED = 'needs:owner'
 ASK_MARK = '<!-- dispatch:ask id='
 ASK_ANSWER_MARK = '<!-- dispatch:ask-answer id='
 RELEASE_STALLED = 'release-stalled'     # the night watch's: a signal ticket's merged fix is not on production (carehub#1268, sf#898)
+MOVED: dict = {}     # task id -> the Task as this tick moved it; the tick's end tidies with it (paino#164: its new page was stopped)
 # friction, retro: ADR 0025; night-watch and signal: the night watch's signal ticket (carehub ADR-0020, owner 7 Dec 2026, sf#830), labels code
 # writes; release-stalled: the night watch's too, a fact it writes and takes off (carehub#1238 Q5, sf#898)
 TRIGGER_LABELS = ('step:', 'on:', 'approved:', 'pin', 'fix', 'separate', 'friction', 'retro', STOPPED, 'night-watch', 'signal', RELEASE_STALLED)   # prefixes and names parse_task may read
@@ -497,9 +498,6 @@ def reset_for_rework(task: Task, step: stepmod.Step) -> Task:
                        done=False if w.role == step.role else w.done)
     workers = tuple(fresh(w) for w in task.workers)
     return write_workers(task, workers) if workers != task.workers else task
-
-
-MOVED: dict = {}     # task id -> the Task as this tick moved it; the tick's end tidies with it (paino#164: its new page was stopped)
 
 
 def _relabel(task: Task, to: str, note: str) -> Task:
