@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from . import focus, ledger, merge, pages, prs, reviewsession, workers
+from . import focus, ledger, merge, pages, prs, replacement, reviewsession, workers
 
 LOG: Optional[Path] = None
 READS = {('issue', 'list'), ('issue', 'view'), ('pr', 'view'), ('pr', 'diff'), ('pr', 'list'), ('pr', 'checks')}
@@ -44,11 +44,19 @@ def enable(log: Path) -> None:
     ledger.gh = gh
     prs.gh = gh
 
-    def start(task, role, step, agent, machine, run, state, cold=False, why=''):
-        would(f'orca orchestration worker-start {task.id} role={role} step={step} on={machine}')
+    def start(task, role, step, agent, machine, run, state, cold=False, why='', where=None, retry_of=None):
+        place = f' worktree=path:{where}' if where else ''
+        retry = f' --task {retry_of[0]} --retry-of {retry_of[1]}' if retry_of else ''
+        would(f'orca orchestration worker-start {task.id} role={role} step={step} on={machine}{place}{retry}')
         return ledger.WorkerRef(dispatch='ctx_dryrun', run=run, machine=machine, role=role, step=step, sent=(step,))
 
     workers.start = start
+    # a replacement's writes (dispatcher/replacement.py): stop, save (commit + push), remove and create; IO.read stays a read
+    replacement.IO.stop = lambda self, ref: would(f'orca orchestration worker-stop {ref.dispatch}')
+    replacement.IO.save = lambda self, machine, path, name: (would(f'commit and push {machine}:{path}') or {'branch': None, 'wip': None})
+    replacement.IO.remove = lambda self, machine, path: would(f'orca worktree rm --worktree path:{path} on {machine}')
+    replacement.IO.create = lambda self, machine, repo, name, branch: (would(f'orca worktree create --name {name} --branch {branch} on {machine}')
+                                                                       or f'/dry-run/{name}')
     workers.resume = lambda task, ref, step, role, st, state: would(f'orca orchestration send {task.id} to {ref.dispatch} step={step}')
     workers.send = lambda ref, subject, body_file: would(f'orca orchestration send to {ref.dispatch}: {subject}')
     merge.run = lambda repo, number, screens=False: ((screens and would(f'ui_baseline.py promote --repo {repo} --pr {number}')) or
