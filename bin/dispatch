@@ -232,6 +232,7 @@ def tick(config, state: Path) -> int:
     data = {} if dryrun.active() else gate.load(state)
     full = dryrun.active() or gate.full_due(data, now)
     unlabelled = []
+    ledger.MOVED.clear()
     tasks = ledger.load(config.repos, config, cache=None if dryrun.active() else Path(state) / 'state' / 'issue-cache', unlabelled=unlabelled)
     every = tasks          # ADR 0046: a held repo's tasks are not acted on (no worker, page or issue); its pages and asks are left as they are
     tasks = [t for t in tasks if t.repo not in config.hold]
@@ -307,6 +308,7 @@ def tick(config, state: Path) -> int:
     if not dryrun.active():
         gate.save(state, {'tasks': kept, 'full_at': now if full else data.get('full_at', 0)})
         gate.log(state, 'tick', **counts, full=full, woke=woke)
+        every = [ledger.MOVED.get(t.id, t) for t in every]      # where each task is now, not when it was read
         close_answered_asks(state, every)
         if not dryrun.active():
             clean_outbox(state)
@@ -363,8 +365,10 @@ def redirects(tasks, state: Path) -> None:
 
 def keep_pages(state: Path, tasks) -> None:
     """#700 (ADR 0030): every grill and session page on the waiting list answers from the Mac, or is served again and its tunnel reopened.
-    One line per page it acted on; a failure is said, never the tick's."""
+    One line per page it acted on; a failure is said, never the tick's. The ask server, which every page/... link goes through, comes first."""
     try:
+        if not dryrun.active():
+            askpage.keep_server(state, ask_argv(state))
         items = json.loads(askpage.waiting_file(state).read_text()).get('items', [])      # with `since`: a page gets its first minute
         for done in pagekeeper.keep(state, None, items, {t.id for t in tasks}):
             print(json.dumps(done), file=sys.stderr, flush=True)
@@ -430,7 +434,7 @@ def intake(tasks, state: Path, config, skip=frozenset()) -> set:
     return out
 
 
-def request_start(config, repo: str, words: str, req=None, why: str = '') -> dict:
+def request_start(config, repo: str, words: str, req=None, why: str = '', file_only: bool = False) -> dict:
     """dispatcher/requests.py: the owner's request as an owner-request issue (unless it is one already), then its Opus worker, reporting
     to GOD's chat, then the worker's marker on the issue (a crash between the two leaves an issue no tick starts twice)."""
     if req is None:
@@ -438,6 +442,8 @@ def request_start(config, repo: str, words: str, req=None, why: str = '') -> dic
         url = ledger.gh('issue', 'create', '-R', repo, '--title', ('Request: ' + re.sub(r'\s+', ' ', words))[:120],
                         '--body', ownerreq.issue_body(words), '--label', ownerreq.LABEL).strip().splitlines()[-1]
         req = ownerreq.Request(repo, {'number': int(url.rstrip('/').split('/')[-1]), 'title': words, 'body': ownerreq.issue_body(words)})
+    if file_only:
+        return {'ok': True, 'request': req.id, 'number': req.number, 'close': f'gh issue close {req.number} -R {repo} --comment "<report>"'}
     brief = Path(tempfile.mkstemp(prefix='request-', suffix='.md')[1])
     brief.write_text(ownerreq.brief(req, why))
     worker = config.worker_for('session')
@@ -456,14 +462,14 @@ def request_pass(asked, config) -> None:
     if dryrun.active():
         return
 
-    def status(d):
+    def status(req):
         try:
-            return workers.status_or_gone(ledger.WorkerRef(d, None, 'local', 'request', 'request'))
+            return workers.status_or_gone(ledger.WorkerRef(req.worker, None, req.machine, 'request', 'request'))
         except workers.OrcaError:
             return None
 
     def tell(req):
-        workers._orca(['orchestration', 'send', '--to', f'dispatch:{req.worker}', '--type', 'handoff', '--subject', f'{req.id} is still open',
+        workers._orca(['orchestration', 'send', *workers._env(req.machine), '--to', f'dispatch:{req.worker}', '--type', 'handoff', '--subject', f'{req.id} is still open',
                        '--body', f'You reported, but {req.id} is still open. Close it with your report (gh issue close {req.number} -R '
                        f'{req.repo} --comment "<report>"), or comment what is left.'])
 
@@ -2311,6 +2317,10 @@ def main(argv=None) -> int:
     ap_req.add_argument('words', help="the request, in the owner's words")
     ap_req.add_argument('--repo', required=True)
     ap_req.add_argument('--from', dest='origin', default='GOD chat')
+    ap_req.add_argument('--file-only', action='store_true', help='file the issue and print it; start no worker')
+    ap_req.add_argument('--mark', type=int, help='the issue number whose worker --worker started')
+    ap_req.add_argument('--worker')
+    ap_req.add_argument('--machine', default='local')
     sub.add_parser('requests', help='the open owner-request issues, one JSON line each')
     ap_rt = sub.add_parser('route', help="GOD's routing decision: send an idea to an open design session, or record a new one (ADR 0026)")
     ap_rt.add_argument('idea', help="the idea, in the owner's words")
@@ -2560,8 +2570,13 @@ def main(argv=None) -> int:
             kept.write_text(json.dumps({'at': time.time(), 'result': result}))
             print(json.dumps(result, indent=1))
             return 0
-        if args.cmd == 'request':
-            print(json.dumps(request_start(config, args.repo, args.words)))
+        if args.cmd == 'request':       # god work: --file-only files the issue, --mark records the worker it started (on its machine)
+            if args.mark:
+                ledger.gh('issue', 'comment', str(args.mark), '-R', args.repo, '--body',
+                          f'{ownerreq.marker(args.worker, args.machine)} Worker {args.worker} on {args.machine} is on it.')
+                print(json.dumps({'ok': True}))
+            else:
+                print(json.dumps(request_start(config, args.repo, args.words, file_only=args.file_only)))
             return 0
         if args.cmd == 'requests':
             for repo in config.repos:

@@ -32,7 +32,7 @@ class CheckAll(unittest.TestCase):
         def restart(req, why):
             self.started.append((req.id, why, requests.brief(req, why)))
             return 'ctx_00000000new1'
-        out = requests.check_all([('o/r', i) for i in issues], lambda d: status, restart, self.told.append,
+        out = requests.check_all([('o/r', i) for i in issues], lambda req: status, restart, self.told.append,
                              lambda req, text: self.said.append(text), now=NOW)
         return out
 

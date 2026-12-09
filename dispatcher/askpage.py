@@ -440,26 +440,33 @@ def _code_stamp() -> str:
 
 
 def ensure_server(state, argv: list, wait: float = 10.0) -> str:
-    """The base url of the ask server for this state dir; starts `argv` (the dispatcher's ask-serve) when none is alive."""
-    info = info_file(state)
+    """The base url of the ask server for this state dir; starts `argv` (the dispatcher's ask-serve) when none is alive. The info file
+    is kept, so ask-serve comes back on the same port and token and every posted link still works (items 353 and 373, 9 Dec 2026)."""
+    info, old = info_file(state), None
     if info.exists():
         got = json.loads(info.read_text() or '{}')
-        if _alive(got.get('pid')) and got.get('code') == _code_stamp():
+        old = got.get('pid')
+        if _alive(old) and got.get('code') == _code_stamp():
             return got['url']
-        if _alive(got.get('pid')):      # it runs older page code (owner, 5 Dec 2026: an old-look page after the style change): replace it
-            try:
-                os.kill(int(got['pid']), 15)
-            except OSError:
-                pass
-        info.unlink(missing_ok=True)
+        if _alive(old):      # it runs older page code (owner, 5 Dec 2026: an old-look page after the style change): replace it
+            os.kill(int(old), 15)
+            end = time.time() + 3
+            while _alive(old) and time.time() < end:     # its port is free before the new server takes it again
+                time.sleep(0.05)
     Path(state).mkdir(parents=True, exist_ok=True)
     subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     end = time.time() + wait
     while time.time() < end:
-        if info.exists():
-            return json.loads(info.read_text())['url']
+        got = json.loads(info.read_text() or '{}') if info.exists() else {}
+        if got.get('url') and got.get('pid') != old:
+            return got['url']
         time.sleep(0.05)
     raise RuntimeError('the ask page server did not start')
+
+
+def keep_server(state, argv: list) -> Optional[str]:
+    """The tick's keeper: a server that ran for this state dir and died comes back on its url; a state dir that never had one gets none."""
+    return ensure_server(state, argv) if info_file(state).exists() else None
 
 
 def url_for(state, ask: dict, argv: list) -> str:

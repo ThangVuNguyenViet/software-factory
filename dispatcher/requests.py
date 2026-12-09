@@ -9,13 +9,13 @@ import time
 LABEL = 'owner-request'
 RESTARTS = 2
 IDLE_MINUTES = 45
-MARK = re.compile(r'<!-- owner-request worker: (ctx_[0-9a-f]+) -->')
+MARK = re.compile(r'<!-- owner-request worker: (ctx_[0-9a-f]+)(?: on ([\w.-]+))? -->')
 TOLD, GAVE_UP = '<!-- owner-request: told -->', '<!-- owner-request: gave up -->'
 QUOTE = re.compile(r'(?s)^The owner asked, in his words:\n\n(.*?)\n\n---')
 
 
-def marker(dispatch: str) -> str:
-    return f'<!-- owner-request worker: {dispatch} -->'
+def marker(dispatch: str, machine: str = 'local') -> str:
+    return f'<!-- owner-request worker: {dispatch}' + ('' if machine == 'local' else f' on {machine}') + ' -->'
 
 
 def issue_body(words: str) -> str:
@@ -33,8 +33,9 @@ class Request:
         self.repo, self.number, self.title = repo, issue['number'], issue.get('title', '')
         self.id, self.words = f'{repo}#{self.number}', words_of(issue.get('body'))
         bodies = [c.get('body') or '' for c in issue.get('comments') or []]
-        self.workers = [m for b in bodies for m in MARK.findall(b)]
-        self.worker = self.workers[-1] if self.workers else None
+        found = [m for b in bodies for m in MARK.findall(b)]
+        self.workers = [d for d, _ in found]
+        self.worker, self.machine = (found[-1][0], found[-1][1] or 'local') if found else (None, 'local')
         self.told = any(TOLD in b and self.worker and self.worker in b for b in bodies)
         self.gave_up = any(GAVE_UP in b for b in bodies)
 
@@ -61,13 +62,13 @@ def is_lost(st, now: float) -> bool:
 
 def check_all(issues, status, restart, tell, say, now=None) -> list:
     """issues: (repo, issue) pairs; status(dispatch) -> workers.Status or None (Orca cannot say); restart(req, why) -> new dispatch;
-    tell(req) messages the worker; say(req, text) comments on the issue. One {'request', 'action'} per owner-request issue."""
+    tell(req) messages the worker; say(req, text) comments on the issue. status is asked with the Request (its worker and machine). One {'request', 'action'} per owner-request issue."""
     now, out = now or time.time(), []
     for repo, issue in issues:
         if LABEL not in [l.get('name') for l in issue.get('labels') or []]:
             continue
         req, action = Request(repo, issue), 'none'
-        st = status(req.worker) if req.worker and not req.gave_up else None
+        st = status(req) if req.worker and not req.gave_up else None
         if st is not None and st.state == 'succeeded' and not req.told:
             tell(req)
             say(req, f'{TOLD} Worker {req.worker} reported with this request still open: told to close it or say what is left.')
