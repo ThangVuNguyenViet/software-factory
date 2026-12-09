@@ -974,9 +974,8 @@ def start_pending(task, role, step, machine, config, state, patch_id=None, cold=
     """Pending first (it carries the chosen machine): a crash or a failed gh write after worker-start leaves "pending", never a
     second start. A start Orca refused waits before it runs again with the same inputs (dispatcher/starthold.py): never once a tick."""
     key = starthold.inputs(task, role, step, machine, host.running_code(host.code_root()))
-    why_held = starthold.held(task, key)
-    if why_held:
-        raise starthold.StartHeld(why_held)
+    if starthold.held(task, key):
+        raise starthold.StartHeld(starthold.held(task, key))
     task = ledger.record_worker(task, ledger.WorkerRef(ledger.PENDING, None, machine, role, step))
     try:
         ref = workers.start(task, role, step, config.worker_for(role), machine, config.runs.get(machine), state, cold, why)
@@ -985,8 +984,8 @@ def start_pending(task, role, step, machine, config, state, patch_id=None, cold=
         if not isinstance(err, workers.MachineDown):     # a machine that does not answer is its own wait (sf#731)
             ledger.record_artifacts(task, starthold.failed(task, key))
         raise
-    if starthold.cleared(task):
-        task = ledger.record_artifacts(task, starthold.cleared(task))
+    if task.artifacts.get(starthold.KEY):
+        task = ledger.record_artifacts(task, {starthold.KEY: None})
     ref = replace(ref, patch_id=patch_id)
     place.note_start(state, machine)       # counted against the machine's gate until its memory shows
     return ledger.record_worker(task, ref), ref
