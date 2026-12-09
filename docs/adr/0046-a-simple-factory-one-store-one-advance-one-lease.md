@@ -130,3 +130,9 @@ The owner saw 14% of the Claude limit used in a few hours. `bin/cost-ledger` on 
 1. **One job per worker.** A new job gets a fresh worker with a short brief. A running worker gets more only for a follow-up on its own job. A multi-step job ends its worker when a step lands; the next step starts fresh from the branch, the issue and a handoff note. This replaces "resume a cache-warm worker on the same repo" in ~/AGENTS.md.
 2. **A budget per owner request.** The dispatcher's per-task cap (`max_spend_usd: 60`, #652) also applies to owner requests, counted with cost-ledger. Past it, the request stops restarting and goes to Needs you with what it spent.
 3. **Fewer restarts.** The minute check nudges once and replaces only dead workers (round 4); a replacement starts fresh from the branch, never by resuming the old long session.
+
+### Refinement: when reusing a worker pays (owner, 9 Dec 2026: "okay agree")
+The owner asked whether reusing a warm worker had backfired. The cache lasts about 5 minutes. After that, the first turn rewrites the worker's whole context, about $2 for 300k, before any work. Every later turn also re-reads the old history. Measured on 9 Dec: a turn costs $0.05 under 100k of context and $0.11 at 300–400k, so size roughly doubles the price. The main driver is the number of turns, about 9,750 over the three machines. So:
+- Reuse a running worker only for a follow-up on its own job, best while it is still active. Anything else gets a fresh worker.
+- The minute check records turns and dollars per request (cost-ledger), so the kinds of job that use the most can be seen and cut.
+- Small changes get fewer reviewer and critic rounds.
