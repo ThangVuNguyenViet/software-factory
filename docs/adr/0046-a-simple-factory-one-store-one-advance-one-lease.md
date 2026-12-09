@@ -168,3 +168,9 @@ The owner then decided against splitting by session kind (9 Dec 2026: "no split.
 After the session audit of 9 Dec 2026 (181 sessions: 122 finished, 28 waiting on the owner with only 3 in Needs you, 4 stuck with nobody nudging them), the owner said "agree" to two things. GOD is the coordinator of every worker, and its extension relays in code, so no worker sits in a Run that nobody reads. The minute check is built next, and it must sort that audit (`~/tmp/session-audit/all.json`) the same way.
 
 The minute check runs as its own launchd job, not inside GOD's chat processes, and acts as GOD, the coordinator of every worker (owner, 9 Dec 2026: "okay agree"). It is plain code with no model, so the check costs no tokens. A model is paid only when the check wakes one: a nudge is one worker turn, a replacement is one fresh session. It nudges a worker once, and only when the facts say it is stuck.
+
+## Tokens before Orca features (owner, 10 Dec 2026: "If we use a feature of Orca that waste token unnecessarily while we can use deterministic code, we USE CODE. TOKEN SAVING PLEASE")
+"Embrace Orca" means using its state and commands: items, Needs you, worker-start, --retry-of, cleanup rules, mail. It does not mean using an Orca feature that runs a model when plain code can do the same job. So:
+- No Orca automations for routine work. Each run starts an agent.
+- Anything that reaches GOD's model and needs no judgement is handled in code in GOD's extension before the model sees it: a worker_done closes its item, a stopped or failed worker is restarted in place with --retry-of, and Orca notices that ask for no action are dropped.
+- A model runs only for the owner's words and for a worker's question that needs a decision.
