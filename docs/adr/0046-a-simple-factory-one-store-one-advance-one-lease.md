@@ -164,3 +164,5 @@ The case for it also ends here: workers are nudged within a minute of stopping (
 The extension is moved to `~/.pi/agent/extensions-disabled/` on both machines. Sessions started from now use 5 minutes. Correction to "Cutting Claude use": the earlier "the cache lasts about 5 minutes" was wrong while the 1-hour setting was on. Measured on the Mac on 9 Dec, the cache was warm after 5 to 15 minutes idle in 87% of turns, after 15 to 60 minutes in 61%, and after 60 minutes in none.
 
 The owner then decided against splitting by session kind (9 Dec 2026: "no split. KISS: 5m"). Every session on every machine uses the 5-minute cache, including his own chats. The 8 Dec study found the 1-hour cache cheaper only there (`~/tmp/god-cache-retro/results.md`).
+
+After the session audit of 9 Dec 2026 (181 sessions: 122 finished, 28 waiting on the owner with only 3 in Needs you, 4 stuck with nobody nudging them), the owner said "agree" to two things. GOD is the coordinator of every worker, and its extension relays in code, so no worker sits in a Run that nobody reads. The minute check is built next, and it must sort that audit (`~/tmp/session-audit/all.json`) the same way.
