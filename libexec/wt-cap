@@ -41,7 +41,9 @@ WT_CAP_GH replaces the gh binary (tests). Exit 0 always except 2 when DIR is not
 import argparse
 import json
 import os
+import glob
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -56,6 +58,27 @@ CLOSED_LEFTOVERS = ('uncommitted files, PR merged', 'uncommitted files, task clo
 CRITIC_NAME = re.compile(r'^critic-(?P<pr>\d+)-(?P<sha>[0-9a-f]{7,40})$')
 CRITIC_DONE = 'critic of a finished PR'
 ORPHAN_DAYS = 7.0
+# Orca's CLI under WSL (my-pc): Orca ships it as orca-ide in the Windows profile, on PATH only inside an Orca terminal, never under the
+# dispatcher's ssh; there it lists worktrees as \\wsl.localhost\<distro>\home\... Before 9 Dec 2026 wt-cap called a bare `orca` there,
+# so no worktree list (orphans never judged) and every removal crashed on FileNotFoundError: my-pc's finished chats stayed in done.
+WSL_ORCA_CLI = '/mnt/c/Users/*/AppData/Roaming/orca/wsl-managed-cli/*/orca-ide'
+
+
+def orca_cli():
+    """The Orca CLI to run: WT_CAP_ORCA, else `orca` or `orca-ide` on PATH, else the newest WSL-managed orca-ide (WT_CAP_WSL_ORCA)."""
+    if os.environ.get('WT_CAP_ORCA'):
+        return os.environ['WT_CAP_ORCA']
+    found = shutil.which('orca') or shutil.which('orca-ide')
+    if found:
+        return found
+    managed = sorted(glob.glob(os.environ.get('WT_CAP_WSL_ORCA', WSL_ORCA_CLI)), key=os.path.getmtime)
+    return managed[-1] if managed else 'orca'
+
+
+def local_path(path):
+    r"""A path as Orca prints it, made this machine's: \\wsl.localhost\<distro>\home\x and \\wsl$\<distro>\home\x are /home/x."""
+    m = re.match(r'^[\\/]{2}(?:wsl\.localhost|wsl\$)[\\/][^\\/]+(?P<rest>([\\/].*)?)$', path or '', re.I)
+    return (m.group('rest').replace('\\', '/') or '/') if m else path
 
 
 def git(cwd, *args):
@@ -217,7 +240,7 @@ def orca_show(selector, environment=None):
     """(path, branch, 'owner/name' or None) of the workspace Orca resolves SELECTOR to, on this machine or `environment`; None when Orca
     says nothing matches (selector_not_found: then `orca worktree rm` removes nothing either). Raises CannotTell on any other answer."""
     try:
-        done = subprocess.run([os.environ.get('WT_CAP_ORCA', 'orca'), 'worktree', 'show', '--worktree', selector, '--json',
+        done = subprocess.run([orca_cli(), 'worktree', 'show', '--worktree', selector, '--json',
                                *(['--environment', environment] if environment else [])], capture_output=True, text=True, check=False, timeout=60)
     except subprocess.TimeoutExpired:
         raise CannotTell('orca worktree show timed out') from None
@@ -235,7 +258,7 @@ def orca_show(selector, environment=None):
         reason = error.get('message') or error.get('code') if isinstance(error, dict) else None
         raise CannotTell(f'orca worktree show failed (exit {done.returncode}{": " + str(reason) if reason else ""})')
     project = str(wt.get('projectId') or '')
-    return wt['path'], str(wt.get('branch') or '').removeprefix('refs/heads/'), project.split(':', 1)[1] if project.startswith('github:') else None
+    return local_path(wt['path']), str(wt.get('branch') or '').removeprefix('refs/heads/'), project.split(':', 1)[1] if project.startswith('github:') else None
 
 
 def open_task(selector, environment=None):
@@ -285,7 +308,7 @@ def orca_paths(main):
     """The real paths of every worktree `orca worktree list` names, or (None, why) when the list cannot be trusted to name them all:
     Orca failed or gave no JSON, the list was cut short, this machine's host was left out, or it does not name the main checkout."""
     try:
-        done = subprocess.run([os.environ.get('WT_CAP_ORCA', 'orca'), 'worktree', 'list', '--json', '--limit', '100000'],
+        done = subprocess.run([orca_cli(), 'worktree', 'list', '--json', '--limit', '100000'],
                               capture_output=True, text=True, check=False, timeout=60)
         result = json.loads(done.stdout).get('result') or {} if done.returncode == 0 else None
         rows = result.get('worktrees') if isinstance(result, dict) else None
@@ -295,7 +318,7 @@ def orca_paths(main):
         return None, 'orca worktree list gave no answer'
     if result.get('truncated') or 'local' in ((result.get('hostScope') or {}).get('omittedHostIds') or []):
         return None, 'orca worktree list is cut short'
-    paths = {os.path.realpath(r['path']) for r in rows if isinstance(r, dict) and r.get('path')}
+    paths = {os.path.realpath(local_path(r['path'])) for r in rows if isinstance(r, dict) and r.get('path')}
     if os.path.realpath(main) not in paths:
         return None, 'Orca does not list the main checkout'
     return paths, None
@@ -344,9 +367,12 @@ def leftover_name(path, branch):
 def remove(repo, path, branch, force, orca):
     """Delete one judged worktree, through Orca when `orca` (its sessions go with it), else git; (deleted, line to print)."""
     if orca:    # the session goes with the worktree (owner, 4 Dec: clean both as soon as the work is merged)
-        done = subprocess.run([os.environ.get('WT_CAP_ORCA', 'orca'), 'worktree', 'rm', '--worktree', f'path:{path}', *(['--force'] if force else [])],
-                              capture_output=True, text=True, check=False)
-        if done.returncode == 0 and not os.path.exists(path):
+        try:
+            done = subprocess.run([orca_cli(), 'worktree', 'rm', '--worktree', f'path:{path}', *(['--force'] if force else [])],
+                                  capture_output=True, text=True, check=False, timeout=120)
+        except (OSError, subprocess.TimeoutExpired):
+            done = None     # no Orca CLI here: git removes it, and the session is left for the next run that finds one
+        if done is not None and done.returncode == 0 and not os.path.exists(path):
             return True, f'deleted {path} ({branch}) and its Orca session'
     done = git(repo, 'worktree', 'remove', *(['--force'] if force else []), path)  # a dirty tree only after its leftovers are saved
     if done.returncode:

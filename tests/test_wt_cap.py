@@ -500,6 +500,70 @@ class Orphans(Fixture):
         self.assertFalse(keep.exists())
 
 
+class WslOrca(Fixture):
+    """my-pc (WSL, 9 Dec 2026): no `orca` on the ssh PATH, only Orca's managed orca-ide in the Windows profile, and Orca lists worktrees
+    as \\\\wsl.localhost\\<distro>\\home\\... wt-cap called `orca`: every removal crashed and no orphan was judged, so chats stayed done."""
+    CAPTURED, orphan, age = Orphans.CAPTURED, Orphans.orphan, Orphans.age
+
+    def bare_env(self, **more):
+        """An ssh-like environment: git and the fakes only, no Orca CLI on PATH, WT_CAP_WSL_ORCA where the managed CLI is looked for."""
+        bin_ = Path(self.tmp.name) / 'bin'
+        bin_.mkdir(exist_ok=True)
+        if not (bin_ / 'git').exists():
+            (bin_ / 'git').symlink_to(shutil.which('git'))
+        env = {k: v for k, v in self.env(**more).items() if k != 'WT_CAP_ORCA'}
+        env['PATH'] = f'{bin_}:/usr/bin:/bin'
+        env.setdefault('WT_CAP_WSL_ORCA', str(Path(self.tmp.name) / 'nowhere' / '*' / 'orca-ide'))
+        return env
+
+    def managed_cli(self, script):
+        cli = Path(self.tmp.name) / 'Roaming' / 'orca' / 'wsl-managed-cli' / 'abc123' / 'orca-ide'
+        cli.parent.mkdir(parents=True)
+        cli.write_text(script)
+        cli.chmod(0o755)
+        return str(Path(self.tmp.name) / 'Roaming' / 'orca' / 'wsl-managed-cli' / '*' / 'orca-ide')
+
+    @staticmethod
+    def unc(p):
+        return '\\\\wsl.localhost\\Ubuntu-24.04' + str(p).replace('/', '\\')
+
+    def run_bare(self, *args, **env):
+        return subprocess.run([sys.executable, str(WT_CAP), '--repo', str(self.repo), '--orca', *args], capture_output=True, text=True,
+                              env=self.bare_env(**env))
+
+    def test_with_no_orca_on_path_the_managed_orca_ide_removes_the_worktree_and_its_session(self):
+        p = self.worktree('done')
+        log = Path(self.tmp.name) / 'log'
+        where = self.managed_cli(f'#!/bin/sh\n[ "$2" = rm ] || exit 1\necho "$@" > "{log}"\ngit -C "{self.repo}" worktree remove "${{4#path:}}"\n')
+        out = self.run_bare(merged='done', WT_CAP_WSL_ORCA=where).stdout
+        self.assertIn(f'deleted {p} (done) and its Orca session', out)
+        self.assertIn(f'worktree rm --worktree path:{p}', log.read_text())
+
+    def test_with_no_orca_cli_at_all_git_removes_the_worktree_and_the_run_does_not_crash(self):
+        p = self.worktree('done')
+        done = self.run_bare(merged='done')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn('Traceback', done.stderr)
+        self.assertIn(f'deleted {p} (done)', done.stdout)
+        self.assertFalse(p.exists())
+
+    def test_wsl_paths_in_orcas_list_name_the_main_checkout_so_orphans_are_judged(self):
+        listed, orphan = self.orphan('listed'), self.orphan('orphan')
+        self.age(listed, 8)
+        self.age(orphan, 8)
+        listing = Path(self.tmp.name) / 'unc.json'
+        answer = json.loads(json.dumps(self.CAPTURED))
+        row = answer['result']['worktrees'][0]
+        answer['result']['worktrees'] = [dict(row, path=self.unc(x)) for x in (self.repo, listed)]
+        answer['result']['totalCount'] = 2
+        listing.write_text(json.dumps(answer))
+        where = self.managed_cli(f'#!/bin/sh\n[ "$2" = list ] && cat "{listing}" && exit 0\nexit 1\n')
+        out = self.run_bare('--save-leftovers', str(Path(self.tmp.name) / 'keep'), WT_CAP_WSL_ORCA=where).stdout
+        self.assertNotIn('orphans not judged', out)
+        self.assertFalse(orphan.exists(), out)
+        self.assertTrue(listed.exists(), out)
+
+
 class DispatcherHolds(unittest.TestCase):
     """dispatcher/wtcap.py: the tick hands wt-cap what waits on the owner, on the Mac as its state folder, elsewhere as task ids."""
 
