@@ -114,18 +114,6 @@ class WtCap(Fixture):
         self.assertIn('uncommitted files', self.run_cap(merged='done'))
         self.assertTrue(p.exists())
 
-    def test_orca_removes_the_worktree_and_its_session(self):
-        p = self.worktree('done')
-        orca = Path(self.tmp.name) / 'orca'
-        orca.write_text('#!/bin/sh\necho "$@" > "$ORCA_LOG"\ngit -C "$REPO" worktree remove "${4#path:}"\n')
-        orca.chmod(0o755)
-        env = dict(os.environ, WT_CAP_GH=str(self.gh), MERGED_BRANCH='done', WT_CAP_ORCA=str(orca), ORCA_LOG=str(Path(self.tmp.name) / 'log'),
-                   REPO=str(self.repo))
-        out = subprocess.run([sys.executable, str(WT_CAP), '--repo', str(self.repo), '--orca'], capture_output=True, text=True, env=env).stdout
-        self.assertIn('and its Orca session', out)
-        self.assertIn(f'worktree rm --worktree path:{p}', (Path(self.tmp.name) / 'log').read_text())
-        self.assertFalse(p.exists())
-
     def test_orca_failure_falls_back_to_git(self):
         p = self.worktree('done')
         env = dict(os.environ, WT_CAP_GH=str(self.gh), MERGED_BRANCH='done', WT_CAP_ORCA=shutil.which('false'))

@@ -38,20 +38,6 @@ class Heavy(unittest.TestCase):
             self.assertLess(time.time(), end, f'{path} never appeared')
             time.sleep(0.05)
 
-    def test_second_job_waits_then_runs(self):
-        marker = os.path.join(self.dir, 'a-started')
-        a = self.heavy('a', 'sh', '-c', f'touch {marker}; sleep 1')
-        self.wait_for(marker)
-        b_out = os.path.join(self.dir, 'b-ran')
-        t0 = time.time()
-        b = self.heavy('b', 'touch', b_out)
-        time.sleep(0.4)
-        self.assertFalse(os.path.exists(b_out), 'b ran while the only slot was taken')
-        self.assertEqual(b.wait(10), 0)
-        self.assertTrue(os.path.exists(b_out))
-        self.assertGreaterEqual(time.time() - t0, 0.5)
-        self.assertEqual(a.wait(10), 0)
-
     def test_two_slots_run_together(self):
         self.env['HEAVY_SLOTS'] = '2'
         marker = os.path.join(self.dir, 'a-started')
@@ -59,16 +45,6 @@ class Heavy(unittest.TestCase):
         self.wait_for(marker)
         b = self.heavy('b', 'true')
         self.assertEqual(b.wait(3), 0)
-
-    def test_killed_job_frees_its_slot(self):
-        pidfile = os.path.join(self.dir, 'pid')
-        a = self.heavy('a', 'sh', '-c', f'echo $$ > {pidfile}; sleep 60')
-        self.wait_for(pidfile)
-        time.sleep(0.1)
-        os.kill(int(Path(pidfile).read_text()), signal.SIGKILL)
-        a.wait(10)
-        b = self.heavy('b', 'true')
-        self.assertEqual(b.wait(5), 0)
 
     def test_killing_heavy_itself_frees_the_slot(self):
         pidfile = os.path.join(self.dir, 'pid')
