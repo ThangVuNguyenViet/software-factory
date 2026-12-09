@@ -249,7 +249,7 @@ def add_review_page(state, repo: str, pr: int, head: str, title: str, page_dir, 
     link = session / 'review'
     link.unlink(missing_ok=True)
     link.symlink_to(page_dir.resolve())
-    return add_page(state, key, f'Merge {name} PR #{pr} at {head[:7]}', 'Merge, Send back or Hold', f'{PAGES}/page/{key}/', str(session))
+    return add_page(state, key, f'Merge {name} PR #{pr} at {head[:7]}', 'Merge, Send back or Hold', f"{os.environ.get('FACTORY_PAGES') or 'http://localhost:8765'}/page/{key}/", str(session))
 
 
 def open_pages(state) -> list:
