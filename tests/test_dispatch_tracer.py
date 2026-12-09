@@ -135,9 +135,11 @@ db = json.load(open(state))
 args = sys.argv[1:]
 db['calls'].append(['orca'] + args)
 o = db.setdefault('orca', {'bound': {}, 'workers': {}, 'screens': {}})
-caller = os.environ.get('FAKE_CALLER', 'chat-1')
 def flag(name):
     return args[args.index(name) + 1] if name in args else None
+caller = flag('--from') or os.environ.get('FAKE_CALLER', 'chat-1')
+for run, handle in o.get('coordinators', {}).items():     # a Run's coordinator is bound to it (run-show coordinator_handle)
+    o['bound'].setdefault(handle, run)
 def save():
     json.dump(db, open(state, 'w'))
 cmd = args[:2]
@@ -164,6 +166,9 @@ elif cmd == ['orchestration', 'worker-show']:
     if flag('--environment') and flag('--dispatch') in o.get('vm_workers', {}):     # the VM's own record: its own Run number (sf#897)
         print(json.dumps({'ok': True, 'result': o['vm_workers'][flag('--dispatch')]})); sys.exit(0)
     print(json.dumps({'ok': True, 'result': o['workers'].get(flag('--dispatch'), {'liveness': 'live', 'stage': 'input_accepted', 'terminal': 'term_x'})}))
+elif cmd == ['orchestration', 'run-show']:
+    save()
+    print(json.dumps({'ok': True, 'result': {'run': {'id': flag('--id'), 'coordinator_handle': o.get('coordinators', {}).get(flag('--id'))}}}))
 elif cmd == ['orchestration', 'run-use']:
     if flag('--environment'):
         save()

@@ -35,9 +35,6 @@ class Trust(unittest.TestCase):
         self.assertEqual(trust.offers(self.state), [])
         trust.count(self.state, 'a/b', 'tests-only', True, 'a/b#9')
         self.assertEqual([(r, k) for r, k, _ in trust.offers(self.state)], [('a/b', 'tests-only')])
-        self.assertIn('Skip the review page for a/b tests-only PRs and merge after CI?', trust.offer_question('a/b', 'tests-only'))
-        trust.mark_offered(self.state, 'a/b', 'tests-only')
-        self.assertEqual(trust.offers(self.state), [])                       # asked once
         self.assertFalse(trust.skips(self.state, 'a/b', 'tests-only'))      # only his Skip it turns it on
         trust.answer(self.state, 'a/b', 'tests-only', 'Skip it (recommended)')
         self.assertTrue(trust.skips(self.state, 'a/b', 'tests-only'))
@@ -47,7 +44,6 @@ class Trust(unittest.TestCase):
     def test_ask_again_after_20_and_a_send_back_resets(self):
         for n in range(10):
             trust.count(self.state, 'a/b', 'config', True, f'a/b#{n}')
-        trust.mark_offered(self.state, 'a/b', 'config')
         trust.answer(self.state, 'a/b', 'config', 'Ask again after 20')
         for n in range(9):
             trust.count(self.state, 'a/b', 'config', True, f'a/b#x{n}')

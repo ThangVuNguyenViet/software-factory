@@ -364,11 +364,6 @@ def current(state: Path) -> list:
     return out
 
 
-class _Task:
-    def __init__(self, repo: str, number):
-        self.repo, self.number = repo, number
-
-
 def ensure(state: Path, task, page: Path, head: str, hook: list, prepare: Optional[Callable[[Path], None]] = None) -> str:
     """The url of this task's review session at this head on the one page server. The session is made (kept when it exists at this
     head and page), its on-send hook set (`hook` + the session folder) and `prepare` run on it (the Open in Orca terminal); a new head

@@ -101,8 +101,6 @@ class Pages(unittest.TestCase):
         data = askpage.waiting(self.state)
         self.assertEqual(len(data['items']), 2)
         self.assertEqual([i['key'] for i in data['long']], [a['id']])
-        self.assertIn('Not answered after an hour', askpage.render_list(data))
-        self.assertIn('Nothing is waiting', askpage.render_list({'items': [], 'long': []}))
 
     def test_attend_opens_each_ask_once_and_the_list_once_a_day(self):
         self.ask()

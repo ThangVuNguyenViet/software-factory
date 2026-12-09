@@ -97,13 +97,13 @@ def start(config, state: Path, request: str, repo: str, machine: str = 'local', 
 
 
 def open_page(state: Path, session_id: str, url: str) -> dict:
-    """The session's page opens in the owner's Chrome (through a tunnel when the worker is on another machine)."""
+    """The session's page opens in the owner's Chrome."""
     row = find(state, session_id)
     if row is None:
         return {'ok': False, 'error': f'no session {session_id} in {log_path(state)}'}
     who = SimpleNamespace(repo=f'session/{session_id}', number=0, machine=row.get('machine', 'local'))
     try:
-        opened = focus.focus(state, who, 'session', url, row.get('machine'))
+        opened = focus.focus(state, who, 'session', url)
     except focus.FocusError as err:
         return {'ok': False, 'error': str(err)[:300]}
     with log_path(state).open('a') as f:

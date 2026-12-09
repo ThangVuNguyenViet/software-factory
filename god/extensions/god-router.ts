@@ -60,7 +60,7 @@ export function watchNeedsYou(log: (line: string) => void, sync = () => syncNeed
     }
   }
   const soon = () => { if (!timer) { timer = setTimeout(go, SETTLE_MS); timer.unref?.() } }   // never keeps a process alive on its own
-  const WATCHED = new Set(["waiting.json", "owner-pages.json", "task-links.json", "task-events.json"])   // task-links: sf#786; task-events: sf#818
+  const WATCHED = new Set(["waiting.json", "owner-pages.json", "task-links.json", "task-events.json", "page-sends.json"])   // task-links: sf#786; task-events: sf#818
   const watchers = []
   try { watchers.push(watch(HOME, (_e, name) => { if (name && WATCHED.has(String(name))) soon() })) } catch {}
   const asks = join(HOME, "asks")

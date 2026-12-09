@@ -119,9 +119,13 @@ def main(argv=None) -> int:
         label = 'com.software-factory.pages'
         plist = Path.home() / 'Library' / 'LaunchAgents' / f'{label}.plist'
         logs = Path.home() / '.orca' / 'bots' / 'god' / 'pages.log'
-        plist.write_bytes(plistlib.dumps({'Label': label, 'ProgramArguments': [sys.executable, str(Path(__file__).resolve()), 'serve',
+        # the main checkout, never a worker's worktree: a worktree removed or swept took the live server with it (owner, 9 Dec 2026)
+        common = subprocess.run(['git', '-C', str(ROOT), 'rev-parse', '--path-format=absolute', '--git-common-dir'], capture_output=True,
+                                text=True).stdout.strip()
+        main = Path(common).parent if common else ROOT
+        plist.write_bytes(plistlib.dumps({'Label': label, 'ProgramArguments': [sys.executable, str(main / 'bin' / 'factory'), 'serve',
                                                                                  '--port', str(a.port)],
-                                          'RunAtLoad': True, 'KeepAlive': True, 'WorkingDirectory': str(ROOT),
+                                          'RunAtLoad': True, 'KeepAlive': True, 'WorkingDirectory': str(main),
                                           'StandardOutPath': str(logs), 'StandardErrorPath': str(logs),
                                           'EnvironmentVariables': {'PATH': '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin'}}))
         domain = f'gui/{os.getuid()}'

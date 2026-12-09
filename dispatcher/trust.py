@@ -80,12 +80,6 @@ def offers(state) -> List[tuple]:
             if kind not in NEVER and not r['skip'] and not r['offered'] and r['clean'] >= r['offer_at']]
 
 
-def mark_offered(state, repo: str, kind: str) -> None:
-    data = load(state)
-    row(data, repo, kind)['offered'] = True
-    save(state, data)
-
-
 def answer(state, repo: str, kind: str, label: str) -> None:
     """The owner's answer on the offer: Skip it / Keep reviewing / Ask again after 20."""
     data = load(state)
@@ -99,10 +93,6 @@ def answer(state, repo: str, kind: str, label: str) -> None:
 
 def skips(state, repo: str, kind: str) -> bool:
     return kind not in NEVER and bool(load(state).get(repo, {}).get(kind, {}).get('skip'))
-
-
-def offer_question(repo: str, kind: str) -> str:
-    return f'Skip the review page for {repo} {kind} PRs and merge after CI?'
 
 
 OPTIONS = ['Skip it (recommended) | the next ' + '{kind} PRs merge after CI; each is listed for a day with Revert',

@@ -54,7 +54,6 @@ def enable(log: Path) -> None:
     merge.run = lambda repo, number, screens=False: ((screens and would(f'ui_baseline.py promote --repo {repo} --pr {number}')) or
                                                      would(' '.join(merge.command(repo, number))) or {'head': None, 'note': None})
     pages.fetch = lambda repo, number, remote, host=pages.VM_HOST: (would(f'rsync {host}:{remote}') or str(pages.mac_path(repo, number)))
-    focus.focus = lambda state, task, kind, url, remote=None: (would(f'open {url}') or None)
-    focus.close = lambda state, task, host=focus.VM_HOST: (would(f'close tunnel for {task.id}') or False)
+    focus.focus = lambda state, task, kind, url: (would(f'open {url}') or None)
     reviewsession.ensure = lambda state, task, page, head, hook, prepare=None: (would(f'serve {page}') or 'http://localhost:0/')
     reviewsession.stop = lambda state, task: (would(f'stop review server for {task.id}') or False)

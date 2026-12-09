@@ -18,12 +18,6 @@ MAIL_START = re.compile(r'^─+\s*From:\s*\S.*\([a-z_]+\)\s*─*\s*$', re.M)    
 TRAILER = re.compile(r'^\[Agent mail\.', re.M)                                  # Orca's note after the last mail: not a mail
 
 
-def split_mail(text: str) -> list:
-    """One Orca delivery -> its mails, in order (sf#656): each runs from its header line to the line before the next. Orca's trailing
-    note is dropped; text before the first header stays with the first mail. Text with no header (a nudge, the owner's words) is one piece."""
-    return split_delivery(text)[0]
-
-
 def split_delivery(text: str) -> tuple:
     """split_mail's mails and Orca's trailing `[Agent mail. ...]` note apart ('' when there is none), so the mails left for GOD's model
     can be handed on with the note that tells it how to answer them (sf#655)."""
@@ -62,6 +56,3 @@ def _items(state: Path) -> dict:
     path = state / 'items.json'
     return json.loads(path.read_text()) if path.exists() else {}
 
-
-def _save_items(state: Path, items: dict):
-    (state / 'items.json').write_text(json.dumps(items, indent=1, sort_keys=True) + '\n')

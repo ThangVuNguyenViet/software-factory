@@ -223,6 +223,8 @@ def tick(config, state: Path) -> int:
     except BlockingIOError:
         print(json.dumps({'action': 'wait', 'why': 'another tick is running'}), flush=True)
         return 0
+    global TICKING
+    TICKING = True      # a click this tick handles (handle_clicks) is carried on by the tick itself
     code = 0
     now = time.time()
     if not dryrun.active():
@@ -981,6 +983,8 @@ def end_trackers(tasks, parents) -> None:
 
 
 MERGED_NOW = set()      # repos a PR merged into this tick: the next approved merge there waits for the next tick (ADR 0035)
+TICKING = False         # this process holds the tick's lock
+CLICK = False           # advance_now: a page click carries its task on; starting or resuming a worker stays the loop's
 STOPPED_NOW = set()     # tasks this tick stopped itself (the list read at the start of the tick does not show the label yet)
 WAITING = []        # the gate pages (grill, merge) that wait on the owner this tick, for the waiting-list page (#605)
 
@@ -1347,18 +1351,15 @@ def page_event(config, state: Path, session: Path, wait: bool = True, who=None) 
         who = {'kind': 'ask', 'ask': session.name}
     if who.get('kind') == 'review':
         task = SimpleNamespace(repo=who['task'].partition('#')[0], number=who['task'].partition('#')[2])
-        reviewsession.handle_pending(session, thread_file(state, task),
-                                     lambda choice, note: answer_review(config, state, who['task'], who['head'], choice, note),
-                                     lambda anchor, text: comment_on_review(config, state, who['task'], anchor, text), wait=wait)
+        if reviewsession.handle_pending(session, thread_file(state, task),
+                                        lambda choice, note: answer_review(config, state, who['task'], who['head'], choice, note),
+                                        lambda anchor, text: comment_on_review(config, state, who['task'], anchor, text), wait=wait):
+            askpage.drop_waiting(state, f'merge:{who["task"]}')     # answered: Needs you moves now (GOD's watch of waiting.json)
         return 0
     if who.get('kind') == 'ask':
         ask = askpage.load(state, who.get('ask') or '')
-        if ask is not None and not host.in_orca():
-            # the page server's hook has no live Orca terminal: a message to the worker is refused (stable_pane_required), so the loop,
-            # inside its terminal, carries the answer out within seconds (sf#807). Item 353, 9 Dec 2026: the hook posted the answer on the
-            # issue, the send failed, the tick closed the ask as answered elsewhere and the worker never heard the owner's answer.
-            host.wake(Path(state))
-            return 0
+        # carried out here, in the click's own request, never handed to the loop (owner, 9 Dec 2026: Go on carehub#1357 and #1358 sat
+        # 20 minutes); his words reach the worker from its Run's coordinator, or the issue (deliver)
         if ask is not None:
             askgrill.pump(state, ask, lambda i, l, t: answer_ask(config, state, i, l, t), wait=wait,
                           on_comment=lambda a, t: comment_on_ask(config, state, a, t))
@@ -1402,6 +1403,39 @@ def updating_with_main(task) -> bool:
     return task.step in ('build', 'verify') and len(move) == 3 and move[0] == 'merge-gate' and move[2].startswith(ledger.CONFLICT_NOTE)
 
 
+def advance_now(config, state: Path, task_id: str) -> str:
+    """The Merge click carried out in its own request (owner, 9 Dec 2026: no wake, no tick): this one task takes its next step now,
+    under the tick's lock so the loop never acts on it at the same time. Only GitHub writes; a worker to start or tell is the loop's.
+    Returns the page's line."""
+    global CLICK
+    if TICKING:
+        return 'Merging.'
+    lock = open(Path(state) / 'tick.lock', 'w')
+    for _ in range(120):            # a running tick ends within a minute or two; then this click goes on
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            time.sleep(1)
+    else:
+        return 'Merge recorded; the tick that is running now merges it.'
+    CLICK = True
+    try:
+        tasks = ledger.load([task_id.partition('#')[0]], config)
+        task = next((t for t in tasks if t.id == task_id), None)
+        TASK_ACTIONS.pop(task_id, None)
+        if task is not None:
+            tick_task(task, config, state, tasks)
+        done = find_task(config, task_id)
+        return 'Merged.' if done is None or done.step == 'done' else 'Merge recorded; ' + (
+            '; '.join(w for a, w in TASK_ACTIONS.get(task_id, []) if a == 'wait') or 'it merges when it can.')
+    except Exception as err:     # noqa: BLE001 -- his Merge is recorded on the issue; the tick carries it out if this could not
+        return f'Merge recorded; not merged yet: {type(err).__name__}: {err}'[:300]
+    finally:
+        CLICK = False
+        lock.close()
+
+
 def answer_review(config, state: Path, task_id: str, head: str, choice: str, note: str) -> dict:
     """A button on the review page. Merge merges the PR as it is when it merges, never pinned to a head (owner, 7 Dec 2026); no model call."""
     if note:
@@ -1423,8 +1457,7 @@ def answer_review(config, state: Path, task_id: str, head: str, choice: str, not
         if choice == 'merge':
             if 'merge' not in task.approvals:       # a click handled again after a crash records nothing twice (#717)
                 ledger.record_approval(task, 'merge', 'Merge (review page)', 'owner', config)
-            tick_now(config, state)     # sf#807: the page server is outside Orca; it wakes the loop, which merges within seconds
-            return {'ok': True, 'message': 'Merging.'}
+            return {'ok': True, 'message': advance_now(config, state, task.id)}
         if choice == 'send-back':
             return send_back(config, state, task, note)
         ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', 'Owner answered "Hold".')
@@ -1481,21 +1514,19 @@ def send_back(config, state: Path, task, note: str):
         if task.step != step.rework:
             task = ledger.move(task, step.rework, SENT_BACK_NOTE, config)
         told = primary_ref(task)
-        if told is not None and not god:
+        if told is not None and god == askpage.SENT_TO_WORKER:
             ledger.record_sent(task, told, step.rework)     # the note above is this round's message
     return {'ok': True, 'message': f'Sent back. {god}'.strip()}
 
 
 def deliver(ref, task, subject: str, body: Path):
-    """The owner's Send goes to the worker; with none, or a send Orca refuses, to GOD (owner, 8 Dec 2026). Returns (task, '' or GOD's line
-    for the page); the task carries a healed bind (send_to, ADR 0045). Raises OrcaError only when GOD's send fails too."""
-    if ref is not None:
-        try:
-            return send_to(task, ref, subject[:140], body), ''
-        except workers.OrcaError:
-            pass
-    workers.to_god(task.id, body)
-    return task, askpage.SENT_TO_GOD
+    """The owner's words from a page, in the click's own request (owner, 9 Dec 2026): an Orca message to the live worker from the
+    coordinator of its Run (workers.owner_words); with no live worker, or a send Orca refuses, a comment on the issue that the next
+    worker answers first. Returns (task, the page's line saying where they went). Raises GhError only when the comment fails too."""
+    if ref is not None and workers.owner_words(ref.dispatch, subject, body):
+        return task, askpage.SENT_TO_WORKER
+    ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'{askpage.NEXT_WORKER_FIRST}\n\n{body.read_text()}')
+    return task, askpage.ON_THE_ISSUE
 
 
 def thread_file(state: Path, task) -> Path:
@@ -1524,8 +1555,7 @@ def comment_on_review(config, state: Path, task_id: str, anchor: str, text: str)
     except workers.OrcaError as err:
         return {'ok': False, 'error': str(err)[:300]}
     reviewsession.thread_add(thread, 'owner', text, anchor)       # kept only once the send worked (#597): a failed send is not in the thread
-    if god:
-        reviewsession.thread_add(thread, 'dispatcher', god)
+    reviewsession.thread_add(thread, 'dispatcher', god)            # where his words went
     return {'ok': True}
 
 
@@ -1549,19 +1579,6 @@ def item_reply(config, state: Path, task, text: str) -> dict:
     return {'ok': True}
 
 
-def open_worker(config, task_id: str) -> dict:
-    repo, _, _ = task_id.partition('#')
-    task = next((t for t in ledger.load([repo], config) if t.id == task_id), None)
-    ref = primary_ref(task) if task else None
-    if ref is None:
-        return {'ok': False, 'error': 'No worker to open.'}
-    try:
-        workers.open_thread(ref)
-    except workers.OrcaError as err:
-        return {'ok': False, 'error': str(err)[:300]}
-    return {'ok': True, 'message': 'Opened in Orca.'}
-
-
 def open_for_owner(task, gate, state: Path):
     """ADR 0021: the page is ready, so it opens on the Mac at once, once per url. A failed open is said and tried again next tick.
     Returns the page's url (opened now or before; None without a page), for the waiting list, and whether it opened now."""
@@ -1572,7 +1589,9 @@ def open_for_owner(task, gate, state: Path):
     url = None
     try:
         url = served_url(task, page, state) if gate == 'merge' else focus.page_url(page) if gate == 'prototype' else page
-        opened = focus.focus(state, task, gate, url, task.machine if gate in ('grill', 'prototype') else None)
+        if gate == 'grill' and (task.machine or 'local') != 'local':     # the Mac page server serves it from its session (no tunnel)
+            url = f'{askpage.PAGES}/w/{task.repo}/{task.number}/grill/'
+        opened = focus.focus(state, task, gate, url)
     except focus.FocusError as err:
         # #764: the page still waits on the owner while its machine does not answer; it stays listed (marked unreachable) at the url
         # it was opened at, so the page keeper keeps trying it and Needs you keeps its item (7 Dec 2026: 14 brother-vm pages dropped)
@@ -1705,7 +1724,6 @@ def adopt_hand_merge(task, done: dict, config, state, tasks) -> int:
     task = ledger.finish(task, note)
     design_build(task, tasks)
     needsyou.note(state, task.id, f'merged:{task.artifacts.get("pr")}', f'Merged PR #{task.artifacts.get("pr")} by hand.')    # sf#818
-    focus.close(state, task)
     reviewsession.stop(state, task)
     say(task, 'merge', head=task.head, via='hand')
     send_sdlc(task, config, state)
@@ -1796,7 +1814,7 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
         failed(task, fixes.stuck(primary.role, primary.machine), prompt, primary, config, state, quiet=True)
         return 0
     over_spend = bool(config.max_spend_usd) and task.spend_usd >= config.max_spend_usd     # #652's spend cap, like the rework cap
-    if not (task.stopped or task.held or over_spend) and len(task.returns) < config.max_rework:    # at a cap next_action stops it for the owner
+    if not (task.stopped or task.held or over_spend or CLICK) and len(task.returns) < config.max_rework:    # at a cap next_action stops it for the owner
         kind = resume.lost(task, config, rows, workers.status_or_gone)
         if kind:
             return resume_lost(task, kind, config, state)
@@ -1858,7 +1876,6 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
             task = ledger.finish(task, act.reason)
             design_build(task, tasks)
             needsyou.note(state, task.id, f'merged:{task.artifacts["pr"]}', f'Merged PR #{task.artifacts["pr"]}.')    # sf#818: the item hears of it
-            focus.close(state, task)
             reviewsession.stop(state, task)
             if baseline.get('note'):
                 say(task, 'baseline', note=baseline['note'][:300])
@@ -1882,8 +1899,11 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
                 say(task, 'gate-open', gate=act.gate, url=url)
             if act.gate == 'prototype' and not dryrun.active():
                 prototype_ask(task, state)
-            elif url and not dryrun.active():
+            elif url and not dryrun.active() and not task.held:      # after his Hold nothing waits on him (owner, 9 Dec 2026)
                 WAITING.append(gate_line(task, act.gate, url, reachable))
+            return 0
+        elif isinstance(act, (steps.StartWorker, steps.ResumeWorker)) and CLICK:
+            say(task, 'wait', why='the click is carried out; the loop starts or tells the worker')
             return 0
         elif isinstance(act, steps.StartWorker):
             if act.role == 'build' and not task.artifacts.get('pr') and not dryrun.active():
@@ -2072,7 +2092,14 @@ def carry_out_ask(config, state: Path, ask_id: str, ask: dict, label: str, text:
                 ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'Owner answered "{label}".' + (f'\n\n> {text.strip()}' if text.strip() else ''))
                 step = config.step(task.step)
                 if label == 'Change' and step is not None and step.rework:
-                    ledger.move(task, step.rework, f'owner Change: {text.strip()[:200]}', config)
+                    task = ledger.move(task, step.rework, f'owner Change: {text.strip()[:200]}', config)
+                    if text.strip():        # his note goes to the design worker now, or on the issue for the next one
+                        body = state / 'bounced' / f'{task.repo.replace("/", "__")}-{task.number}-change-{int(time.time() * 1000)}.md'
+                        body.parent.mkdir(parents=True, exist_ok=True)
+                        body.write_text(f'The owner sent the prototype back (Change):\n\n{text.strip()}\n')
+                        task, god = deliver(primary_ref(task), task, f'Change: {task.title}', body)
+                        if god == askpage.SENT_TO_WORKER:
+                            ledger.record_sent(task, primary_ref(task), step.rework)
         elif kind == 'merge-failed' and task is not None and task.step == ask.get('step'):
             if label == 'Retry':
                 ledger.record_artifacts(task, {ask['merge_key']: None})
@@ -2738,8 +2765,6 @@ def main(argv=None) -> int:
                 return 2
             task = note_session(task, session)      # screens and the prototype he saw are read from the session, never from a label
         ledger.record_approval(task, args.gate, args.answer, args.by, config)
-        if args.gate == 'grill':
-            focus.close(Path(args.state), task)      # the design session is over: its tunnel goes
         print(json.dumps({'task': task.id, 'action': 'approve', 'gate': args.gate}))
         tick_now(config, Path(args.state))
         return 0

@@ -59,66 +59,124 @@ class Case(Dispatch):
 
 
 class PageClick(Case):
-    def test_a_merge_click_outside_orca_records_and_wakes_the_loop_which_merges(self):
+    """Owner, 9 Dec 2026: a click on his page takes effect in its own request, never handed to the loop (Go on carehub#1357 and #1358
+    sat in Needs you for 20 minutes while the page server's hook only woke a 10-minute loop)."""
+    def test_a_merge_click_outside_orca_merges_in_its_own_request(self):
         self.gate()
         done = self.cli('review-answer', f'{REPO}#7', '--head', HEAD1, '--choice', 'merge', '--note', '')
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn('approved:merge', self.labels())           # the answer is recorded
-        self.assertEqual(self.orca_calls(), [])                  # no tick ran in the page server's process
-        self.assertEqual(self.calls('gh', 'pr', 'merge'), [])
-        self.assertTrue(self.woken())
-        self.assertEqual(self.filed(), [])
-        loop = self.cli('tick', orca=True)                       # the loop's next round, started at once by the wake
-        self.assertEqual(loop.returncode, 0, loop.stderr)
         self.assertEqual(self.calls('gh', 'pr', 'merge'), [['gh', 'pr', 'merge', '12', '-R', REPO, '--merge']])
         self.assertTrue(self.db()['issues'][0].get('closed'))   # what the owner sees: the PR merged, the task done
+        self.assertFalse(self.woken())
         self.assertEqual(self.filed(), [])
 
-    def test_a_merge_answered_inside_orca_still_ticks_at_once(self):
-        self.gate()
-        done = self.cli('review-answer', f'{REPO}#7', '--head', HEAD1, '--choice', 'merge', '--note', '', orca=True)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(self.calls('gh', 'pr', 'merge'), [['gh', 'pr', 'merge', '12', '-R', REPO, '--merge']])
-        self.assertFalse(self.woken())
+
+COORDINATOR = 'term_dispatcher_loop'
 
 
 class AskPageClick(Case):
-    """Item 353, 9 Dec 2026 (sf#893): the owner's answer on a worker's question page ran in the page server's hook, which posted
-    "Owner answered" on the issue and then could not message the worker (stable_pane_required). The tick read the comment, closed the
-    ask as answered elsewhere, and the worker never got the answer."""
+    """Item 353 (sf#893) and carehub#1358 (9 Dec 2026): the owner's answer and comment on a page reach the worker as an Orca message from
+    the coordinator of its Run, in the click's own request; with no live worker they go on the issue for the next worker."""
 
-    def test_an_answer_outside_orca_reaches_the_worker_through_the_loop(self):
-        from dispatcher import askgrill, askpage, ledger
+    def asked(self, live=True):
+        from dispatcher import askgrill, askpage, ledger, reviewsession
         ref = {**worker('build', 'build'), 'sent': ['build']}
         marker = f'{ledger.ASK_MARK}abc123 -->\n' + json.dumps({'question': 'Use port 80?', 'options': ['Yes (recommended) | now', 'No | later'],
                                                                  'worker': 'ctx_aaaaaaaaaaaa'})
         self.seed(issue(step='build', labels=['approved:grill'], comments=[block([ref], {'pr': '12'}),
                                                                          {'body': marker, 'url': 'https://x/issues/7#issuecomment-5'}]),
                   prs={'12': pr()})
+        db = self.db()
+        db.setdefault('orca', {'bound': {}, 'workers': {}, 'screens': {}})
+        db['orca']['workers']['ctx_aaaaaaaaaaaa'] = {'dispatchId': 'ctx_aaaaaaaaaaaa', 'runId': 'run_0123456789ab', 'stage': 'input_accepted',
+                                                     'state': 'ready' if live else 'succeeded', 'liveness': 'live' if live else 'exited'}
+        db['orca']['coordinators'] = {'run_0123456789ab': COORDINATOR}
+        self.state_file.write_text(json.dumps(db))
         beat(self.home)
         self.assertEqual(self.cli('tick', orca=True).returncode, 0)
         ask = [a for a in askpage.open_asks(self.home) if a['kind'] == 'ask'][0]
         session = askgrill.create(self.home, ask)
-        from dispatcher import reviewsession
-        reviewsession.set_hook(session, ['true'], {'kind': 'ask', 'ask': ask['id']})     # what askgrill.url records when it serves the page
-        (session / 'events.jsonl').write_text(json.dumps({'seq': 1, 'type': 'send', 'actions': [
-            {'type': 'answer', 'q': 'q1', 'kind': 'accept', 'option': 'A'}]}) + '\n')
-        before = len(self.orca_calls())
+        reviewsession.set_hook(session, ['true'], {'kind': 'ask', 'ask': ask['id']})
+        return ask, session
 
+    def click(self, session, *actions):
+        (session / 'events.jsonl').write_text(json.dumps({'seq': 1, 'type': 'send', 'actions': list(actions)}) + '\n')
+        before = len(self.orca_calls())
         done = self.cli('page-event', str(session))         # the page server's hook: no Orca terminal
         self.assertEqual(done.returncode, 0, done.stderr)
-        answers = lambda: [c['body'] for c in self.db()['issues'][0]['comments'] if c['body'].startswith(ledger.ASK_ANSWER_MARK)]
-        self.assertEqual(answers(), [])                      # nothing says answered before the worker has it
-        self.assertIsNone(askpage.load(self.home, ask['id'])['answered'])
-        self.assertEqual(self.orca_calls()[before:], [])
-        self.assertTrue(self.woken())
+        self.assertFalse(self.woken())
+        return [c for c in self.orca_calls()[before:] if c[1:3] == ['orchestration', 'send']]
 
-        self.assertEqual(self.cli('tick', orca=True).returncode, 0)     # the loop's next round
-        sends = [c for c in self.orca_calls()[before:] if c[1:3] == ['orchestration', 'send'] and 'ctx_aaaaaaaaaaaa' in ' '.join(c)]
-        self.assertEqual(len(sends), 1, self.orca_calls()[before:])
-        self.assertEqual(len(answers()), 1)
-        self.assertIn('Owner answered: Yes', answers()[0])
-        self.assertEqual(askpage.load(self.home, ask['id'])['answered']['label'], 'Yes')
+    def comments(self):
+        return [c['body'] for c in self.db()['issues'][0]['comments']]
+
+    def thread(self, session):
+        from dispatcher import reviewsession
+        return [(m['who'], m['text']) for m in reviewsession.thread_load(session / 'thread.json')]
+
+    def test_an_answer_outside_orca_reaches_the_live_worker_from_its_coordinator_at_once(self):
+        from dispatcher import askpage, ledger
+        ask, session = self.asked()
+        sends = self.click(session, {'type': 'answer', 'q': 'q1', 'kind': 'accept', 'option': 'A'})
+        self.assertEqual(len(sends), 1, sends)
+        self.assertIn('dispatch:ctx_aaaaaaaaaaaa', sends[0])
+        self.assertEqual(sends[0][sends[0].index('--from') + 1], COORDINATOR)
+        self.assertEqual(askpage.load(self.home, ask['id'])['answered']['label'], 'Yes')     # the ask leaves Needs you now
+        self.assertEqual(len([c for c in self.comments() if c.startswith(ledger.ASK_ANSWER_MARK)]), 1)
+        self.assertIn(('dispatcher', askpage.SENT_TO_WORKER), self.thread(session))
+
+    def test_with_no_live_worker_his_words_go_on_the_issue_for_the_next_worker(self):
+        from dispatcher import askpage
+        ask, session = self.asked(live=False)
+        sends = self.click(session, {'type': 'thread', 'q': 'q1', 'text': 'can the user still use our bot on day 1?'})
+        self.assertEqual(sends, [])
+        mine = [c for c in self.comments() if 'can the user still use our bot on day 1?' in c]
+        self.assertEqual(len(mine), 1)
+        self.assertTrue(mine[0].startswith(askpage.NEXT_WORKER_FIRST))
+        self.assertEqual(self.thread(session)[-1], ('dispatcher', askpage.ON_THE_ISSUE))     # the page says where they went
+        waits = [i for i in askpage.waiting(self.home)['items'] if i['key'] == ask['id']][0]
+        self.assertEqual(waits['sent'], 'the issue')         # Needs you moves on: it waits on the next worker, not on him
+
+    def test_a_send_orca_refuses_goes_on_the_issue(self):
+        from dispatcher import askpage
+        ask, session = self.asked()
+        db = self.db()
+        db['orca']['coordinators'] = {}         # no coordinator on record: GOD's bot, which this Orca refuses
+        self.state_file.write_text(json.dumps(db))
+        self.click(session, {'type': 'thread', 'q': 'q1', 'text': 'port 80 is taken'})
+        self.assertEqual(len([c for c in self.comments() if 'port 80 is taken' in c]), 1)
+        self.assertEqual(self.thread(session)[-1], ('dispatcher', askpage.ON_THE_ISSUE))
+
+
+class GateClick(Case):
+    def test_go_on_the_prototype_page_outside_orca_records_the_approval_in_its_own_request(self):
+        from dispatcher import askgrill, askpage, reviewsession
+        self.seed(issue(step='prototype-gate', labels=['approved:grill'], comments=[block([worker('design', 'grill')], {})]))
+        ask = askpage.create(self.home, f'gate:prototype:{REPO}#7', 'gate', 'Build it from this prototype?',
+                             askpage.options_of(['Go | build it', 'Change | send it back', 'Hold | not now']), 'context', f'{REPO}#7', 'T',
+                             extra={'step': 'prototype-gate'})
+        session = askgrill.create(self.home, ask)
+        reviewsession.set_hook(session, ['true'], {'kind': 'ask', 'ask': ask['id']})
+        (session / 'events.jsonl').write_text(json.dumps({'seq': 1, 'type': 'send', 'actions': [
+            {'type': 'answer', 'q': 'q1', 'kind': 'accept', 'option': 'A'}]}) + '\n')
+        done = self.cli('page-event', str(session))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('approved:prototype', self.labels())
+        self.assertEqual(askpage.load(self.home, ask['id'])['answered']['label'], 'Go')
+        self.assertFalse(self.woken())
+
+
+class ReviewHold(Case):
+    def test_after_hold_the_tick_lists_nothing_waiting_on_him(self):
+        from dispatcher import askpage
+        self.gate()
+        self.assertEqual(self.cli('tick', orca=True).returncode, 0)
+        listed = lambda: [i['key'] for i in askpage.waiting(self.home)['items'] if i['key'].startswith('merge:')]  # noqa: E731
+        self.assertEqual(listed(), [f'merge:{REPO}#7'])
+        done = self.cli('review-answer', f'{REPO}#7', '--head', HEAD1, '--choice', 'hold', '--note', '')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.cli('tick', orca=True).returncode, 0)
+        self.assertEqual(listed(), [])
 
 
 class RouterEvent(Case):

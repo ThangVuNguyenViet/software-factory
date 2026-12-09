@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Optional
@@ -61,12 +62,40 @@ SSH = ['ssh', '-o', 'ConnectTimeout=8', '-o', 'BatchMode=yes', '-o', 'ControlMas
 SENDS = Path(os.environ.get('GOD_HOME') or Path.home() / '.orca' / 'bots' / 'god') / 'page-sends.json'
 
 
+MIRROR = SENDS.parent / 'page-mirror'
+JOBS = None
+PULLED = {}         # copy folder -> when its last pull was queued (one at a time, at most every 10 seconds)
+PENDING = {}        # copy folder -> writes not pushed yet: a pull waits for them, so it never undoes a Send
+
+
+def _jobs():
+    """One background thread does every ssh, in order: a Send's writes reach the session before the next pull reads it back."""
+    global JOBS
+    if JOBS is None:
+        import queue
+        import threading
+        JOBS = queue.Queue()
+
+        def work():
+            while True:
+                job = JOBS.get()
+                try:
+                    job()
+                except Exception:   # noqa: BLE001 -- a machine that does not answer is tried again on the next pull
+                    pass
+        threading.Thread(target=work, daemon=True).start()
+    return JOBS
+
+
 class Session:
-    """A grill-with-ui session folder on this Mac (machine 'local') or on another machine, read and written over ssh."""
+    """A grill-with-ui session folder on this Mac (machine 'local') or on another machine. Another machine's session is read from its copy
+    on the Mac, which a background thread pulls over ssh, and written there first then pushed: no request waits on ssh (owner, 9 Dec
+    2026: requests died in subprocess.TimeoutExpired from ssh to my-pc)."""
 
     def __init__(self, path, machine: str = 'local', key: str = ''):
         self.path, self.machine, self.key = str(path), machine or 'local', key
         self.name = Path(self.path).name
+        self.copy = Path(self.path) if self.local else MIRROR / self.machine / self.path.lstrip('/')
 
     @property
     def local(self) -> bool:
@@ -75,32 +104,52 @@ class Session:
     def __str__(self) -> str:
         return self.path
 
+    def pull(self) -> None:
+        """Queue a fresh copy of the remote session (the page server's minute loop and every read of a stale copy)."""
+        if self.local or time.time() - PULLED.get(self.copy, 0) < 10:
+            return
+        PULLED[self.copy] = time.time()
+
+        def job():
+            if PENDING.get(self.copy):
+                return
+            got = subprocess.run([*SSH, self.machine, 'tar', '-C', self.path, '-cf', '-', '.'], capture_output=True, timeout=60)
+            if got.returncode == 0:
+                self.copy.mkdir(parents=True, exist_ok=True)
+                subprocess.run(['tar', '-C', str(self.copy), '-xf', '-'], input=got.stdout, capture_output=True, timeout=60)
+        _jobs().put(job)
+
     def read(self, name: str) -> Optional[bytes]:
-        if self.local:
-            try:
-                return (Path(self.path) / name).read_bytes()
-            except OSError:
-                return None
-        done = subprocess.run([*SSH, self.machine, 'cat', f'{self.path}/{name}'], capture_output=True, timeout=20)
-        return done.stdout if done.returncode == 0 else None
+        self.pull()
+        try:
+            return (self.copy / name).read_bytes()
+        except OSError:
+            return None
 
     def exists(self, name: str) -> bool:
-        if self.local:
-            return (Path(self.path) / name).is_file()
-        return subprocess.run([*SSH, self.machine, 'test', '-f', f'{self.path}/{name}'], capture_output=True, timeout=20).returncode == 0
+        self.pull()
+        return (self.copy / name).is_file()
 
     def append(self, name: str, text: str) -> None:
-        if self.local:
-            with open(Path(self.path) / name, 'a') as f:
-                f.write(text)
-            return
-        subprocess.run([*SSH, self.machine, 'cat', '>>', f'{self.path}/{name}'], input=text.encode(), check=True, timeout=20)
+        with open(self.copy / name, 'a') as f:
+            f.write(text)
+        self._push(['cat', '>>', f'{self.path}/{name}'], text)
 
     def write(self, name: str, text: str) -> None:
+        (self.copy / name).write_text(text)
+        self._push(['cat', '>', f'{self.path}/{name}'], text)
+
+    def _push(self, cmd: list, text: str) -> None:
         if self.local:
-            (Path(self.path) / name).write_text(text)
             return
-        subprocess.run([*SSH, self.machine, 'cat', '>', f'{self.path}/{name}'], input=text.encode(), check=True, timeout=20)
+        PENDING[self.copy] = PENDING.get(self.copy, 0) + 1
+
+        def job():
+            try:
+                subprocess.run([*SSH, self.machine, *cmd], input=text.encode(), timeout=30)
+            finally:
+                PENDING[self.copy] -= 1
+        _jobs().put(job)
 
 
 def _load(session: Session, name: str):
@@ -258,9 +307,11 @@ def deliver(session: Session, task: str = '', orca: str = 'orca') -> Optional[di
         return None
     seq = int(sends[-1]['seq'])
     argv = hook(session)
-    if argv:    # the dispatcher's own page (review, question): its handler runs detached; the tick's backstop takes what it misses
-        subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
-                         env={**os.environ, 'GRILL_SESSION': str(session)})
+    if argv:    # the dispatcher's own page (review, question): its handler runs in this request, so the click is carried out when the
+        # page hears back (owner, 9 Dec 2026); this server's own dispatcher runs it, whichever checkout recorded the hook
+        argv = [sys.executable, str(Path(__file__).resolve().parent.parent / 'bin' / 'dispatch'), *argv[argv.index('--state'):]] \
+            if '--state' in argv else argv
+        subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=600, env={**os.environ, 'GRILL_SESSION': str(session)})
         to, address = 'handler', argv[0]
     else:
         st = _load(session, 'state.json') or {}
@@ -282,6 +333,8 @@ def deliver(session: Session, task: str = '', orca: str = 'orca') -> Optional[di
         to = None
         if address and send(address, [*env, '--from', FALLBACK]):
             to = 'worker'
+        elif task and on_issue(task, body):     # no live agent: the issue, which the next worker answers first (owner, 9 Dec 2026)
+            to, address = 'the issue', task
         elif send(FALLBACK, []):
             to, address = 'Factory', FALLBACK
     if not to:
@@ -292,6 +345,13 @@ def deliver(session: Session, task: str = '', orca: str = 'orca') -> Optional[di
         said = '; '.join(words(session, e.get('actions') or []).replace('\n- ', '; ').lstrip('- ') for e in sends)
         record(session.key, {'seq': seq, 'to': 'the worker' if to == 'worker' else to, 'said': said[:600], 'at': time.time()})
     return rec
+
+
+def on_issue(task: str, body: str) -> bool:
+    from .askpage import NEXT_WORKER_FIRST
+    repo, _, number = task.partition('#')
+    return subprocess.run(['gh', 'issue', 'comment', number, '-R', repo, '--body', f'{NEXT_WORKER_FIRST}\n\n{body}'],
+                          capture_output=True, text=True, timeout=60).returncode == 0
 
 
 def set_theme(t: str) -> bool:

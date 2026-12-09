@@ -26,6 +26,11 @@ LONG_WAIT = 3600            # an ask opened and not answered after this long is 
 REOPEN_EVERY = 24 * 3600    # the waiting list opens itself again this often while anything waits
 HELD = ('Hold',)      # the one answer after which the same key is not asked again until the task changes
 SENT_TO_GOD = 'Sent to GOD: the worker was not reachable'      # the dispatcher's line in a page's thread
+SENT_TO_WORKER = 'Sent to the worker, as an Orca message.'
+ON_THE_ISSUE = 'No worker is live, so this went on the issue; the next worker answers it first.'
+NEXT_WORKER_FIRST = ('**The owner, from his page.** No worker was live to take this, so the next worker on this task answers it first, '
+                     'before anything else.')
+WENT_TO = {SENT_TO_GOD: 'GOD', SENT_TO_WORKER: 'the worker', ON_THE_ISSUE: 'the issue'}     # the page's line -> whom it waits on
 _LOCK = threading.RLock()     # this process's threads; _update adds a file lock the hook and the tick share
 
 
@@ -180,14 +185,15 @@ def write_waiting(state, items: list, now: Optional[float] = None) -> None:
     waiting_file(state).write_text(json.dumps({'at': now, 'items': out}, indent=1) + '\n')
 
 
-def set_reachable(state, marks: dict) -> None:
-    """sf#764: mark each listed page by whether it answers from the Mac (key to answers or not, from the page keeper); the list keeps every page."""
+def drop_waiting(state, key: str) -> None:
+    """The owner answered the page: it waits on him no more, now, not at the next tick (owner, 9 Dec 2026). GOD's watch of this file moves
+    the Needs-you item within seconds."""
     try:
         data = json.loads(waiting_file(state).read_text())
     except (OSError, ValueError):
         return
-    items = [{**i, 'reachable': marks[i['key']]} if i.get('key') in marks else i for i in data.get('items', [])]
-    if items != data.get('items', []):
+    items = [i for i in data.get('items', []) if i.get('key') != key]
+    if len(items) != len(data.get('items', [])):
         waiting_file(state).write_text(json.dumps({**data, 'items': items}, indent=1) + '\n')
 
 
@@ -231,8 +237,8 @@ def sent_to(session=None, thread=None) -> str:
     clears Needs you until a reply or a new question). Read from facts: a thread whose last word is his or the line that it went to GOD,
     or a Send in the session's events past agent.handled (forwarded.json: the grill server sent it to GOD)."""
     last = (reviewsession.thread_load(thread) or [{}])[-1] if thread and Path(thread).exists() else {}
-    if last.get('text') == SENT_TO_GOD or last.get('who') == 'owner':
-        return 'GOD' if last.get('who') != 'owner' else 'the worker'
+    if last.get('who') == 'owner' or last.get('text') in WENT_TO:
+        return 'the worker' if last.get('who') == 'owner' else WENT_TO[last['text']]
     try:
         handled = int(reviewsession.read_state(session)['agent'].get('handled') or 0)
     except (OSError, ValueError, KeyError, TypeError):
@@ -299,30 +305,6 @@ def about(task) -> dict:
     """What the task is, from the issue's own words, shown on every ask (owner, 5 Dec 2026: never a question with no context)."""
     text = re.sub(r'<!--.*?-->', '', task.body or '', flags=re.S).strip()
     return {'title': task.title, 'step': task.step, 'body': text[:6000] + ('…' if len(text) > 6000 else '')}
-
-
-def render_list(data: dict, now: Optional[float] = None) -> str:
-    e = html.escape
-    now = now or time.time()
-
-    def row(i):
-        age = int((now - i['since']) // 60)
-        wait = f'{age // 60} h {age % 60} min' if age >= 60 else f'{age} min'
-        link = i['url']
-        title = f'<a href="{e(link)}">{e(i["title"])}</a>' if link else e(i['title'])     # a machine outage has no page (sf#731)
-        down = '' if i.get('reachable', True) else '; its machine is not answering, the page comes back when it does'
-        down += f'; you sent it, waiting on {i["sent"]}' if i.get('sent') else ''
-        return f'<li>{title}: {e(i["what"])} <small>(waiting {wait}{down})</small></li>'
-    long_keys = {i['key'] for i in data['long']}
-    fresh = [i for i in data['items'] if i['key'] not in long_keys]
-    out = f'<!doctype html><html class="grill-base"><meta charset="utf-8"><title>Waiting on you</title>{STYLE}<h1>Waiting on you</h1>'
-    if not data['items']:
-        return out + '<p>Nothing is waiting on you.</p>'
-    if data['long']:
-        out += '<h2 class="old">Not answered after an hour</h2><ul>' + ''.join(row(i) for i in data['long']) + '</ul>'
-    if fresh:
-        out += '<h2>Waiting</h2><ul>' + ''.join(row(i) for i in fresh) + '</ul>'
-    return out
 
 
 # ---- the server ------------------------------------------------------------------------------------------------------------------

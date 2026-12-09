@@ -1,5 +1,5 @@
-"""#551: a ready design session or review page opens on the Mac at once (`open <url>`, ADR 0021); a grill page on brother-vm is
-reached through an SSH tunnel held until the session ends (ADR 0020)."""
+"""#551: a ready design session or review page opens on the Mac at once (`open <url>`, ADR 0021); a grill page on another machine
+opens at the Mac page server's address, never through a tunnel (ADR 0046)."""
 import os
 import tempfile
 
@@ -32,38 +32,12 @@ class Focus(Dispatch):
         self.assertEqual(len(self.calls('open')), 1)
         self.assertNotIn('gate-open', [a['action'] for a in self.actions(again)])     # the gate's line is written once, when its page opens
 
-    def test_a_vm_grill_page_gets_a_tunnel_before_it_opens(self):
+    def test_a_vm_grill_page_opens_at_the_mac_page_server_with_no_tunnel(self):
+        # owner, 9 Dec 2026: a page tunnel bound [::1]:8765 next to the page server and Chrome's localhost:8765 reached my-pc
         self.ready(machine='brother-vm')
         self.run_cli('tick')
-        calls = [c for c in self.db()['calls'] if c[0] in ('ssh', 'open') and 'wt-cap' not in ' '.join(c) and 'libexec/contain' not in ' '.join(c) and 'reap-holds' not in ' '.join(c) and c[-1] != 'true']
-        self.assertEqual([c[0] for c in calls], ['ssh', 'open'])
-        self.assertIn('4317:127.0.0.1:4317', calls[0])
-        self.assertEqual(calls[0][-1], 'brother-vm')
-
-    def test_a_tunnel_whose_ssh_keeps_running_does_not_hang_the_tick(self):
-        # a fake ssh that, like ssh -f, leaves a child holding stdout/stderr open for a long time
-        real = (self.bin / 'ssh').read_text()
-        (self.bin / 'ssh').write_text(real.replace('import json, os, sys\n', 'import json, os, sys, subprocess\nif "-f" in sys.argv: subprocess.Popen(["sleep", "30"])\n', 1))
-        self.ready(machine='brother-vm')
-        import time
-        started = time.monotonic()
-        self.run_cli('tick')
-        self.assertLess(time.monotonic() - started, 25)
-
-    def test_approving_the_grill_closes_the_tunnel(self):
-        self.ready(machine='brother-vm')
-        self.run_cli('tick')
-        # the fake ssh makes no socket; stand in for ssh -M
-        from types import SimpleNamespace
-        from dispatcher import focus
-        sock = focus._socket(self.home, SimpleNamespace(repo=REPO, number=7))
-        self.assertLess(len(str(sock)) + 17, 104)      # ssh adds a 17-byte suffix while binding
-        sock.parent.mkdir(parents=True, exist_ok=True)
-        sock.write_text('')
-        self.run_cli('approve', f'{REPO}#7', 'grill', '--answer', 'Approve spec')
-        exits = [c for c in self.calls('ssh') if '-O' in c]
-        self.assertEqual(len(exits), 1)
-        self.assertFalse(sock.exists())
+        self.assertEqual([c for c in self.calls('ssh') if '-L' in c or '-M' in c], [])
+        self.assertEqual(self.calls('open'), [['open', '-g', '-a', 'Google Chrome', f'http://localhost:8765/w/{REPO}/7/grill/']])
 
     def test_chrome_missing_falls_back_to_plain_open(self):
         self.ready()

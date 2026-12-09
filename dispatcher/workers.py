@@ -918,6 +918,31 @@ def stop(ref: WorkerRef) -> None:
         contain.end(ref.machine, where)
 
 
+FINISHED = ('succeeded', 'failed', 'stopped', 'canceled', 'cancelled', 'abandoned')
+
+
+def owner_words(dispatch: str, subject: str, body_file: Path) -> bool:
+    """The owner's words from a page, as an Orca message to the live worker, sent in the click's own request (owner, 9 Dec 2026).
+    The caller is the coordinator that owns the worker's Run (run-show coordinator_handle), which Orca accepts as --from from a process
+    with no Orca session of its own (the page server, 9 Dec 2026), else GOD's bot, whose chats coordinate the other Runs (a chat cannot
+    be named as a caller: session_caller_chat_not_declarable). False when no worker is live or Orca refuses: a finished worker's message
+    is a follow-up only a bound coordinator may start (consumer_fenced), so the caller puts the words on the issue."""
+    try:
+        st = status(WorkerRef(dispatch=dispatch, run=None, machine='local', role='', step=''), raw=True)
+        if st.get('liveness') != 'live' or st.get('state') in FINISHED:
+            return False
+        run = json.loads(_orca(['orchestration', 'run-show', '--id', st['runId'], '--json', '--full'])) if st.get('runId') else {}
+    except (OrcaError, ValueError):
+        return False
+    caller = ((run.get('result') or {}).get('run') or {}).get('coordinator_handle') or os.environ.get('DISPATCH_ORCA_FROM') or 'bot:GOD'
+    on = [] if (st.get('server') or 'local') == 'local' else ['--on', st['server']]
+    from .host import server_env        # this process's own Orca identity would refuse another --from (consumer_fenced)
+    done = subprocess.run(['orca', 'orchestration', 'send', *on, '--to', f'dispatch:{st.get("dispatchId") or dispatch}', '--type', 'handoff',
+                           '--subject', subject[:140], '--body-file', str(body_file), '--from', caller],
+                          capture_output=True, text=True, env=server_env(), check=False)
+    return done.returncode == 0
+
+
 def reply(message_id: str, text: str) -> None:
     """Answer a worker's `orchestration ask` with the owner's answer (the id of its mail)."""
     _orca(['orchestration', 'reply', '--id', str(message_id), '--body', text])
