@@ -115,7 +115,6 @@ def main(argv=None) -> int:
         return 0 if mergestep.run_deploy(a.repo, a.pr, a.head) else 1
     if a.cmd == 'install-pages':
         import plistlib
-        import subprocess
         label = 'com.software-factory.pages'
         plist = Path.home() / 'Library' / 'LaunchAgents' / f'{label}.plist'
         logs = Path.home() / '.orca' / 'bots' / 'god' / 'pages.log'
