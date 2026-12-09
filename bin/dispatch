@@ -438,7 +438,7 @@ def request_start(config, repo: str, words: str, req=None, why: str = '', file_o
                          *(['--model', worker.model] + (['--effort', worker.effort] if worker.effort else []) if worker.model else [])])
     ctx = re.search(r'ctx_[0-9a-f]+', out).group(0)
     if why == '':
-        ledger.gh('issue', 'comment', str(req.number), '-R', repo, '--body', f'{ownerreq.marker(ctx)} Worker {ctx} is on it.')
+        ledger.gh('issue', 'comment', str(req.number), '-R', repo, '--body', f'{ownerreq.marker(ctx, machine)} Worker {ctx} is on it.')
     return {'ok': True, 'request': req.id, 'dispatchId': ctx, 'machine': machine}
 
 
