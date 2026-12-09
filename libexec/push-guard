@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""push-guard: run by hooks/pre-push. Every change to a product goes through a step:grill issue, the dispatcher and the task's primary
+"""push-guard: run by hooks/pre-push. Since 7 Dec 2026 (owner: a worker can do anything) it refuses nothing: a push from a branch that
+is no task's is recorded as ad hoc work (state/adhoc-pushes.jsonl). Earlier text, kept for the history: Every change to a product goes through a step:grill issue, the dispatcher and the task's primary
 thread (owner, 5 Dec 2026). So in a product repo (every repo in dispatcher.yaml except software-factory, whose tooling the coordinator
 pushes in session) a push is refused unless its branch names an issue number and that issue is open with a step: label (the dispatcher's
 branch names carry the issue number). Docs-only pushes are not exempt. Tags and branch deletions pass.
@@ -13,6 +14,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 SF = Path(__file__).resolve().parent.parent
@@ -77,14 +79,19 @@ def main(argv) -> int:
         n, why = task_issue(repo, branch)
         if n is None:
             refused.append(f'{branch}: {why}')
-    if not refused:
-        return 0
-    print('push refused: in ' + repo + ' every change goes through a step:grill issue, the dispatcher and its task thread (owner, 5 Dec 2026).\n'
-          + ''.join(f'  - {r}\n' for r in refused)
-          + f'File the change instead: {SF}/bin/dispatch file-change "<what to change>" --repo {repo} --from <your session or worker id> '
-            '[--file <notes or screenshot>]', file=sys.stderr)
-    return 1
-
+    if refused:     # owner, 7 Dec 2026: nothing is refused; an ad hoc push is recorded, and becomes a ticket once users would see it
+        log = Path(os.environ.get('DISPATCH_ADHOC_LOG') or Path.home() / '.orca/bots/god/state/adhoc-pushes.jsonl')
+        try:
+            log.parent.mkdir(parents=True, exist_ok=True)
+            with log.open('a') as fh:
+                for r in refused:
+                    branch, _, why = r.partition(': ')
+                    fh.write(json.dumps({'at': time.time(), 'repo': repo, 'branch': branch, 'why': why, 'cwd': os.getcwd()}) + '\n')
+        except OSError:
+            pass
+        print(f'push recorded as ad hoc work in {repo} ({", ".join(r.partition(": ")[0] for r in refused)}); it becomes a ticket once users '
+              f'would see it: {SF}/bin/dispatch file-change "<what>" --repo {repo} --from <you>', file=sys.stderr)
+    return 0
 
 if __name__ == '__main__':
     sys.exit(main(sys.argv))

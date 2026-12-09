@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -102,10 +103,20 @@ def read_state(session: Path) -> dict:
 
 
 def patch_state(session: Path, fn: Callable[[dict], None]) -> dict:
-    st = read_state(session)
-    fn(st)
-    _write(_state_file(session), st)
-    return st
+    """The one writer of a page session's state.json (ADR 0034): read, change and write it under the session lock, so a stale copy is
+    never written over another process's write (the page's hook, the tick, a hold). A caller that holds the lock already may call it."""
+    with session_lock(session):
+        st = read_state(session)
+        fn(st)
+        _write(_state_file(session), st)
+        return st
+
+
+def write_new_state(session: Path, st: dict) -> None:
+    """The first write of a page session's state.json, under the session lock; a session another process created meanwhile is kept."""
+    with session_lock(session):
+        if not _state_file(session).exists():
+            _write(_state_file(session), st)
 
 
 def create(state: Path, task, page: Path, head: str) -> Path:
@@ -130,7 +141,7 @@ def create(state: Path, task, page: Path, head: str) -> Path:
              'pickIf': 'something on the page is wrong or missing: write it in the discussion first, the worker gets every comment.'},
             {'k': 'C', 'text': '**Hold** the PR.', 'pickIf': 'you want to look again later: nothing merges and the worker is not told to change anything.'}],
         'deps': [], 'thread': [], 'durable': False, 'updated': False}
-    _write(_state_file(session), {
+    write_new_state(session, {
         'topic': f'Review: {task.title}', 'intent': '', 'doc': '', 'project': task.repo, 'created': now,
         'agent': {'status': 'waiting', 'since': now, 'handled': 0}, 'terms': [],
         'review': {'title': f'PR #{n}' if n else task.title, 'version': head[:8], 'at': now}, 'questions': [question]})
@@ -254,21 +265,49 @@ def _handle_pending(session: Path, thread_file, on_answer, on_comment) -> bool:
     return bool(read_state(session).get('finished'))
 
 
+_HELD = {}       # (lock file, thread) -> [open file, depth]: the session locks this process holds
+
+
+def _held_key(session: Path) -> tuple:
+    return (str((Path(session) / 'handle.lock').resolve()), threading.get_ident())
+
+
 class session_lock:
-    """One handler per session at a time across processes (the page server's hook and the tick): flock on <session>/handle.lock."""
+    """One writer per session at a time across processes (the page server's hook and the tick): flock on <session>/handle.lock.
+    Re-entrant within one thread for a waiting writer (patch_state inside a caller that holds it already); another thread waits like a
+    process. wait=False (the tick's backstop, busy) on a lock this thread holds returns False, as for another process's: a handler that
+    runs the tick in-process never handles its own session a second time inside itself."""
     def __init__(self, session: Path, wait: bool = True):
-        self.path, self.wait, self.f = Path(session) / 'handle.lock', wait, None
+        self.path, self.wait, self.key = Path(session) / 'handle.lock', wait, None
 
     def __enter__(self) -> bool:
-        self.f = open(self.path, 'w')
-        try:
-            fcntl.flock(self.f, fcntl.LOCK_EX | (0 if self.wait else fcntl.LOCK_NB))
-            return True
-        except BlockingIOError:
+        key = _held_key(self.path.parent)
+        held = _HELD.get(key)
+        if held and not self.wait:
             return False
+        if held:
+            held[1] += 1
+            self.key = key
+            return True
+        f = open(self.path, 'w')
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | (0 if self.wait else fcntl.LOCK_NB))
+        except BlockingIOError:
+            f.close()
+            return False
+        _HELD[key] = [f, 1]
+        self.key = key
+        return True
 
     def __exit__(self, *exc) -> None:
-        self.f.close()
+        if self.key is None:
+            return
+        held = _HELD[self.key]
+        held[1] -= 1
+        if not held[1]:
+            del _HELD[self.key]
+            held[0].close()
+        self.key = None
 
 
 def sync_replies(session: Path, thread_file, pull: Optional[Callable[[], None]] = None, wait: bool = True) -> Optional[bool]:
@@ -460,15 +499,17 @@ def kill_server(session: Path) -> None:
 
 
 def reap(state: Path, keep: set, now: Optional[float] = None) -> list:
-    """Stop the page servers no one needs (the tick): a session answered over GRACE_SECONDS ago, or one under review-sessions/ or
-    ask-sessions/ that is not in `keep` (the sessions still waiting on the owner). Returns the sessions stopped."""
+    """Stop the page servers no one needs (the tick): a session under review-sessions/ or ask-sessions/ that is not in `keep`, once its
+    answer is over GRACE_SECONDS old. A session in `keep` stays up even when answered: a review page whose task is still at the merge gate
+    (an approved merge waiting its turn) stays the owner's page until the task leaves the gate (carehub#1267, 8 Dec 2026: the page died
+    5 minutes after Merge while the merge waited behind another PR, and Needs you still linked it). Returns the sessions stopped."""
     now = now or time.time()
     out = []
     for parent in ('review-sessions', 'ask-sessions'):
         for session in sorted((Path(state) / parent).glob('*')):
             if not (session / 'server.json').exists() or _answered_lately(session, now) or busy(session):
                 continue
-            if str(session) in keep and not _finished(session):
+            if str(session) in keep:
                 continue
             pid = serves(session)
             if pid:
@@ -478,6 +519,33 @@ def reap(state: Path, keep: set, now: Optional[float] = None) -> list:
                 except OSError:
                     pass
     return out
+
+
+def merge_waits(state: Path, task, why: str) -> Optional[str]:
+    """An approved merge waits (its turn, a stack base, failed merges): the task's review page answers again (served on its old port when
+    its server died) and says why it waits, in place of a bare "Merging.". Returns the url, or None without a page. Never raises."""
+    try:
+        got = json.loads(_info(state, task).read_text())
+        session = Path(got['session'])
+        if not _state_file(session).exists():
+            return None
+        if not proc.alive(got.get('server_pid')):
+            served = start_server(session)
+            announce(state, task, served['url'], got.get('head') or '', Path(got.get('page') or ''), session)
+            got['url'] = served['url']
+        text = f'Merge approved; not merged yet: {why}'
+
+        def fn(st):
+            if (st.get('finished') or {}).get('note') == text:
+                return
+            st['finished'] = {**(st.get('finished') or {}), 'note': text}
+            q = next((q for q in st['questions'] if q['id'] == QUESTION), None)
+            if q is not None:
+                q.setdefault('thread', []).append({'who': 'agent', 'text': text, 'at': time.strftime('%Y-%m-%dT%H:%M:%S')})
+        patch_state(session, fn)
+        return got['url']
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+        return None
 
 
 def _finished(session: Path) -> bool:

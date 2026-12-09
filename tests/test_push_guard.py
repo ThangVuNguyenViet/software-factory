@@ -1,6 +1,7 @@
 """libexec/push-guard (owner, 5 Dec 2026): in a product repo a push must come from a dispatcher task's branch (it names an open issue with
 a step: label); anything else is refused and told to use `dispatch file-change`. software-factory and repos outside dispatcher.yaml pass."""
 
+import json
 import os
 import subprocess
 import tempfile
@@ -36,11 +37,15 @@ class PushGuard(unittest.TestCase):
                               env={**os.environ, 'GH_CLI_COMMAND': str(self.root / 'gh'), 'DISPATCH_CONFIG': str(self.root / 'dispatcher.yaml'),
                                    **env})
 
-    def test_a_push_from_a_non_task_branch_in_a_product_repo_is_refused(self):
-        for branch in ('fix-the-button', 'owner/app-13-build', 'owner/app-14-build', 'docs-tweak'):
-            done = self.push(branch)
-            self.assertEqual(done.returncode, 1, branch)
-            self.assertIn('dispatch file-change', done.stderr)
+    def test_a_push_from_a_non_task_branch_passes_and_is_recorded_as_ad_hoc(self):
+        """Owner, 7 Dec 2026: a worker can do anything, like the coordinator; nothing is refused, an ad hoc push is recorded."""
+        log = self.root / 'adhoc-pushes.jsonl'
+        for branch in ('fix-the-button', 'owner/app-13-build'):
+            done = self.push(branch, DISPATCH_ADHOC_LOG=str(log))
+            self.assertEqual(done.returncode, 0, branch)
+        rows = [json.loads(l) for l in log.read_text().splitlines()]
+        self.assertEqual([r['branch'] for r in rows], ['fix-the-button', 'owner/app-13-build'])
+        self.assertEqual(rows[0]['repo'], 'acme/app')
 
     def test_a_push_from_a_task_branch_passes(self):
         self.assertEqual(self.push('ThangVuNguyenViet/app-12-build').returncode, 0)

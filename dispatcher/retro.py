@@ -1,5 +1,6 @@
 """The retro (#561, ADR 0025): when a PR merges the dispatcher picks about one task in `sample` for a retro, those with friction always.
-Friction = a Send back, a failed verify, a critic Must-Fix (read from the comments) or the `friction` label. The pick is a hash
+Friction = a Send back, a failed verify, more than one rework or the `friction` label; a critic Must-Fix is noted beside them but alone
+starts no retro (owner, 7 Dec 2026). The pick is a hash
 of the task id, so a repeated tick or a second look gives the same answer and no state is kept. A retro task never gets a retro."""
 from __future__ import annotations
 
@@ -21,8 +22,9 @@ def friction(comments, labelled: bool = False) -> List[str]:
         why.append('failed verify')
     if len(REWORK.findall(text)) > 1:
         why.append('more than one rework')
-    if re.search(r'must-fix', text, re.I):
-        why.append('critic Must-Fix')
+    from . import shouldfix
+    if any((got or {}).get('must_fix') for got in shouldfix.parse_all(comments)):
+        why.append('critic Must-Fix')       # the critic's own count, recorded from its manifest (sf#918: never words in a comment)
     return why
 
 
@@ -34,6 +36,8 @@ def decide(task, sample: int):
     """(wanted, reason). No retro of a retro, and none without a merged PR to read."""
     if task.retro or not task.artifacts.get('pr'):
         return False, ''
-    if task.friction:
+    # A critic Must-Fix alone starts no retro (owner, 7 Dec 2026: 15 of 22 retros came from it alone): a Must-Fix caught and fixed is
+    # the critic working. It still names itself beside a reason that starts one (a Send back, a failed verify, a rework, the label).
+    if [w for w in task.friction if w != 'critic Must-Fix']:
         return True, 'friction: ' + ', '.join(task.friction)
     return (True, f'sampled (one in {sample})') if sampled(task.id, sample) else (False, '')

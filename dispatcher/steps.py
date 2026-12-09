@@ -9,9 +9,10 @@ from typing import Optional, Tuple
 
 import yaml
 
-from . import fmt
+from . import fmt, selfrun
 
 DESIGN_ROLES = ('grill', 'prototype')     # the design session's roles (ADR 0024)
+SELF_GRILL = 'self-grill'      # the message that tells a software-factory design session to answer its own grill (owner, 8 Dec 2026)
 
 GATES = ('grill', 'prototype', 'merge')          # the three owner gates (ADR 0001)
 REQUIRES = ('issue-spec', 'pr', 'preview-link', 'review-page', 'grill-page')
@@ -52,6 +53,7 @@ class Machine:
     max_workers: Optional[int] = None    # no worker-count cap; the spawn gate (RAM, CPU, disk) decides (owner, 6 Dec 2026)
     gate: Optional[str] = None      # spawn gate script; default $GOD_SPAWN_GATE or libexec/spawn-gate.sh
     wt_cap: Tuple[str, ...] = ()    # repo checkouts on this machine that `wt-cap` cleans each tick (merged, pushed, clean worktrees only)
+    host: Optional[str] = None      # its hostname (`hostname`, short): how a command running there knows its machine name (ADR 0045)
 
 
 @dataclass(frozen=True)
@@ -180,7 +182,7 @@ def parse(data: dict) -> Config:
     roles = {role: parse_worker(own, worker, f'worker.roles.{role}') for role, own in per_role.items()}
     return Config(repos=tuple(data.get('repos') or ()), steps=tuple(steps), worker=worker, roles=roles,
                   machines={m: Machine(run=(v or {}).get('run'), max_workers=(v or {}).get('max_workers'), gate=(v or {}).get('gate'),
-                                         wt_cap=tuple((v or {}).get('wt_cap') or ()))
+                                         wt_cap=tuple((v or {}).get('wt_cap') or ()), host=(v or {}).get('host'))
                             for m, v in machines.items()},
                   warm_minutes=(data.get('resume') or {}).get('warm_minutes', 60),
                   small_context_tokens=(data.get('resume') or {}).get('small_context_tokens', 50000),
@@ -295,6 +297,12 @@ def next_action(task, config: Config, now: float = 0.0):
             if step.gate == 'merge':
                 return Wait('merge needs pr') if not met(task, 'pr') else Merge('approved:merge')
             return Move(resolve_next(config, step, task.ui), f'{step.gate} approved')
+        if selfrun.factory(task.repo):        # owner, 8 Dec 2026: software-factory work never opens an owner page
+            if step.gate == 'grill' and task.design is None:
+                return StartWorker('grill', step.name)
+            if step.gate == 'grill' and met(task, 'grill-page') and SELF_GRILL not in task.design.sent:
+                return ResumeWorker(task.design, SELF_GRILL, 'grill')     # a session that opened a page answers it itself
+            return Wait(selfrun.gate_wait(task, step.gate))
         if missing:
             return Wait(f'{step.name} needs {", ".join(missing)}')
         if step.gate == 'grill' and task.design is None:

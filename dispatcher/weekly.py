@@ -7,17 +7,49 @@ from __future__ import annotations
 
 import html
 import json
+import sys
 import time
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import metrics
+from . import judge as judgemod, metrics
 
 WEEK = 7 * 24 * 3600
 REFILE_AFTER = 4 * WEEK
 ROOT = Path(__file__).resolve().parent.parent
-FIELDS = 'number,title,body,labels,comments,createdAt,closedAt'
+FIELDS = 'number,title,body,labels,comments,createdAt,closedAt,updatedAt'
 PART_WORDS = {'agent': 'agent working', 'owner': 'waiting on the owner', 'machine': 'waiting on a machine', 'spend': 'spend'}
+
+
+class Cache:
+    """What GitHub cannot change any more, kept between runs (owner, 7 Dec 2026: `metrics --since 24h` made 586 gh calls one after
+    another, 400 s): an issue's label history keyed by its updatedAt, a merged PR's size, commits and first CI result keyed by the PR.
+    <state>/state/metrics-cache.json; a key without a stamp is never cached."""
+
+    def __init__(self, state=None):
+        self.path = Path(state) / 'state' / 'metrics-cache.json' if state else None
+        try:
+            self.data = json.loads(self.path.read_text()) if self.path else {}
+        except (OSError, ValueError):
+            self.data = {}
+        self.dirty = False
+
+    def get(self, key, make):
+        if key is None or self.path is None:
+            return make()
+        if key in self.data:
+            return self.data[key]
+        value = make()      # threads may read the same key twice; the answer is the same, so the last write wins harmlessly
+        self.data[key] = value
+        self.dirty = True
+        return value
+
+    def save(self):
+        if self.path and self.dirty:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_suffix('.tmp')
+            tmp.write_text(json.dumps(self.data))
+            tmp.replace(self.path)
 
 
 def folder(state) -> Path:
@@ -44,22 +76,35 @@ def label_events(repo: str, number: int, gh=None) -> list:
     return [json.loads(line) for line in (got or '').splitlines() if line.strip()]
 
 
-def issues(repo: str, since: float, gh=None) -> list:
+def issues(repo: str, since: float, gh=None, cache: Optional['Cache'] = None) -> list:
     """The dispatcher's tasks in `repo` touched since `since`, open or closed, with each comment's time and the issue's label history
-    (`labelEvents`; left out when the timeline cannot be read, and the task is then counted from its opening)."""
+    (`labelEvents`; left out when the timeline cannot be read, and the task is then counted from its opening). The timelines are read
+    in parallel and kept by the issue's updatedAt (Cache)."""
+    from concurrent.futures import ThreadPoolExecutor
     gh = gh or _gh()
+    cache = cache or Cache()
     day = time.strftime('%Y-%m-%d', time.gmtime(since))
-    got = json.loads(gh('issue', 'list', '-R', repo, '--state', 'all', '--limit', '300', '--search', f'updated:>={day}', '--json', FIELDS) or '[]')
-    out = []
-    for i in got:
-        if not any(l['name'].startswith('step:') for l in i.get('labels') or []):
-            continue
+    argv = ('issue', 'list', '-R', repo, '--state', 'all', '--limit', '300', '--search', f'updated:>={day}', '--json', FIELDS)
+    for attempt in range(3):        # GitHub answers a big list with a 502 now and then (7 Dec 2026): try twice more before leaving the repo out
         try:
-            i = dict(i, labelEvents=label_events(repo, i['number'], gh))
+            got = json.loads(gh(*argv) or '[]')
+            break
+        except Exception:       # noqa: BLE001
+            if attempt == 2:
+                raise
+            time.sleep(2 * (attempt + 1))
+    tasks = [i for i in got if any(l['name'].startswith('step:') for l in i.get('labels') or [])]
+
+    def timeline(i):
+        key = f'events|{repo}#{i["number"]}|{i["updatedAt"]}' if i.get('updatedAt') else None
+        try:
+            return cache.get(key, lambda: label_events(repo, i['number'], gh))
         except Exception as err:        # noqa: BLE001 - an unreadable timeline counts the task from its opening, never drops it
             print(f'dispatch: weekly: {repo}#{i["number"]} timeline: {str(err)[:200]}', flush=True)
-        out.append(dict(i, repo=repo))
-    return out
+            return None
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        events = list(pool.map(timeline, tasks))
+    return [dict(i, repo=repo, **({'labelEvents': e} if e is not None else {})) for i, e in zip(tasks, events)]
 
 
 def trackers(found: list) -> set:
@@ -141,29 +186,47 @@ def failed_runs(home_repo: str, since: float, gh=None) -> dict:
     return dict(sorted(out.items(), key=lambda kv: -kv[1]))
 
 
-def gather(config, state, now: float, gh=None, small_max: int = 150, window: float = WEEK) -> dict:
+def gather(config, state, now: float, gh=None, small_max: int = 150, window: float = WEEK, spend_read=None) -> dict:
     """Everything the page shows, for the window (a week) ending `now`."""
     from . import outcome, route
     since = now - window
     gates = {s.name: s.gate for s in config.steps if s.kind == 'owner-gate'}
     rows = wakeups(state)
     facts = []
-    for repo in config.repos:
+    from concurrent.futures import ThreadPoolExecutor
+    cache = Cache(state if gh is None else None)        # a test's fake gh is never cached
+    merged_prs = []
+    def read_repo(repo):
         try:
-            found = issues(repo, since, gh)
+            return issues(repo, since, gh, cache)
         except Exception as err:        # noqa: BLE001 - one unreadable repo leaves its row out, never the page
-            print(f'dispatch: weekly: {repo}: {str(err)[:200]}', flush=True)
+            print(f'dispatch: weekly: {repo}: {str(err)[:200]}', file=sys.stderr, flush=True)   # stdout is `dispatch metrics`' JSON
+            return None
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        per_repo = list(pool.map(read_repo, config.repos))
+    closed_issues = []
+    for repo, found in zip(config.repos, per_repo):
+        if found is None:
             continue
+        closed_issues += found
         tracking = trackers(found)
         for issue in found:
             f = metrics.task_facts(issue, gates, [r for r in rows if r.get('task') == f'{repo}#{issue["number"]}'], now=now,
                                    trackers=tracking)
             if f.get('merged') is not None and since <= f['merged'] < now and f.get('pr'):
-                f['size'] = pr_size(repo, f['pr'], small_max, gh)
-                commits = pr_commits(repo, f['pr'], gh)
-                f['ci_first'] = first_push_green(repo, f['pr'], gh, commits)
-                f['owner_commits'] = metrics.owner_commits(commits)     # #662: autonomy leaves out a PR the owner committed to
+                merged_prs.append((repo, f))
             facts.append(f)
+
+    def pr_facts(item):     # a merged PR never changes: its size, commits and first CI result are read once (Cache)
+        repo, f = item
+        def read():
+            commits = pr_commits(repo, f['pr'], gh)
+            return {'size': pr_size(repo, f['pr'], small_max, gh), 'ci_first': first_push_green(repo, f['pr'], gh, commits),
+                    'owner_commits': metrics.owner_commits(commits)}     # #662: autonomy leaves out a PR the owner committed to
+        f.update(cache.get(f'pr|{repo}#{f["pr"]}|{small_max}', read))
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(pr_facts, merged_prs))
+    cache.save()
     # each task's time in the week only: a visit that started before the week counts from the week's start
     week_facts = [dict(f, steps=[_trim(s, since, now) for s in f['steps'] if s['end'] > since]) for f in facts]
     table = metrics.repo_table(facts, since, now)
@@ -184,8 +247,18 @@ def gather(config, state, now: float, gh=None, small_max: int = 150, window: flo
         replay = json.loads((Path(state) / 'state' / 'route-replay.json').read_text())
     except (OSError, ValueError):
         replay = None
+    spent = None
+    if gh is None or spend_read is not None:     # every session on every machine (owner, 7 Dec 2026); a test passes its own reader
+        from . import spend
+        merged_ids = [f['id'] for f in facts if f.get('merged') is not None and since <= f['merged'] < now]
+        closed = {f'{i["repo"]}#{i["number"]}': metrics.when(i["closedAt"]) for i in closed_issues if i.get('closedAt')}
+        try:
+            spent = spend.gather(config, since, now, merged_ids, closed, spend_read)
+        except Exception as err:        # noqa: BLE001 - the spend section is left out, never the page
+            print(f'dispatch: spend: {str(err)[:200]}', file=sys.stderr, flush=True)
     return {'since': since, 'until': now, 'table': table, 'problems': metrics.biggest(week_facts), 'machines': machines,
-            'routing': routing, 'replay': replay, 'failed': failed_runs(config.home_repo, since, gh), 'facts': week_facts}
+            'routing': routing, 'replay': replay, 'failed': failed_runs(config.home_repo, since, gh), 'spend': spent, 'facts': week_facts,
+            'judge': judgemod.summary(Path(state), window, now, config.repos), 'judge_sample': getattr(config, 'judge_sample', 0)}     # #679: the sampled judge's labels per repo and its outliers
 
 
 def _trim(span: dict, since: float, until: float) -> dict:
@@ -239,6 +312,70 @@ def _pct(x) -> str:
     return '' if x is None else f'{x:.0%}'
 
 
+def spend_section(sp: Optional[dict], before: Optional[dict] = None) -> str:
+    """Where the week's tokens went, from every session on every machine (dispatcher/spend.py), with the flags."""
+    if not sp or not sp.get('total'):
+        return ''
+    e = html.escape
+    money = lambda v: f'${v:,.2f}'      # noqa: E731
+    trend = ''
+    if before and before.get('per_merged_pr'):
+        change = sp['per_merged_pr'] / before['per_merged_pr'] - 1
+        trend = f' ({change:+.0%} on the week before, {money(before["per_merged_pr"])})'
+    lines = [f'<p>{money(sp["total"])} in all. {money(sp["reached_merge"])} on the {sp["merged_prs"]} tasks that merged '
+             f'({money(sp["per_merged_pr"])} each{trend}), {money(sp["tasks_not_merged"])} on tasks not merged yet, '
+             f'{money(sp["no_task"])} on no task (chats with you, GOD and other bots).</p>']
+    def table(title, d, n=8):
+        rows = ''.join(f'<tr><th>{e(str(k))}</th><td>{money(v)}</td></tr>' for k, v in list(d.items())[:n])
+        return f'<div><h3>{e(title)}</h3><table>{rows}</table></div>' if rows else ''
+    lines.append('<div class="scroll spend">' + table('By model', sp['by_model']) + table('By role', sp['by_role'])
+                 + table('By machine', sp['by_machine']) + table('By repo', sp['by_repo']) + '</div>')
+    link = lambda t: f'<a href="https://github.com/{e(t.split("#")[0])}/issues/{e(t.split("#")[1])}">{e(t)}</a>'      # noqa: E731
+    tops = ''.join(f'<tr><th>{link(t["task"])}</th><td>{money(t["usd"])}</td><td>{t["sessions"]}</td><td>{"merged" if t["merged"] else ""}</td></tr>'
+                   for t in sp['top_tasks'][:10])
+    if tops:
+        lines.append(f'<h3>Costliest tasks</h3><div class="scroll"><table><tr><th>Task</th><th>Spend</th><th>Sessions</th><th></th></tr>{tops}</table></div>')
+    woke = ''.join(f'<tr><th>{link(w["task"])}</th><td>{e(w["role"])}</td><td>{e(w["machine"])}</td><td>{w["wakes"]}</td><td>{money(w["usd"])}</td></tr>'
+                   for w in sp['many_wakes'][:10])
+    if woke:
+        lines.append(f'<h3>Workers woken many times</h3><div class="scroll"><table><tr><th>Task</th><th>Role</th><th>Machine</th>'
+                     f'<th>Wakes</th><th>Spend</th></tr>{woke}</table></div>')
+    late = ''.join(f'<tr><th>{link(t)}</th><td>{money(v)}</td></tr>' for t, v in list(sp['after_close'].items())[:10])
+    if late:
+        lines.append(f'<h3>Spend after the task closed</h3><div class="scroll"><table><tr><th>Task</th><th>Spend</th></tr>{late}</table></div>')
+    return '<h2>Where the tokens went</h2>' + ''.join(lines)
+
+
+def _words(label: str) -> str:
+    return label.replace('-', ' ')
+
+
+def judge_parts(summary: dict, sample: int = 0) -> tuple:
+    """#679 (owner, 6 Dec 2026): the judge's outliers as cards under the three biggest problems, outside their ranking and never filed
+    (a retro already runs on each), and its labels per repo as counts in "What the judge said". Both empty with no judged task."""
+    e = html.escape
+    judged = {repo: s for repo, s in (summary or {}).items() if s.get('judged')}
+    cards = []
+    for s in judged.values():
+        for o in s.get('outliers') or []:
+            labels, why = o.get('labels') or {}, o.get('why') or {}
+            worst = [name for name, allowed in judgemod.LABELS.items() if labels.get(name) == allowed[-1]]
+            repo, _, number = o['task'].partition('#')
+            reasons = ''.join(f'<p>{e(_words(name))} {e(labels[name])}: {e(why.get(name) or "")}</p>' for name in worst)
+            cards.append(f'<div class="grill-card problem"><div class="rank">!</div><div><h3><a href="https://github.com/{e(repo)}/issues/'
+                         f'{e(number)}">{e(o["task"])}</a> judged {e(" and ".join(labels[n] for n in worst))}</h3>{reasons}'
+                         '<p class="small">A retro runs on this task; it is not filed again here.</p></div></div>')
+    outliers = (f'<h3 style="margin-top:18px">The judge\'s outliers</h3><div class="problems">{"".join(cards)}</div>') if cards else ''
+    rows = ''.join(f'<tr><th>{e(repo)}</th><td>{s["judged"]}</td>' + ''.join(
+        '<td>' + ', '.join(f'{(s.get(name) or {}).get(v, 0)} {e(_words(v))}' for v in allowed) + '</td>' for name, allowed in judgemod.LABELS.items())
+        + '</tr>' for repo, s in judged.items())
+    about = f'About one merge in {sample} gets the judge; i' if sample else 'I'
+    table = (f'<h2>What the judge said</h2><p class="meta">{about}t reads the session, the spec and the diff of a merged task.</p>'
+             '<div class="scroll"><table><tr><th>Repo</th><th>Judged</th><th>Efficiency</th><th>Spec fit</th></tr>'
+             f'{rows}</table></div>') if rows else ''
+    return outliers, table
+
+
 def render(data: dict, problems: list) -> str:
     e = html.escape
     week = time.strftime('%d %b', time.gmtime(data['since'])) + ' to ' + time.strftime('%d %b %Y', time.gmtime(data['until']))
@@ -283,12 +420,15 @@ def render(data: dict, problems: list) -> str:
     routing = '' if not routed and not cases else (f'<h2>Routing</h2><p>GOD sent {rt.get("routed_to_open_session", 0)} ideas to an open design session and started {rt.get("new_session", 0)} new; '
                f'you redirected {rt.get("redirected_by_owner", 0)}.' + (f' The replay judge agrees with {right} of {cases} past decisions.' if cases else '') + '</p>')
     failed = ''.join(f'<tr><td>{e(k)}</td><td>{v}</td></tr>' for k, v in data['failed'].items())
-    tables = ('<h2>Per repo</h2><div class="scroll"><table><tr><th>Repo</th><th>Merged</th><th>Autonomy</th><th>Cycle median / p90</th>'
-              + ('<th>Cost per PR (median)</th>' if has_cost else '') +
-              '<th>Flow efficiency / without your wait</th><th>First-time-right spec / merge / CI</th>'
-              + ('<th>Outcomes after 1 and 7 days</th>' if has_out else '') + f'</tr>{"".join(rows)}</table></div>'
-              f'<h2>Time in each step, median / p90</h2><ol class="flow">{flow}</ol><div class="scroll"><table><tr><th>Repo</th>'
-              + ''.join(f'<th>{e(s)}</th>' for s in order) + f'</tr>{"".join(steps_rows)}</table></div>') if rows else ''
+    spent = spend_section(data.get('spend'), data.get('spend_before'))
+    outliers, judged = judge_parts(data.get('judge'), data.get('judge_sample') or 0)
+    per_repo = ('<h2>Per repo</h2><div class="scroll"><table><tr><th>Repo</th><th>Merged</th><th>Autonomy</th><th>Cycle median / p90</th>'
+                + ('<th>Cost per PR (median)</th>' if has_cost else '') +
+                '<th>Flow efficiency / without your wait</th><th>First-time-right spec / merge / CI</th>'
+                + ('<th>Outcomes after 1 and 7 days</th>' if has_out else '') + f'</tr>{"".join(rows)}</table></div>') if rows else ''
+    step_times = (f'<h2>Time in each step, median / p90</h2><ol class="flow">{flow}</ol><div class="scroll"><table><tr><th>Repo</th>'
+                  + ''.join(f'<th>{e(s)}</th>' for s in order) + f'</tr>{"".join(steps_rows)}</table></div>') if rows else ''
+    tables = per_repo + judged + step_times
     return f'''<!doctype html>
 <html lang="en" class="grill-base"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Factory week {e(week)}</title>
@@ -299,6 +439,7 @@ main {{ max-width: 1100px; margin: 0 auto; padding: 24px 20px 60px; }}
 .problem {{ display: grid; grid-template-columns: 36px 1fr; gap: 10px; }}
 .problem .rank {{ font-family: var(--serif); font-size: 26px; color: var(--accent); }}
 .scroll {{ overflow-x: auto; }}
+.spend {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }}
 .flow {{ display: flex; flex-wrap: wrap; gap: 6px; list-style: none; padding: 0; margin: 0 0 10px; }}
 .flow li {{ border: 1px solid var(--rule); border-radius: 999px; padding: 2px 10px; background: var(--panel); font-size: 13px; }}
 .flow li + li::before {{ content: "\\2192"; margin-right: 6px; color: var(--ink-3); }}
@@ -307,8 +448,10 @@ main {{ max-width: 1100px; margin: 0 auto; padding: 24px 20px 60px; }}
 <div class="top"><h1>Factory week, {e(week)}</h1><button class="grill-btn" id="orca" type="button">Open in Orca</button></div>
 <p class="meta">Read from the issues, the dispatcher's log and each session's spend line. Each problem below is filed as a design task with its numbers.</p>
 <h2>The three biggest problems</h2><div class="problems">{"".join(cards)}</div>
+{outliers}
 {tables}
 {f'<h2>Machines</h2><div class="scroll"><table><tr><th>Machine</th><th>Tasks</th><th>Agent working</th><th>Waiting on the machine</th></tr>{m_rows}</table></div>' if m_rows else ''}
+{spent}
 {routing}
 {f'<h2>Failed runs by cause</h2><div class="scroll"><table><tr><th>Cause</th><th>Runs</th></tr>{failed}</table></div>' if failed else ''}
 </main>
@@ -341,10 +484,17 @@ def run(config, state, argv: list, now: Optional[float] = None, force: bool = Fa
     if not force and not due(state, now):
         return None
     data = gather(config, state, now, gh, small_max)
+    history = folder(state) / 'spend.json'
+    try:
+        data['spend_before'] = json.loads(history.read_text())
+    except (OSError, ValueError):
+        data['spend_before'] = None
     week = time.strftime('%Y-%m-%d', time.gmtime(now))
     problems = file_problems(state, data['problems'], config.home_repo, week, now, file_change or sessions.file_change)
     path = write(state, data, problems)
     (folder(state) / 'stamp').write_text(str(now))
+    if data.get('spend'):
+        history.write_text(json.dumps({k: data['spend'][k] for k in ('total', 'per_merged_pr', 'merged_prs')}))
     try:
         (opener or focus.open_in_chrome)(askpage.ensure_server(state, argv) + 'weekly')
     except (RuntimeError, OSError) as err:

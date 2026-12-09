@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""orca-opener: the Mac's "Open in Orca" for owner pages served on any machine (owner, 7 Dec 2026, sf#831).
+
+Only the Orca app on the Mac can move what the owner sees. A page served on brother-vm ran `orca terminal switch` there, against a
+headless Orca server, which answered "host navigation was skipped" (exit 0) and nothing happened. The page runs in the Mac's Chrome, so
+its button asks this server on the Mac instead: POST http://127.0.0.1:47870/open {"terminal", "cwd", "host"}. It runs, on the Mac:
+  1. `orca terminal switch --terminal T [--environment E]` for the environment the page's machine is (local when `host` is this Mac,
+     else each saved environment in turn, the last one that worked first), until Orca says it requested focus;
+  2. else `orca worktree activate --worktree path:<cwd> [--environment E]` (a chat worker has no terminal: its chat is in its worktree);
+  3. `open -a Orca` to bring the window up.
+It only switches what Orca shows; it starts and changes nothing. Loopback only. Run by launchd (com.god.orca-opener, bin/sf-install).
+  orca-opener [--port 47870]   serve
+  orca-opener --open JSON      one open, printed as JSON (tests and the shell)
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+PORT = 47870
+ORCA = os.environ.get('ORCA_OPENER_ORCA') or 'orca'
+STATE = Path(os.environ.get('ORCA_OPENER_STATE') or Path.home() / '.orca' / 'bots' / 'god' / 'state' / 'orca-opener.json')
+HANDLE = re.compile(r'^(term|structworker)_[0-9a-zA-Z-]{6,80}$')
+FOCUSED = re.compile(r'requested focus', re.I)
+SKIPPED = re.compile(r'superseded|navigation was skipped|not found|no such', re.I)
+
+
+def _run(args: list, timeout: int = 20) -> tuple[bool, str]:
+    try:
+        done = subprocess.run([ORCA, *args], capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        return False, str(err)[:200]
+    out = (done.stdout + done.stderr).strip()
+    return done.returncode == 0 and not SKIPPED.search(out), out[:300]
+
+
+def environments() -> list:
+    ok, _ = True, ''
+    try:
+        done = subprocess.run([ORCA, 'environment', 'list', '--json'], capture_output=True, text=True, timeout=20)
+        envs = [e['name'] for e in json.loads(done.stdout.split('\n{')[0])['result']['environments'] if e.get('name')]
+    except Exception:
+        envs = []
+    try:
+        last = json.loads(STATE.read_text()).get('last')
+    except Exception:
+        last = None
+    return sorted(envs, key=lambda e: e != last)
+
+
+def remember(env: str) -> None:
+    try:
+        STATE.parent.mkdir(parents=True, exist_ok=True)
+        STATE.write_text(json.dumps({'last': env}))
+    except OSError:
+        pass
+
+
+def open_agent(req: dict) -> dict:
+    terminal, cwd, host = str(req.get('terminal') or ''), str(req.get('cwd') or ''), str(req.get('host') or '')
+    if terminal and not HANDLE.match(terminal):
+        return {'ok': False, 'error': 'not a terminal handle'}
+    if cwd and (not cwd.startswith('/') or '..' in cwd.split('/')):
+        return {'ok': False, 'error': 'not a folder'}
+    if not terminal and not cwd:
+        return {'ok': False, 'error': 'the page names no session'}
+    here = host and host.split('.')[0].lower() == socket.gethostname().split('.')[0].lower()
+    tries = [None] if here else (([req['environment']] if req.get('environment') else []) + environments() + [None])
+    seen = []
+    for env in tries:
+        if env in seen:
+            continue
+        seen.append(env)
+        flag = ['--environment', env] if env else []
+        if terminal:
+            ok, out = _run(['terminal', 'switch', '--terminal', terminal, *flag])
+            if ok and (FOCUSED.search(out) or not out):
+                return _done(env, 'terminal')
+        if cwd:
+            ok, _ = _run(['worktree', 'activate', '--worktree', f'path:{cwd}', *flag])
+            if ok:
+                return _done(env, 'worktree')
+    return {'ok': False, 'error': 'Orca could not find this session on any machine'}
+
+
+def _done(env, how: str) -> dict:
+    if env:
+        remember(env)
+    if sys.platform == 'darwin' and not os.environ.get('ORCA_OPENER_NO_RAISE'):
+        subprocess.run(['open', '-a', 'Orca'], capture_output=True, check=False)
+    return {'ok': True, 'environment': env or 'local', 'opened': how}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def _cors(self):
+        origin = self.headers.get('Origin') or ''
+        if re.match(r'^http://(127\.0\.0\.1|localhost)(:\d+)?$', origin):
+            self.send_header('Access-Control-Allow-Origin', origin)
+            self.send_header('Access-Control-Allow-Methods', 'POST, OPTIONS')
+            self.send_header('Access-Control-Allow-Headers', 'Content-Type')
+            self.send_header('Access-Control-Allow-Private-Network', 'true')
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self._cors()
+        self.end_headers()
+
+    def do_POST(self):
+        origin = self.headers.get('Origin') or ''
+        if origin and not re.match(r'^http://(127\.0\.0\.1|localhost)(:\d+)?$', origin):
+            return self._reply(403, {'ok': False, 'error': 'pages on this Mac only'})
+        if self.path.split('?')[0] != '/open':
+            return self._reply(404, {'ok': False, 'error': 'no such path'})
+        try:
+            req = json.loads(self.rfile.read(min(int(self.headers.get('Content-Length') or 0), 8192)) or b'{}')
+        except ValueError:
+            return self._reply(400, {'ok': False, 'error': 'bad request'})
+        r = open_agent(req if isinstance(req, dict) else {})
+        self._reply(200 if r['ok'] else 409, r)
+
+    def _reply(self, code, body):
+        data = json.dumps(body).encode()
+        self.send_response(code)
+        self._cors()
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *a):
+        pass
+
+
+def main(argv) -> int:
+    if len(argv) > 2 and argv[1] == '--open':
+        r = open_agent(json.loads(argv[2]))
+        print(json.dumps(r))
+        return 0 if r['ok'] else 1
+    port = int(argv[argv.index('--port') + 1]) if '--port' in argv else PORT
+    ThreadingHTTPServer(('127.0.0.1', port), Handler).serve_forever()
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))

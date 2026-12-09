@@ -1,7 +1,8 @@
 """The cheap-model step between code and a worker (owner, 5 Dec 2026: "code, then a cheap model, then a worker"). Asked only where code
 cannot decide, once per issue, and the answer and its reason are kept in the task's artifacts so it is never asked again:
   - ui-guess: does an issue change screens, when no design-session fact and no PR exists yet (the PR's real files override it);
-  - fold-guess: does an issue that names no files belong to an open task in the same repo.
+  - fold-guess: does an issue that names no files belong to an open task in the same repo;
+  - same-cause: is a change about to be filed the same cause as an open issue `file-change` filed (sf#920; asked before the issue exists).
 A Haiku-class model through `pi -p` (no tools, no session); $DISPATCH_CLASSIFIER replaces the command (tests). Every call is logged."""
 from __future__ import annotations
 
@@ -67,3 +68,14 @@ def fold_prompt(task, candidates) -> str:
             'code change: work it decided is its own task, so answer null for it. Answer {"task": <number or null>, "why": "<one short '
             'sentence>"}.\n\n'
             f'New issue #{task.number}: {task.title}\n{task.body[:3000]}\n\nOpen tasks:\n{listed}')
+
+
+def same_cause_prompt(change: str, where: str, candidates) -> str:
+    """sf#920: candidates are dicts or objects with number, title and body (the open issues code picked)."""
+    get = lambda c, k: c.get(k) if isinstance(c, dict) else getattr(c, k, None)
+    listed = '\n'.join(f'- #{get(c, "number")}: {get(c, "title")} :: {(get(c, "body") or "")[:300].replace(chr(10), " ")}' for c in candidates)
+    return ('A change is about to be filed as a new issue. Is it the SAME CAUSE as one of these open issues: would fixing that issue fix '
+            'this one too? A shared file, area, topic or source (the same retro, the same session) is not enough: one retro often files '
+            'several different causes. Answer null unless fixing that issue fixes this one. Answer {"issue": <number or null>, "why": '
+            '"<one short sentence>"}.\n\n'
+            f'New change (from {where}):\n{change[:3000]}\n\nOpen issues:\n{listed}')

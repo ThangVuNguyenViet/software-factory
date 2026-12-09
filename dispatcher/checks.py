@@ -5,6 +5,7 @@ final round with the Approve spec question. A README that says "Review: none" is
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Optional
 
@@ -43,7 +44,8 @@ def _says_approve(q: dict) -> bool:
 
 
 def grill_page_problem(session: Optional[str]) -> Optional[str]:
-    """None when the grill-with-ui session's state.json has a question that asks Approve spec in its last round."""
+    """None when the grill-with-ui session's state.json has a question that asks Approve spec in its last round and the design doc it
+    names has a Constraints section (ADR 0040)."""
     if not session:
         return ('give the grill-with-ui session folder: grill-ready --session <folder>; its state needs a final round that asks '
                 'Approve spec / Change / Hold (every task is grilled, a small one in one round, ADR 0013)')
@@ -57,6 +59,40 @@ def grill_page_problem(session: Optional[str]) -> Optional[str]:
     if not any(_says_approve(q) and (q.get('round') or 0) == last for q in questions):
         return (f'{path} has no final "Approve spec" round: add the last round (Approve spec / Change / Hold) before grill-ready; a small '
                 'task is one round, and a task is never skipped (ADR 0013)')
+    return constraints_problem(state)
+
+
+CONSTRAINTS = re.compile(r'^##\s+Constraints\b', re.M | re.I)
+
+
+def design_doc(state: dict) -> Optional[Path]:
+    """The design doc a grill-with-ui state names (`finished.doc`, else `doc`): an absolute path as it is; a relative one from the
+    worker's checkout (the design branch's worktree, where approve runs), else from the session's project."""
+    name = ((state.get('finished') or {}).get('doc') if isinstance(state.get('finished'), dict) else None) or state.get('doc')
+    if not name:
+        return None
+    path = Path(str(name)).expanduser()
+    if path.is_absolute():
+        return path
+    places = [Path.cwd() / path] + ([Path(state['project']).expanduser() / path] if state.get('project') else [])
+    return next((p for p in places if p.is_file()), places[-1])
+
+
+def constraints_problem(state: dict) -> Optional[str]:
+    """None when the design doc the session names has a `## Constraints` section (ADR 0040, sf#828); `None` under it passes. Presence
+    only: what counts as a constraint is the model's judgement (owner, 6 Dec 2026)."""
+    fix = ('add a `## Constraints` section to the design doc: one line per limit, filter, cap, expiry, redaction or staff-managed control '
+           'the spec adds, each marked with the owner\'s words that decided it or `proposed` (each proposed line a yes/no question in '
+           'the Approve spec round), or `None` (ADR 0040)')
+    doc = design_doc(state)
+    if doc is None:
+        return f'the grill state names no design doc (its "doc"): set it, then {fix}'
+    try:
+        text = doc.read_text(errors='replace')
+    except OSError as err:
+        return f'the design doc {doc} cannot be read ({err}): {fix}'
+    if not CONSTRAINTS.search(text):
+        return f'{doc} has no ## Constraints section: {fix}'
     return None
 
 

@@ -1,13 +1,14 @@
 """The tick runs inside an Orca terminal (acceptance test, 4 Dec 2026): launchd had no Orca caller, so worker-start was refused.
 `dispatch loop` binds the Runs and ticks; `dispatch ensure-loop` (what launchd runs) opens that terminal only when the heartbeat is stale."""
 import os
+import subprocess
 import time
 
 from dispatcher import host, launchd
 from tests.test_dispatch_tracer import Dispatch
 
 
-class Host(Dispatch):
+class HostLoop(Dispatch):
     def setUp(self):
         super().setUp()
         self.seed()
@@ -19,6 +20,8 @@ class Host(Dispatch):
         for k in extra:
             self.addCleanup(os.environ.pop, k, None)
 
+
+class Host(HostLoop):
     def test_ensure_loop_opens_one_orca_terminal_running_the_loop(self):
         done = self.run_cli('ensure-loop')
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -36,10 +39,18 @@ class Host(Dispatch):
         self.run_cli('ensure-loop')
         self.assertEqual(self.calls('orca', 'terminal', 'create'), [])
 
-    def test_a_stale_heartbeat_opens_a_new_terminal(self):
-        host.beat_file(self.home).write_text(f'{time.time() - host.STALE - 5} 1\n')
+    def test_a_stale_heartbeat_from_a_gone_loop_opens_a_new_terminal(self):
+        gone = subprocess.Popen(['true'])
+        gone.wait()
+        host.beat_file(self.home).write_text(f'{time.time() - host.STALE - 5} {gone.pid}\n')
         self.run_cli('ensure-loop')
         self.assertEqual(len(self.calls('orca', 'terminal', 'create')), 1)
+
+    def test_a_stale_heartbeat_from_a_loop_still_running_opens_nothing(self):
+        # 8 Dec 2026: rounds over 30 minutes on a loaded Mac, and every ensure-loop opened one more loop (three at once)
+        host.beat_file(self.home).write_text(f'{time.time() - host.STALE - 5} {os.getpid()}\n')
+        self.run_cli('ensure-loop')
+        self.assertEqual(self.calls('orca', 'terminal', 'create'), [])
 
     def test_the_loop_refuses_to_run_outside_orca(self):
         self.orca_env()
@@ -61,7 +72,7 @@ class Host(Dispatch):
         self.assertEqual(launchd.build(dry_run=True)['ProgramArguments'][-2:], ['tick', '--dry-run'])
 
 
-class UpdateCode(Host):
+class UpdateCode(HostLoop):
     """4 Dec 2026: the loop is one long-lived process, so merged code and dispatcher.yaml edits never took effect."""
     def repo(self):
         import subprocess

@@ -70,7 +70,21 @@ def stop_verdict(state: Path, dispatch: Optional[str], text: str, now: Optional[
     failure = fixes.classify(text or '')
     if failure is None or failure.kind != 'no-worker-done':
         return 'other'
+    if progress_waiting(dispatch, now):
+        return 'quiet'
     return 'file' if _asked(state, dispatch, now) else 'ask'
+
+
+def finished(ref, dispatch: Optional[str] = None) -> bool:
+    """The worker's worker_done went out: Orca shows its newest dispatch succeeded. Orca's "ended without worker_done" notice alone is not
+    a failure (sf#918, the cause of #655): its real state decides before a worker is asked or a fix is filed. An Orca that cannot say
+    leaves today's path. A worker no task owns (GOD's own, sf#877) is read by its dispatch id."""
+    if ref is None:
+        return bool(dispatch) and worker_show(dispatch).get('state') == 'succeeded'
+    try:
+        return workers.status(ref).state == 'succeeded'
+    except workers.OrcaError:
+        return False
 
 
 ASK_STOPPED = ('Orca reports that your turn ended without worker_done. If you are waiting on a long run, send your Waiting note '
@@ -78,14 +92,65 @@ ASK_STOPPED = ('Orca reports that your turn ended without worker_done. If you ar
                'your turn. If you are done, send worker_done. If you are stuck, say why with `bin/dispatch ask` or an escalation.\n')
 
 
-def ask_stopped(state: Path, task, ref) -> bool:
+SHOW_TIMEOUT = 20
+
+
+_SHOWN: dict = {}      # dispatch -> (read at, record): one stop report reads Orca once (critic on #914)
+SHOWN_FOR = 60
+
+
+def worker_show(dispatch: Optional[str]) -> dict:
+    """Orca's record of one worker (`orca orchestration worker-show --dispatch <ctx> --json`, concise: no handedOnTo chain, no machine;
+    workers.status raises on a failed read, where a stop report must go on); {} when it cannot be read. Read once a minute at most."""
+    if not dispatch:
+        return {}
+    kept = _SHOWN.get(dispatch)
+    if kept and time.time() - kept[0] < SHOWN_FOR:
+        return kept[1]
+    _SHOWN[dispatch] = (time.time(), _read_show(dispatch))
+    return _SHOWN[dispatch][1]
+
+
+def _read_show(dispatch: str) -> dict:
+    try:
+        done = subprocess.run(['orca', 'orchestration', 'worker-show', '--dispatch', dispatch, '--json'], capture_output=True, text=True,
+                              check=False, timeout=SHOW_TIMEOUT)
+        data = json.loads(done.stdout) if done.returncode == 0 else {}
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return {}
+    found = data.get('result', data) if isinstance(data, dict) else {}
+    return found if isinstance(found, dict) else {}
+
+
+def progress_waiting(dispatch: Optional[str], now: Optional[float] = None) -> bool:
+    """The worker's progress note in Orca (worker-show: progress, progressUpdatedAt) starts with "Waiting" and was written in the last
+    WAIT_HOURS. On this Mac a worker's status send is kept there, never mailed (sf#877, owner Q4); a failed read counts as no note."""
+    found = worker_show(dispatch)
+    at = workers._epoch(found.get('progressUpdatedAt'))
+    return at is not None and bool(WAITING.match(str(found.get('progress') or ''))) and (now or time.time()) - at < WAIT_HOURS * 3600
+
+
+def unowned_ref(dispatch: str) -> 'ledger.WorkerRef':
+    """A worker no task owns (GOD's own worker, sf#877): its Run from Orca, so workers.send binds the Run first (ADR 0004). GOD starts its
+    workers on this Mac; worker-show names no machine, so a GOD worker elsewhere is not reached and its stop goes to GOD's chat."""
+    return ledger.WorkerRef(dispatch=dispatch, run=worker_show(dispatch).get('runId'), machine='local', role='', step='')
+
+
+def ask_stopped(state: Path, task, ref=None, dispatch: Optional[str] = None) -> bool:
     """Ask a worker whose turn ended with no Waiting note whether it waits, is done or is stuck; its answer is a fact, a guess is not.
-    False when the message could not be sent (its machine unreachable): the caller files the stop as before, so it is never lost."""
+    A worker no task owns is named by its dispatch id (sf#877). False when the message could not be sent (its machine unreachable) or
+    there is no worker to ask: the caller files the stop as before, so it is never lost."""
+    if ref is None:
+        if not dispatch:
+            return False
+        ref = unowned_ref(dispatch)
     body = Path(state) / 'bounced' / f'{ref.dispatch}-stopped.md'
     body.parent.mkdir(parents=True, exist_ok=True)
     body.write_text(ASK_STOPPED)
     try:
-        workers.send(ref, 'Your turn ended without worker_done', body, task_id=task.id if task else None)
+        healed = workers.send(ref, 'Your turn ended without worker_done', body, task_id=task.id if task else None)
+        if healed and task is not None:
+            ledger.heal_worker(task, healed)        # ADR 0045: the next message binds the right Run at once
     except (workers.OrcaError, OSError):
         return False
     note_asked(state, ref.dispatch)
@@ -142,9 +207,11 @@ def relay(config, state: Path, mail: Optional[list] = None, argv: Optional[list]
             continue
         if str(msg.get('type') or '') == 'escalation':
             verdict = stop_verdict(state, ctx.group(0) if ctx else None, text)
-            if verdict == 'quiet':
+            if verdict == 'quiet' or (verdict in ('ask', 'file') and finished(ref, ctx.group(0) if ctx else None)):
                 continue
-            if verdict == 'ask' and ref is not None and not waits_for_owner(task, config) and ask_stopped(state, task, ref):
+            if verdict == 'ask' and not waits_for_owner(task, config) and ask_stopped(state, task, ref, ctx.group(0) if ctx else None):
+                continue
+            if task is None and verdict in ('ask', 'file'):     # sf#877: a worker no task owns is GOD's to judge, never the fix path
                 continue
             if on_escalation and not waits_for_owner(task, config):
                 on_escalation(task, ref, text)

@@ -313,8 +313,8 @@ class Cli(Dispatch):
         self.seed(issue(step='grill', comments=[block([ref], {'grill-page': 'http://localhost:1/x'})]))
         mail = f'──── From: x (escalation) ────\nBlocked: no report {ref["dispatch"]}'
         env_done = self.run_event(mail)
-        self.assertTrue(json.loads(env_done.stdout.splitlines()[-1])['handled'])
-        self.assertTrue(json.loads(env_done.stdout.splitlines()[-1]).get('dropped'))
+        self.assertTrue(json.loads(env_done.stdout.splitlines()[0])['handled'])          # the mail's line; an event-block summary follows (sf#655)
+        self.assertTrue(json.loads(env_done.stdout.splitlines()[0]).get('dropped'))
         self.assertEqual(self.calls('gh', 'issue', 'create'), [])      # not a fix task either
 
     def run_event(self, text):

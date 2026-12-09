@@ -1,5 +1,6 @@
 """Red evidence (owner, 6 Dec 2026): the dispatcher checks from git that each test the PR body names failed at the commit that added it,
 for the behaviour and not for a missing import, and passes at the head. Real git repos, real unittest runs."""
+import os
 import subprocess
 import tempfile
 import unittest
@@ -195,12 +196,81 @@ class NestedPackages(unittest.TestCase):
         self.assertIn('AssertionError', got.slices[0]['red'])
         self.assertEqual(got.slices[0]['green'], 'passes at head')
 
+    def test_an_assertion_whose_values_quote_a_missing_module_message_is_still_a_red(self):
+        self.add_vitest_package()
+        runs = Runs(red='AssertionError: Lists differ: ["fails for a missing import (Error [ERR_MODULE_NOT_FOUND]: Cannot find package \'orca\')"] != []')
+        got = self.check(body(test='pkg/a/test/x.test.ts::reads x'), runs)
+        self.assertEqual(got.problems, [])
+        self.assertEqual(got.slices[0]['green'], 'passes at head')
+
     def test_a_missing_module_of_the_code_under_test_is_still_a_problem(self):
         self.add_vitest_package()
         runs = Runs(red="Error: Cannot find module '../src/x.js' imported from test/x.test.ts")
         got = self.check(body(test='pkg/a/test/x.test.ts::reads x'), runs)
         self.assertEqual(len(got.problems), 1)
         self.assertIn('missing import or symbol', got.problems[0])
+
+
+FAKE_ORCA = """#!/bin/sh
+# Prints what `orca plugin test .` prints: one line per test, then the failures. The code at the head fixes 'reads x'.
+[ "$1 $2 $3" = "plugin test ." ] || { echo "unexpected: $*"; exit 9; }
+if grep -q fixed src/x.ts; then
+  echo "\u2714 keeps y (1.2ms)"; echo "\u2714 reads x's data (3.4ms)"; echo "\u2139 fail 0"; exit 0
+fi
+echo "\u2714 keeps y (1.2ms)"
+echo "\u2716 reads x's data (3.4ms)"
+echo "\u2716 other test that also fails (1ms)"
+echo "\u2139 fail 2"
+echo "\u2716 failing tests:"
+echo "\u2716 reads x's data (3.4ms)"
+echo "  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:"
+echo "    actual: [], expected: [ 'x' ]"
+echo "\u2716 other test that also fails (1ms)"
+echo "  Error: boom"
+exit 1
+"""
+
+
+class OrcaPlugins(unittest.TestCase):
+    """An Orca plugin's tests import `orca/testing`, which only `orca plugin test` resolves; the check runs that and reads the named test's
+    own line, so another failing test of the plugin neither reds nor greens it (sf#797)."""
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        root = Path(self._tmp.name)
+        (root / 'repo').mkdir()
+        self.repo = Repo(root / 'repo')
+        self.base = self.repo.commit({'README.md': 'x\n'}, 'base')
+        bin_dir = root / 'bin'
+        bin_dir.mkdir()
+        (bin_dir / 'orca').write_text(FAKE_ORCA)
+        (bin_dir / 'orca').chmod(0o755)
+        path = os.environ.get('PATH', '')
+        os.environ['PATH'] = f'{bin_dir}:{path}'
+        self.addCleanup(os.environ.__setitem__, 'PATH', path)
+
+    def commit_plugin(self):
+        self.repo.commit({'plugins/p/orca-plugin.json': '{"id": "p"}\n', 'plugins/p/src/x.ts': 'export const x = 0\n',
+                          'plugins/p/src/x.test.ts': "import { test } from 'orca/testing'\ntest('reads x\\'s data', () => {})\n"}, 'test')
+
+    def test_a_plugin_test_is_red_on_its_own_assertion_and_green_at_the_head(self):
+        self.commit_plugin()
+        self.repo.commit({'plugins/p/src/x.ts': 'export const x = 1 // fixed\n'}, 'impl')
+        got = redcheck.check(str(self.repo.root), body(test="plugins/p/src/x.test.ts::reads x's data", output='AssertionError'), self.base,
+                             self.repo.git('rev-parse', 'HEAD'))
+        self.assertEqual(got.problems, [])
+        self.assertIn('AssertionError', got.slices[0]['red'])
+        self.assertEqual(got.slices[0]['green'], 'passes at head')
+
+    def test_a_plugin_test_the_run_never_reports_is_a_problem(self):
+        self.commit_plugin()
+        self.repo.commit({'plugins/p/src/x.ts': 'export const x = 1 // fixed\n'}, 'impl')
+        self.repo.commit({'plugins/p/src/y.test.ts': "import { test } from 'orca/testing'\\ntest('a test the run never reports', () => {})\\n"}, 'test y')
+        got = redcheck.check(str(self.repo.root), body(test='plugins/p/src/y.test.ts::a test the run never reports'), self.base,
+                             self.repo.git('rev-parse', 'HEAD'))
+        self.assertEqual(len(got.problems), 1, got.problems)
+        self.assertIn('missing import or symbol', got.problems[0])           # a test the run never reports is a wrong-reason red, not a pass
+        self.assertNotIn("Cannot find package 'orca'", got.problems[0])      # judged from orca plugin test's lines, not node's own import failure
 
 
 class ParseBody(unittest.TestCase):

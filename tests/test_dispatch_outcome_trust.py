@@ -55,8 +55,42 @@ class Outcome(unittest.TestCase):
         self.run_at(1000 + 7 * DAY, commits=['Revert "x" This reverts commit abc1234def.'])
         self.assertEqual(len(self.bad), 1)                         # bad stays bad; one retro
         self.assertIn('reverted', outcome.reverted('a/b', 'abc1234def', 0, fake_gh(commits=['This reverts commit abc1234def.'])))
-        self.assertIn('PR #20', outcome.later_fix('a/b', 7, '12', ['src/x.py'], 0, fake_gh(prs=[{'number': 20, 'title': 'fix x', 'files': [{'path': 'src/x.py'}]}])))
+        self.assertIn('PR #20', outcome.later_fix('a/b', 7, '12', ['src/x.py'], 0, fake_gh(prs=[
+            {'number': 20, 'title': 'fix x', 'body': 'Fixes #7', 'mergedAt': AFTER, 'files': [{'path': 'src/x.py'}]}])))
         self.assertIsNone(outcome.later_fix('a/b', 7, '12', ['src/x.py'], 0, fake_gh(prs=[{'number': 21, 'title': 'fix y', 'files': [{'path': 'y.py'}]}])))
+
+
+AFTER = '1970-01-02T00:00:00Z'      # merged a day after the task's PR (merged_at 1000 s after the epoch)
+BEFORE = '1970-01-01T00:00:00Z'
+
+
+class LaterFix(unittest.TestCase):
+    """sf#918 (seen on #655): a later PR is this task's fix only when it names the task (#n) or the task's merge commit, and merged
+    after the task's PR. Sharing a hub file such as bin/dispatch and a title with "fix" in it named PR #891 as the fix of #857."""
+    FILES = ['bin/dispatch', 'dispatcher/frontdesk.py']
+
+    def judged(self, *prs):
+        row = {'pr': '857', 'files': self.FILES, 'merged_at': 1000, 'merge_commit': 'abc1234def567'}
+        gh = fake_gh(prs=prs)
+        return outcome.judge('a/b#655', row, None, gh)
+
+    def test_a_later_fix_that_only_shares_a_hub_file_is_not_this_tasks_fix(self):
+        self.assertEqual(self.judged({'number': 891, 'title': 'sf#874: a conflict fix that joins code carries a joint test', 'body': 'Closes #874',
+                                      'mergedAt': AFTER, 'files': [{'path': 'bin/dispatch'}]}), [])
+
+    def test_a_later_pr_that_says_it_fixes_the_task_is_its_fix(self):
+        got = self.judged({'number': 900, 'title': 'fix the router hand-off', 'body': 'Fixes #655', 'mergedAt': AFTER, 'files': [{'path': 'x.py'}]})
+        self.assertEqual(len(got), 1)
+        self.assertIn('PR #900', got[0])
+
+    def test_a_later_pr_that_names_the_merge_commit_is_its_fix(self):
+        got = self.judged({'number': 901, 'title': 'fix a regression', 'body': 'abc1234 broke the hand-off', 'mergedAt': AFTER, 'files': []})
+        self.assertEqual(len(got), 1)
+        self.assertIn('PR #901', got[0])
+
+    def test_a_pr_merged_before_the_task_is_never_its_fix(self):
+        self.assertEqual(self.judged({'number': 850, 'title': 'fix #655 first try', 'body': 'Fixes #655', 'mergedAt': BEFORE,
+                                      'files': [{'path': 'bin/dispatch'}]}), [])
 
 
 class Trust(unittest.TestCase):
