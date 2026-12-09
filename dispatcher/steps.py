@@ -21,7 +21,6 @@ KEYS = {'name', 'kind', 'role', 'gate', 'when', 'requires', 'next', 'rework', 'o
 ROOT = Path(__file__).resolve().parent.parent
 LEGACY_CONFIG = ROOT / 'dispatcher.yaml'
 FACTORY_CONFIG = ROOT / 'factory.yaml'     # sf#598: when present it is the one file; dispatcher.yaml is the fallback until PR 3 deletes it
-DEFAULT_CONFIG = LEGACY_CONFIG
 
 
 def default_config_path() -> Path:

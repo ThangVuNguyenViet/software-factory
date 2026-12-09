@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Callable, Iterable, Optional, Set, Tuple
 
 MAX_FOLDS = 2       # a task takes at most two folded issues; past that a new issue is its own task, so no task grows without end
-FOLD_MARK = 'Folded in from #'
 
 # steps where the open task can still take more scope; at verify or the merge gate the new work waits for its own task instead
 OPEN_STEPS = ('grill', 'prototype', 'prototype-gate', 'build')

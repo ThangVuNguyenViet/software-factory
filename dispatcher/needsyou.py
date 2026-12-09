@@ -14,8 +14,6 @@ from typing import Optional
 
 from . import askpage, frontdesk, ledger, reviewsession
 
-NUDGE = 'nudge: needs-you sync'      # the retired automation's prompt; GOD's router drops a leftover one
-
 
 def _path(state) -> Path:
     return Path(state) / 'needs-you.json'
@@ -203,30 +201,26 @@ def note(state, task_id: str, key: str, line: str) -> None:
         _events_path(state).write_text(json.dumps(events, indent=1, sort_keys=True) + '\n')
 
 
-def _finished_path(state) -> Path:
-    return Path(state) / 'task-finished.json'
-
-
-def _done_path(state) -> Path:
-    return Path(state) / 'item-done.json'
+FINISHED, DONE = 'task-finished.json', 'item-done.json'     # finished tasks (task id -> line); items closed and refusals
 
 
 def finish(state, task_id: str, line: str) -> None:
     """The task is over (merged, or closed on the owner's answer): its items close in the next sync (item 361, paino#204)."""
-    finished = _read(_finished_path(state))
-    if finished.get(task_id) != line:
-        Path(state).mkdir(parents=True, exist_ok=True); _finished_path(state).write_text(json.dumps({**finished, task_id: line}, indent=1, sort_keys=True) + '\n')
+    if _read(Path(state) / FINISHED).get(task_id) != line:
+        Path(state).mkdir(parents=True, exist_ok=True)
+        (Path(state) / FINISHED).write_text(json.dumps({**_read(Path(state) / FINISHED), task_id: line}, indent=1, sort_keys=True) + '\n')
 
 
 def _dones(state, items: dict) -> list:
     """[{op: done, item, task, line}]: each item of a finished task ('a/b#7', 'merge:a/b#7', ...) not closed yet, once per item."""
-    record = _read(_done_path(state))
-    finished, closed, tries = _read(_finished_path(state)), set(record.get('items', [])), record.get('refused', {})
+    record = _read(Path(state) / DONE)
+    finished, closed, tries = _read(Path(state) / FINISHED), set(record.get('items', [])), record.get('refused', {})
     ops, seen = [], set()
     for key, item in sorted(items.items()):
         task_id = key.split(':', 1)[-1]
         if task_id in finished and str(item) not in closed | seen and tries.get(str(item), 0) < GIVE_UP:
-            seen.add(str(item)); ops.append({'op': 'done', 'key': key, 'item': str(item), 'task': task_id, 'line': finished[task_id]})
+            seen.add(str(item))
+            ops.append({'op': 'done', 'key': key, 'item': str(item), 'task': task_id, 'line': finished[task_id]})
     return ops
 
 
@@ -300,7 +294,7 @@ def applied(state, results: list) -> dict:
     items = frontdesk._items(Path(state))
     linked, refused = _read(_linked_path(state)), _read(_refused_path(state))
     posted = _read(_posts_path(state))
-    closed, tries = _read(_done_path(state)).get('items', []), _read(_done_path(state)).get('refused', {})
+    closed, tries = _read(Path(state) / DONE).get('items', []), _read(Path(state) / DONE).get('refused', {})
     done = 0
     for r in results:
         for ref in r.get('unlinked') or []:
@@ -327,7 +321,7 @@ def applied(state, results: list) -> dict:
         elif r['op'] == 'done' and r.get('item') and str(r['item']) not in closed:
             closed.append(str(r['item']))
     if closed or tries:
-        _done_path(state).write_text(json.dumps({'items': closed, 'refused': tries}, indent=1, sort_keys=True) + '\n')
+        (Path(state) / DONE).write_text(json.dumps({'items': closed, 'refused': tries}, indent=1, sort_keys=True) + '\n')
     if posted:
         _posts_path(state).write_text(json.dumps(posted, indent=1, sort_keys=True) + '\n')
     _path(state).write_text(json.dumps(have, indent=1, sort_keys=True) + '\n')
