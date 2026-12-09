@@ -84,13 +84,27 @@ def disk_held(allowed: bool, line: str) -> bool:
 def clean_on_disk_hold(config, state, machine: str, ask, held_line: str, dry_run: bool = False) -> tuple:
     """ADR 0038, sf#827 (owner, grill #665 Q3 A): the machine's gate held for disk. Run wt-cap on every repo of it at once and ask the
     gate again (`ask` returns (allowed, line)); if it still holds for disk, run wt-cap --disk-hold-only (build output of idle worktrees,
-    then pnpm store prune with the first repo only) and ask once more. Once per machine per tick: a later read in the same tick keeps the hold (`held_line`), no cleanup."""
+    then pnpm store prune with the first repo only) and ask once more. Once per machine per tick: a later read in the same tick keeps the
+    hold (`held_line`), no cleanup. While the disk stays full, the next cleanup waits DISK_HOLD_EVERY (10 minutes, owner) from the last
+    one, kept in <state>/state/disk-hold.json so it holds across ticks and restarts."""
     if machine in _cleaned:
         return False, held_line
     _cleaned[machine] = True
     if state is None:
         return False, held_line         # no state folder (a bare capacity read): no log and no holds to pass, so no cleanup
     root = Path(state)
+    last = root / 'state' / 'disk-hold.json'
+    try:
+        stamps = json.loads(last.read_text())
+        stamps = stamps if isinstance(stamps, dict) else {}
+    except (OSError, ValueError):
+        stamps = {}
+    now = time.time()
+    if now - float(stamps.get(machine) or 0) < DISK_HOLD_EVERY:
+        return False, held_line         # cleaned less than 10 minutes ago and still full: wait (never every minute)
+    if not dry_run:
+        last.parent.mkdir(parents=True, exist_ok=True)
+        last.write_text(json.dumps({**stamps, machine: now}))
     root.mkdir(parents=True, exist_ok=True)
     held = holds(root)
     with (root / 'wt-cap.log').open('a') as log:

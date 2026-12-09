@@ -13,7 +13,7 @@ The owner asked (6 Dec): "do we rely on Orca, or should we have a ticker ... mak
 **Decision.**
 - The same ticker, in code, also removes a worktree whose issue is closed and every child ticket closed, when no Orca agent has worked in it for an hour. Its leftovers are saved first (uncommitted files as a patch, unpushed commits as a git bundle).
 - An orphan worktree (not listed in Orca) untouched for 7 days is removed, its leftovers saved the same way.
-- When a machine's capacity check holds for disk, the cleanup runs on that machine at once; if it still holds, the pnpm store is pruned and build output in idle worktrees is deleted; then the check is asked again in the same tick.
+- When a machine's capacity check holds for disk, the cleanup runs on that machine at once; if it still holds, the pnpm store is pruned and build output in idle worktrees is deleted; then the check is asked again in the same tick. While the disk stays full, the next cleanup waits 10 minutes from the last (owner, 8 Dec 2026, #827: "Wait 10 minutes between cleanups"), so the one-minute tick never sweeps every repo each minute.
 - Repos with heavy tracked media get carehub's lean checkout (git sparse checkout) in their Orca setup, paino first.
 
 **Rejected.** Cleanup only when the dispatcher closes a task (issues closed by hand would stay); an Orca automation where an agent decides (a hidden model call, and the rule fits in code); removal by hand. A weekly pnpm store prune and deleting build output after a day idle were offered and not picked: they run only on a disk hold. pnpm's global virtual store was not picked: node_modules is already hard-linked (or cloned on the Mac) to one store, so it buys setup speed, not disk.
