@@ -349,7 +349,8 @@ def who(session: Path) -> dict:
 def start_server(session: Path, own_home: bool = True) -> dict:
     """`server.mjs serve --detach`: prints the ready line with the page's url; reuses a server already up for this session. A design
     session under grill-with-ui's own home (own_home False) keeps that home."""
-    env = {k: v for k, v in os.environ.items() if k not in ('ORCA_TERMINAL_HANDLE', 'ORCA_ENVIRONMENT')}  # the server would record this process's terminal over the worker's
+    from . import host
+    env = host.server_env()  # the server would record this process's terminal over the worker's, and speak as this session
     if own_home:
         env['GRILL_HOME'] = str(Path(session).parent)
     done = subprocess.run([node(), str(grill_home() / 'server.mjs'), 'serve', '--session', str(session), '--detach'],

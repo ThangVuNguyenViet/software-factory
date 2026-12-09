@@ -75,12 +75,20 @@ export function watchNeedsYou(log: (line: string) => void, sync = () => syncNeed
 // A worker_done that succeeded closes every In-progress item of GOD's linked to that worker (god work opens one item per owner
 // request). Plain code, no model turn, so a finished request never sits open (owner, 9 Dec 2026: requests were started and forgotten).
 export function closeItemsOnDone(text: string, log: (line: string) => void, orca = orcaAsync) {
-  if (!/\(worker_done\)/.test(text.slice(0, 600))) return
-  const pay = text.match(/\[Payload: (\{.*?\})\]/s)
-  let p: any = {}
-  try { p = pay ? JSON.parse(pay[1]) : {} } catch { return }
-  if (!p.dispatchId || p.outcome !== "succeeded") return
-  const subject = (text.match(/\nSubject: ([^\n]*)/)?.[1] ?? "Worker reported done").slice(0, 200)
+  // one input can carry Orca's notes first and several mails: look at every "──── From: ... (worker_done) ────" block (sf, 9 Dec 2026:
+  // the first version read only the first 600 characters and missed a done that came after two Orca notes)
+  for (const block of text.split("──── From:").slice(1)) {
+    if (!/^[^\n]*\(worker_done\) ────/.test(block)) continue
+    const pay = block.match(/\[Payload: (\{.*?\})\]/s)
+    let p: any = {}
+    try { p = pay ? JSON.parse(pay[1]) : {} } catch { continue }
+    if (!p.dispatchId || p.outcome !== "succeeded") continue
+    const subject = (block.match(/\nSubject: ([^\n]*)/)?.[1] ?? "Worker reported done").slice(0, 200)
+    closeLinked(p, subject, log, orca)
+  }
+}
+
+function closeLinked(p: any, subject: string, log: (line: string) => void, orca: typeof orcaAsync) {
   void (async () => {
     const listed = await orca(["bot", "item", "list", "--bot", "GOD", "--link", `dispatch:${p.dispatchId}`, "--json"])
     let items: any[] = []

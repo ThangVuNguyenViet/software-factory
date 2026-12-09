@@ -73,6 +73,11 @@ except Exception: print("")' || true)
     [ -n "$l" ] || continue
     if awk -v a="$l" -v b="$best_load" 'BEGIN{exit !(a<b)}'; then best=$m; best_load=$l; fi
   done
+  # Work tied to this Mac stays here (owner, 9 Dec 2026 "agree": a grill-session restart went to khampha and my-pc, where the
+  # session does not exist): owner pages (grill, review, ask, Needs you links), UI and screenshots, Chrome, and any /Users/ path.
+  if printf '%s' "$words" | grep -qiE 'grill|review page|page|session|needs.you|chrome|screenshot|prototype|\bui\b|/Users/|localhost|127\.0\.0\.1'; then
+    best=local; best_load="pinned to the Mac: owner pages, UI or a Mac path"
+  fi
   slug=$(printf '%s' "$r" | tr 'A-Z' 'a-z')
   if [ "$best" != local ]; then
     rid=$(orca project setups --environment "$best" 2>/dev/null | awk -v p="project:github:$slug" '$2==p && /ready/ {print $1; exit}')

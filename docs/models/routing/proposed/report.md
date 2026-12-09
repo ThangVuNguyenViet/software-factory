@@ -1,6 +1,6 @@
 # Routing
 
-TLC reached 8 states and 10 steps. The chart draws 7 states and 7 arrows.
+TLC reached 7 states and 8 steps. The chart draws 6 states and 5 arrows.
 The view hides 3 steps, so the chart does not draw them.
 
 ## Rules that hold
