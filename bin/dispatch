@@ -2387,7 +2387,12 @@ def main(argv=None) -> int:
             return code
         if args.cmd == 'ask-serve':
             root = Path(args.state)
-            port, token = askpage.last_address(root)    # a restarted server keeps its url, so a tab the owner still has open goes on working
+            token = port = None
+            try:      # a restarted server keeps its url, so a tab the owner still has open goes on working
+                old = json.loads(askpage.info_file(root).read_text())['url']
+                port, token = int(old.split(':')[2].split('/')[0]), old.rstrip('/').rsplit('/', 1)[1]
+            except (OSError, ValueError, KeyError, IndexError):
+                pass
             try:
                 server = askpage.AskServer(root, lambda i, l, t: answer_ask(config, root, i, l, t),
                                            lambda i: open_worker(config, (askpage.load(root, i) or {}).get('task') or ''), token, port or 0,
