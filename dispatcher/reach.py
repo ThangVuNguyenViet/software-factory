@@ -2,6 +2,7 @@
 Local is always reachable. One probe per machine per process (a tick reads capacity several times)."""
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 import time
@@ -18,6 +19,11 @@ def probe(machine: str) -> Tuple[bool, str]:
         return True, ''
     if machine in _down:            # its Orca does not answer this tick (sf#731): no work goes there, whatever ssh says
         return False, f'its Orca does not answer: {_down[machine].splitlines()[0][:120] if _down[machine] else "no answer"}'
+    return ssh(machine)
+
+
+def ssh(machine: str) -> Tuple[bool, str]:
+    """`ssh <machine> true`, once per tick (cached until forget()), whatever its Orca does."""
     if machine in _cache:
         return _cache[machine]
     try:
@@ -123,6 +129,41 @@ def known_down(state: Optional[Path]) -> list:
     """The machines with a first-down time on record."""
     folder = Path(state) / 'unreachable' if state else None
     return sorted(p.name[:-len('.since')] for p in folder.glob('*.since')) if folder and folder.is_dir() else []
+
+
+# ---- No way in (sf#767) ---------------------------------------------------------------------------------------------------------------
+# A machine the Mac reaches with libexec/ssh-two-ways (brother-vm: Cloudflare, then Tailscale) has <state>/reach/<machine>.json, written
+# by every ssh connection to it. The tick probes each such machine (one `ssh <machine> true`, which writes the record afresh); when no way
+# has worked for over 5 minutes (owner, 7 Dec 2026, q6 = A) it is one line on the waiting list and in Needs you, gone when a way works.
+
+UNREACHABLE_AFTER = 300
+
+
+def ways_record(machine: str, state: Optional[Path]) -> dict:
+    try:
+        return json.loads((Path(state) / 'reach' / f'{machine}.json').read_text()) if state else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def watched(state: Optional[Path]) -> list:
+    """The machines reached through ssh-two-ways: those with a record."""
+    folder = Path(state) / 'reach' if state else None
+    return sorted(p.stem for p in folder.glob('*.json') if not p.name.startswith('.')) if folder and folder.is_dir() else []
+
+
+def no_way_in(state: Optional[Path], now: Optional[float] = None, after: int = UNREACHABLE_AFTER) -> list:
+    """[{machine, since, tried}]: the watched machines no way has reached for `after` seconds or more, by their last records."""
+    now = time.time() if now is None else now
+    out = []
+    for machine in watched(state):
+        rec = ways_record(machine, state)
+        if 'way' not in rec or rec['way'] is not None:
+            continue
+        since = float(rec.get('down_since') or rec.get('at') or now)
+        if now - since >= after:
+            out.append({'machine': machine, 'since': since, 'tried': [t.get('way', '') for t in rec.get('tried') or []]})
+    return out
 
 
 def outages(state: Optional[Path], now: Optional[float] = None, after_minutes: int = 30, tasks: Optional[dict] = None) -> list:

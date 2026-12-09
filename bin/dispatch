@@ -242,6 +242,8 @@ def tick(config, state: Path) -> int:
     full = dryrun.active() or gate.full_due(data, now)
     tasks = ledger.load(config.repos, config, cache=None if dryrun.active() else Path(state) / 'state' / 'issue-cache')
     reach.forget()                         # a machine is probed afresh each tick: one that answers again takes work again
+    for machine in reach.watched(state):   # sf#767: a machine with two ways in is probed every tick, for the owner's line after 5 minutes
+        reach.ssh(machine)
     WAITING.clear()
     STOPPED_NOW.clear()
     MERGED_NOW.clear()
@@ -321,16 +323,29 @@ def tick(config, state: Path) -> int:
 
 
 def outage_lines(state: Path, waited: dict) -> list:
-    """sf#731 (ADR 0034): a machine whose Orca has not answered for 30 minutes is one line on the owner's waiting list; a machine that
+    """sf#767: a machine no way in has reached for 5 minutes is one line (owner, 7 Dec 2026). sf#731 (ADR 0034): a machine whose Orca has
+    not answered for 30 minutes is one line on the owner's waiting list; a machine that
     is not down this tick has its first-down time cleared, so its line goes."""
     for machine in reach.known_down(state):
         if not reach.down(machine):
             reach.back_up(machine, state)
-    lines = []
+    lines, dark = [], set()
+    for o in reach.no_way_in(state):
+        dark.add(o['machine'])
+        n = waited.get(o['machine'], 0)
+        since = time.strftime('%H:%M on %d %b', time.localtime(o['since']))
+        tried = ' or '.join(o['tried']) or 'ssh'
+        tasks = f'{n} task{"" if n == 1 else "s"} wait{"s" if n == 1 else ""} there and go on' if n else 'Its tasks and pages come back'
+        lines.append({'key': f'unreachable:{o["machine"]}', 'task': None, 'url': '', 'machine': True,
+                      'title': f"{o['machine']} cannot be reached",
+                      'what': f'Not reachable through {tried} since {since}. {tasks} by themselves when it answers; if it stays dark, '
+                              f'check its power and Wi-Fi'})
     for o in reach.outages(state, tasks=waited):
+        if o['machine'] in dark:        # the line above already says it: no way in at all, not only its Orca
+            continue
         n = o['tasks']
         since = time.strftime('%H:%M on %d %b', time.localtime(o['since']))
-        lines.append({'key': f'outage:{o["machine"]}', 'task': None, 'url': '',
+        lines.append({'key': f'outage:{o["machine"]}', 'task': None, 'url': '', 'machine': True,
                       'title': f"{o['machine']}'s Orca has not answered since {since}",
                       'what': f'{n} task{"" if n == 1 else "s"} wait{"s" if n == 1 else ""} there. Check that the machine is on and its '
                               f'Orca is running (ssh {o["machine"]}, then open Orca); the line goes when it answers'})

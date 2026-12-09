@@ -113,13 +113,21 @@ def greet(way: Way, wait: float) -> bytes:
 
 
 def record(machine: str, took, tried: list) -> None:
+    """<state>/reach/<machine>.json: the way taken (None: no way in), the ways that failed first, and since when no way has worked
+    (down_since, kept across failed connections; gone once one works)."""
     folder = Path(os.environ.get('DISPATCH_STATE') or Path.home() / '.orca' / 'bots' / 'god') / 'reach'
+    now = time.time()
+    row = {'machine': machine, 'way': took, 'at': now, 'tried': tried}
+    if took is None:
+        try:
+            before = json.loads((folder / f'{machine}.json').read_text())
+        except (OSError, ValueError):
+            before = {}
+        was_down = 'way' in before and before['way'] is None
+        row['down_since'] = (before.get('down_since') or now) if was_down else now
     try:
         folder.mkdir(parents=True, exist_ok=True)
         tmp = folder / f'.{machine}.{os.getpid()}.json'
-        row = {'machine': machine, 'way': took, 'at': time.time(), 'tried': tried}
-        if took is None:
-            row['down_since'] = row['at']       # STUB(sf#767): not kept across failed connections yet
         tmp.write_text(json.dumps(row) + '\n')
         tmp.replace(folder / f'{machine}.json')
     except OSError:
