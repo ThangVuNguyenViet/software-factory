@@ -159,5 +159,48 @@ class ResumeLost(Dispatch):
         self.assertIn('held', ' '.join(a.get('why', '') for a in self.actions(done) if a['action'] == 'wait'), done.stdout)
 
 
+class IdleWorker(Dispatch):
+    """Owner, 9 Dec 2026: "a LOT of the stuff I've given out are forgotten ... these issue are not picked up". 47 of 54 tasks waited on
+    "the build worker to finish" behind a session whose agent process had exited with no worker_done (carehub#1158: "Waiting: CareHub
+    inbox and web suites" on 8 Dec, then nothing for a day). Its process is gone, so nothing can wake it: one fresh worker
+    replaces it and carries over what its folder holds."""
+
+    block, orca_worker, comments, workers, brief = (ResumeLost.block, ResumeLost.orca_worker, ResumeLost.comments, ResumeLost.workers,
+                                                    ResumeLost.brief)
+
+    def build_task(self, progress='2026-12-08T07:03:53.063Z', state='ready', liveness='exited'):
+        (self.root / 'worktrees' / 'app-7-build').mkdir(parents=True, exist_ok=True)
+        self.seed(issue(step='build', labels=['approved:grill'], extra=[self.block('build', 'build', {})]))
+        self.orca_worker(state=state, liveness=liveness, stage='input_accepted', progressUpdatedAt=progress,
+                         progress='Waiting: CareHub inbox and web suites', workspace=f'repo-1::{self.root}/worktrees/app-7-build')
+
+    def sends(self):
+        return self.calls('orca', 'orchestration', 'send')
+
+    def test_an_idle_session_whose_process_exited_is_replaced_once_and_its_folder_named(self):
+        self.build_task()
+        done = self.run_cli('tick')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        acts = [a for a in self.actions(done) if a['action'] == 'resume-lost']
+        self.assertEqual([(a['role'], a['why']) for a in acts], [('build', 'idle')], done.stdout)
+        self.assertEqual(self.started_names(), ['app-7-build'])
+        self.assertIn(f'worker-show --dispatch {OLD}', self.brief(self.starts()[0]))     # its unpushed work is carried over
+        db = self.db()      # the fresh worker is running: the next tick starts nothing more
+        db['orca']['workers'][acts[0]['dispatch']] = {'dispatchId': acts[0]['dispatch'], 'liveness': 'live', 'state': 'ready'}
+        self.state_file.write_text(json.dumps(db))
+        again = self.run_cli('tick')
+        self.assertEqual((again.returncode, len(self.starts())), (0, 1), again.stdout)
+
+    def test_a_running_session_a_fresh_note_or_a_reported_session_is_left_alone(self):
+        from datetime import datetime, timezone
+        fresh = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z')
+        for kwargs in ({'liveness': 'live'}, {'progress': fresh}, {'state': 'succeeded'}, {'liveness': 'unverifiable'}):
+            with self.subTest(**kwargs):
+                self.build_task(**kwargs)
+                done = self.run_cli('tick')
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual((self.starts(), self.sends()), ([], []), done.stdout)
+
+
 if __name__ == '__main__':
     unittest.main()

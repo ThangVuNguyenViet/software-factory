@@ -118,19 +118,19 @@ const obj = (properties: Record<string, unknown>, required: string[] = []) => ({
 const args = (what: string) => ({ type: "array", items: { type: "string" }, description: what })
 
 const SCHEMAS: Record<string, [string, unknown]> = {
-  orca: ["Run the Orca CLI with an argument list: bot items, orchestration (worker-start for a quick fix in your Run, send, check, worker-show, worker-read), terminal read/send, agent read, worktree ps, repo and host list... Multiline text: pass files [{flag:'--text-file', content}]. Not available: computer, worktree create (a worker's --worktree new-child makes one), automations create/run/edit.",
+  orca: ["Run the Orca CLI with an argument list: bot items, orchestration (send, check, worker-show, worker-read; workers start only through `god work` or `god idea`), terminal read/send, agent read, worktree ps, repo and host list... Multiline text: pass files [{flag:'--text-file', content}]. Not available: computer, worktree create (a worker's --worktree new-child makes one), automations create/run/edit.",
     obj({ args: args("Arguments after `orca`"), files: { type: "array", items: obj({ flag: { type: "string" }, content: { type: "string" } }, ["flag", "content"]) } }, ["args"])],
-  gh: ["Run the GitHub CLI with an argument list (no shell): issue, pr, run verbs. File a request as `issue create --label step:grill`. gh api is not available.",
+  gh: ["Run the GitHub CLI with an argument list (no shell): issue, pr, run verbs, to read. A product idea is `god idea` (shell), never an issue you file here. gh api is not available.",
     obj({ args: args("Arguments after `gh`") }, ["args"])],
-  dispatch: ["Run the dispatcher (bin/dispatch, plain code) on GOD's state: status, sessions --open, route, file-change, session, state, doctor, needs-you, pages, stats, adopt, event (text in stdin) and the rest. Not available: approve, review-answer, tick, loop, launchd; --state and --config are fixed.",
+  dispatch: ["Run the dispatcher (bin/dispatch, plain code) on GOD's state: status, sessions --open, route, file-change, state, doctor, pages, adopt, event (text in stdin) and the rest. Not available: approve, review-answer, tick, loop, launchd; --state and --config are fixed.",
     obj({ args: args("Verb and its arguments, e.g. [\"status\"]"), stdin: str("Text for `event` (one mail)") }, ["args"])],
   shell: ["Run `~/.orca/bots/god/bin/god work|idea|status ...` (SOUL.md). Anything that needs looking into (logs, code, PRs, pages) is `god work`, not your own commands. Not available: merges, git push, the owner's gates, the dispatcher's tick or loop, rm -r.",
     obj({ command: str("The bash command") }, ["command"])],
-  relay_report: ["Post a worker's last report or question to the owner BYTE FOR BYTE (never re-type, summarise or shorten it). You choose only the dispatch and where it goes: item:<n> (item comment), reply (the thread or chat that woke you), or ask:<n> (Needs you: the worker's question as an ask line with quick-reply options, the recommended one first). A question with no options comes back needs_options and is not posted.",
-    obj({ dispatch: str("ctx_... of the worker that reported"), target: str("item:<n>, reply, or ask:<n>"), message_id: str("msg_... of the exact mail, if you have it") }, ["dispatch", "target"])],
+  relay_report: ["Post a worker's last report or question to the owner BYTE FOR BYTE (never re-type, summarise or shorten it). You choose only the dispatch and where it goes: item:<n> (item comment) or reply (the thread or chat that woke you). A question for the owner is never posted as options on an item: it goes to `god work` as 'build a one-question page for the owner: <question>' (owner, 4 Dec 2026; ADR 0046 round 2.4).",
+    obj({ dispatch: str("ctx_... of the worker that reported"), target: str("item:<n> or reply"), message_id: str("msg_... of the exact mail, if you have it") }, ["dispatch", "target"])],
   wiki: ["GOD's memory, a dated wiki (~/.orca/bots/god/wiki). read: index.md (default) or a page by name; read index first. add: one dated claim to a page (supersedes eNN when it replaces an older claim). Never write MEMORY.md.",
     obj({ action: { type: "string", enum: ["read", "add"] }, page: str("Page name without .md, default index"), text: str("add: the claim"), supersedes: str("add: the id it replaces, e.g. e012") })],
-  router_log: ["The last lines of router.log: what the router did with mail it handled without you (worker_done, nudges, card answers).",
+  router_log: ["The last lines of router.log: what the router did with mail it handled without you (worker_done, nudges, page Sends).",
     obj({ lines: { type: "number", description: "How many lines, default 40" } })],
 }
 

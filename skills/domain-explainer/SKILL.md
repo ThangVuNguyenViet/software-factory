@@ -32,7 +32,7 @@ Not in the explainer: roles, steps, journey, preview, value, pitch, optional tab
 6. Check: `node explainer/check-explainer.mjs explainers/<case> --glossary GLOSSARY.md`. Fix every line it prints.
 7. Draw: `node explainer/render-explainer.mjs explainers/<case>`. It runs `archify finalize` on each diagram, adds the In/Out panel (script step, no model), and writes `index.html`.
 8. Prove the panel: `node explainer/check-panel.mjs explainers/<case>/blocks/dataflow.html` hovers every box and arrow in headless Chrome and must show In and Out on all of them. It also fails when the panel covers the graph or Archify's toolbar, or when the presentation stage does not go full screen. The owner reads the graph and the example side by side (owner, 2026-11-29: "the example data panel should open on hover, and shouldn't take invading space to the graph", and "I can't full screen it"), so the panel is a column the graph makes room for, hover opens it and a click keeps it.
-9. Show the page: `orca tab create --url file://<path>/index.html --split right --focus`, then ask the owner through the Orca chat for Ship or Changes. After Changes, edit the JSON and run steps 6 to 8 again.
+9. Ask the owner Ship or Changes on a one-question page that shows the explainer: `bin/dispatch ask <task> --question "Ship this explainer?" --option "Ship (recommended) | <what it leads to>" --option "Changes | <what it leads to>" --context "<the idea in one line>" --visual <path>/index.html`, served at localhost:8765 and opened in his Chrome; never in chat and never as a file:// tab (legacy-ok: names the old way). After Changes, edit the JSON and run steps 6 to 8 again.
 
 ## Rules
 

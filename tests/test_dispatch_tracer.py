@@ -67,7 +67,7 @@ elif args[:2] == ['pr', 'view']:
     out = json.dumps({'headRefOid': pr['head'], 'files': [{'path': p} for p in pr['files']], 'headRefName': pr.get('branch', 'feature'),
                       'state': pr.get('state', 'OPEN'), 'body': pr.get('body', ''), 'baseRefName': pr.get('base', 'main'),
                       'mergeCommit': pr.get('mergeCommit'), 'mergeable': pr.get('mergeable', 'MERGEABLE'),
-                      'statusCheckRollup': pr.get('checks', [])})
+                      'statusCheckRollup': pr.get('checks', [{'conclusion': 'SUCCESS'}])})
 elif args[:2] == ['pr', 'diff']:
     out = db['prs'][args[2].rsplit('/', 1)[-1]]['diff']
 elif args[:2] == ['pr', 'list']:
@@ -375,7 +375,7 @@ class Dispatch(unittest.TestCase):
                 and (c[1:3] != ['orchestration', 'worker-list'] or prefix[:2] == ('orchestration', 'worker-list'))]
 
     def run_cli(self, *args, home=None, caller='chat-1'):
-        env = {**os.environ, 'PATH': f'{self.bin}:{os.environ["PATH"]}', 'FAKE_STATE': str(self.state_file), 'FAKE_CALLER': caller,
+        env = {**os.environ, 'PATH': f'{self.bin}:{os.environ["PATH"]}', 'DISPATCH_NO_LOCAL_CI': '1', 'FAKE_STATE': str(self.state_file), 'FAKE_CALLER': caller,
                'DISPATCH_WT_CAP': str(self.bin / 'wt-cap'), 'DISPATCH_CONTAIN': str(self.bin / 'contain'), 'DISPATCH_PROC_REAP': str(self.bin / 'proc-reap'), 'DISPATCH_SF_INSTALL': str(self.bin / 'sf-install'), 'DISPATCH_UI_BASELINE': str(self.bin / 'ui-baseline'), 'GOD_STATE_DIR': str(self.root / 'godstate'),
                'REVIEW_STAGING': str(self.root / 'review-staging'), 'DISPATCH_CLASSIFIER': str(self.bin / 'classifier'),
                'GOD_SPAWN_GATE': str(self.root / 'gate.sh'), 'HOLD_TARGETS': self.hold,
@@ -707,7 +707,7 @@ class Resume(Dispatch):
         self.evidenced('2')
         done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '2', '--review-page', page)
         self.assertEqual(done.returncode, 0, done.stderr)
-        env = {'PATH': f'{self.bin}:{os.environ["PATH"]}', 'FAKE_STATE': str(self.state_file), 'FAKE_CALLER': 'chat-1'}
+        env = {'PATH': f'{self.bin}:{os.environ["PATH"]}', 'DISPATCH_NO_LOCAL_CI': '1', 'FAKE_STATE': str(self.state_file), 'FAKE_CALLER': 'chat-1'}
         saved = {k: os.environ.get(k) for k in env}
         os.environ.update(env)
         try:

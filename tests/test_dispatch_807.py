@@ -82,6 +82,45 @@ class PageClick(Case):
         self.assertFalse(self.woken())
 
 
+class AskPageClick(Case):
+    """Item 353, 9 Dec 2026 (sf#893): the owner's answer on a worker's question page ran in the page server's hook, which posted
+    "Owner answered" on the issue and then could not message the worker (stable_pane_required). The tick read the comment, closed the
+    ask as answered elsewhere, and the worker never got the answer."""
+
+    def test_an_answer_outside_orca_reaches_the_worker_through_the_loop(self):
+        from dispatcher import askgrill, askpage, ledger
+        ref = {**worker('build', 'build'), 'sent': ['build']}
+        marker = f'{ledger.ASK_MARK}abc123 -->\n' + json.dumps({'question': 'Use port 80?', 'options': ['Yes (recommended) | now', 'No | later'],
+                                                                 'worker': 'ctx_aaaaaaaaaaaa'})
+        self.seed(issue(step='build', labels=['approved:grill'], comments=[block([ref], {'pr': '12'}),
+                                                                         {'body': marker, 'url': 'https://x/issues/7#issuecomment-5'}]),
+                  prs={'12': pr()})
+        beat(self.home)
+        self.assertEqual(self.cli('tick', orca=True).returncode, 0)
+        ask = [a for a in askpage.open_asks(self.home) if a['kind'] == 'ask'][0]
+        session = askgrill.create(self.home, ask)
+        from dispatcher import reviewsession
+        reviewsession.set_hook(session, ['true'], {'kind': 'ask', 'ask': ask['id']})     # what askgrill.url records when it serves the page
+        (session / 'events.jsonl').write_text(json.dumps({'seq': 1, 'type': 'send', 'actions': [
+            {'type': 'answer', 'q': 'q1', 'kind': 'accept', 'option': 'A'}]}) + '\n')
+        before = len(self.orca_calls())
+
+        done = self.cli('page-event', str(session))         # the page server's hook: no Orca terminal
+        self.assertEqual(done.returncode, 0, done.stderr)
+        answers = lambda: [c['body'] for c in self.db()['issues'][0]['comments'] if c['body'].startswith(ledger.ASK_ANSWER_MARK)]
+        self.assertEqual(answers(), [])                      # nothing says answered before the worker has it
+        self.assertIsNone(askpage.load(self.home, ask['id'])['answered'])
+        self.assertEqual(self.orca_calls()[before:], [])
+        self.assertTrue(self.woken())
+
+        self.assertEqual(self.cli('tick', orca=True).returncode, 0)     # the loop's next round
+        sends = [c for c in self.orca_calls()[before:] if c[1:3] == ['orchestration', 'send'] and 'ctx_aaaaaaaaaaaa' in ' '.join(c)]
+        self.assertEqual(len(sends), 1, self.orca_calls()[before:])
+        self.assertEqual(len(answers()), 1)
+        self.assertIn('Owner answered: Yes', answers()[0])
+        self.assertEqual(askpage.load(self.home, ask['id'])['answered']['label'], 'Yes')
+
+
 class RouterEvent(Case):
     def test_a_nudge_outside_orca_wakes_the_loop_and_runs_no_tick(self):
         self.gate()

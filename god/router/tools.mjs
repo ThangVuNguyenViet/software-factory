@@ -35,7 +35,7 @@ export function relayPost(text, routing, max) {
 }
 
 // Owner asks carry options (owner, 3 Dec: "ask me questions and give me the recommendation options"). A worker's question
-// becomes one ask line plus quick-reply options, the recommended one first and marked with --recommended 1 (Orca adds the
+// becomes one ask line plus its options (legacy-ok: old relay code; ADR 0046 round 2.4 retires options on items), the recommended one first and marked with --recommended 1 (Orca adds the
 // "(recommended)" label itself, so the marker is taken out of the text). Options come from the ask's --options, or else from
 // the question's own enumerated choices: "(1) ... (2) ...", "(a) ... (b) ...", or a numbered or bulleted list after the question.
 const REC_MARK = /\s*[([]\s*(?:recommended|my default|default|my pick)\s*[)\]]\s*/i
@@ -88,7 +88,7 @@ export function askOptions(text, payloadOptions) {
   const shown = opts.map(({ label }) => (label.length <= 80 ? label : `${label.slice(0, 77).replace(/[\s,;:]+\S*$/, '')}… | ${label}`))
   return { options: shown, recommended: r >= 0 ? 1 : null }
 }
-// `orca bot item set ... --ask q --option "X (recommended)" --recommended 1` shows "X (recommended) (recommended)": Orca
+// legacy-ok: old relay code. `orca bot item set ... --ask q --option "X (recommended)" --recommended 1` shows "X (recommended) (recommended)": Orca
 // adds the mark itself (item 172 card, 3 Dec). Each --ask group's option labels lose the marker; a group with a marked
 // option and no --recommended gets --recommended <its 1-based position>. Other args pass through unchanged.
 export function markRecommended(args) {
@@ -118,8 +118,8 @@ export function markRecommended(args) {
   return out
 }
 export const NO_OPTIONS = 'The worker\'s question names no options, so nothing was posted (owner, 3 Dec: every question to him comes with options and a recommended one). '
-  + 'Send it back to the worker with the orca tool (orchestration send --to dispatch:<id>): "Re-ask with orca orchestration ask --question \'<one line ending in ?>\' --options \'<recommended choice> (recommended),<choice>,<choice>\' (comma-separated, no commas inside a choice, the recommended one first)." '
-  + 'If the worker has exited, post it yourself with orca bot item set <n> --status needs-you --comment-file <the worker\'s text> --ask "<question?>" --option "<recommended>" --option "<other>" --recommended 1.'
+  + 'Send it back to the worker with the orca tool (orchestration send --to dispatch:<id>): "Re-ask the owner on a one-question page: bin/dispatch ask <task> --question \'<one line ending in ?>\' --option \'<recommended> (recommended) | <what it leads to>\' --option \'<choice> | <what it leads to>\' --context \'<why now>\'." '
+  + 'If the worker has exited, run god work with "build a one-question page for the owner: <the worker\'s question>" (owner, 4 Dec 2026: questions are Chrome pages, never Needs-you options).'
 
 // sf#877 (owner Q2): every worker GOD starts carries the Waiting note and worker_done rules, added here in code: a rule GOD's model
 // must remember to write into each brief is what failed (8 Dec 2026, ctx_f12c60bf0848). The Waiting rule is the dispatcher's own

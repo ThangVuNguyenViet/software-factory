@@ -83,7 +83,7 @@ test('relay_report: a question with no options is not posted', async () => {
   const s = setup([{ id: 'm', type: 'question', sequence: 1, body: 'What now?', payload: '{"dispatchId":"ctx_aaaaaaaaaaaa"}' }])
   const out = await s.t.relay_report({ dispatch: 'ctx_aaaaaaaaaaaa', target: 'ask:3' })
   assert.equal(out.status, 'needs_options')
-  assert.match(out.error, /--options/)
+  assert.match(out.error, /bin\/dispatch ask .*--option/)   // a one-question page, never options on an item (ADR 0046 round 2.4)
   assert.doesNotMatch(out.error, /send_to_worker|spawn_worker/)
   assert.equal(s.orca().some((a) => a[0] === 'bot'), false)
 })
