@@ -157,6 +157,16 @@ class NestedPackages(unittest.TestCase):
         self.assertTrue(cwd.endswith('/at/pkg/a'), cwd)
         self.assertEqual(got.slices[0]['green'], 'passes at head')
 
+    def test_a_vitest_name_with_regex_characters_is_matched_as_written(self):
+        # vitest reads -t as a pattern: "(ticket 2)" unescaped matches no test, every test is skipped and the red check read it as a pass
+        # (carehub PR #1421).
+        self.repo.commit({'pkg/a/package.json': '{"devDependencies": {"vitest": "3.2.4"}}\n',
+                          'pkg/a/test/x.test.ts': "it('stays empty (ticket 2)', () => expect(1).toBe(2))\n"}, 'test')
+        self.repo.commit({'pkg/a/src/x.ts': 'export const x = 1\n'}, 'impl')
+        runs = Runs()
+        self.check(body(test='pkg/a/test/x.test.ts::stays empty (ticket 2)', output='expected 1 to be 2'), runs)
+        self.assertEqual(runs[0][0][-2:], ['-t', r'stays empty \(ticket 2\)'])
+
     def test_the_copy_links_the_package_folders_node_modules_from_the_live_checkout(self):
         self.add_vitest_package()
         (self.repo.root / 'pkg/a/node_modules/vitest').mkdir(parents=True)
