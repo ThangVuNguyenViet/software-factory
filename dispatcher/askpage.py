@@ -327,25 +327,6 @@ def info_file(state) -> Path:
     return Path(state) / 'ask-server.json'
 
 
-def address_file(state) -> Path:
-    """The ask server's last url, kept when its info file goes: a replaced server comes back on the same port and token, so every item
-    link and open tab through it keeps working (owner, 9 Dec 2026: localhost:58027 went dead when a merge's new page code replaced the
-    server, which came back on 57054 because the old url was deleted before the new server read it)."""
-    return Path(state) / 'ask-server.address'
-
-
-def last_url(state) -> Optional[str]:
-    """The url the next ask server takes: the running one's, else the last one's."""
-    for path in (info_file(state), address_file(state)):
-        try:
-            url = json.loads(path.read_text()).get('url')
-        except (OSError, ValueError, AttributeError):
-            continue
-        if url:
-            return url
-    return None
-
-
 _alive = proc.alive        # a server that exited and was never reaped (a zombie of the loop) is not alive
 
 
@@ -446,17 +427,10 @@ class AskServer:
         tmp = info_file(self.state).with_suffix('.tmp')
         tmp.write_text(json.dumps({'url': self.url, 'pid': os.getpid(), 'code': _code_stamp()}))
         tmp.replace(info_file(self.state))
-        _write_address(self.state, self.url)
 
     def run(self) -> None:
         self.announce()
         self.httpd.serve_forever(poll_interval=0.5)
-
-
-def _write_address(state, url: str) -> None:
-    tmp = address_file(state).with_suffix('.address.tmp')
-    tmp.write_text(json.dumps({'url': url}))
-    tmp.replace(address_file(state))
 
 
 def _code_stamp() -> str:
@@ -472,23 +446,23 @@ def ensure_server(state, argv: list, wait: float = 10.0) -> str:
         got = json.loads(info.read_text() or '{}')
         if _alive(got.get('pid')) and got.get('code') == _code_stamp():
             return got['url']
-        if got.get('url'):
-            _write_address(state, got['url'])
         if _alive(got.get('pid')):      # it runs older page code (owner, 5 Dec 2026: an old-look page after the style change): replace it
             try:
                 os.kill(int(got['pid']), 15)
             except OSError:
                 pass
-            end = time.time() + 5       # its port is free for the new server only once it has exited
-            while _alive(got.get('pid')) and time.time() < end:
+            end = time.time() + 5
+            while _alive(got.get('pid')) and time.time() < end:      # its port is free only once it exited
                 time.sleep(0.05)
-        info.unlink(missing_ok=True)
+        # the url stays for the next server (`ask-serve` reads it): every link through it keeps working (58027 went dead, 9 Dec 2026)
+        info.write_text(json.dumps({'url': got['url']})) if got.get('url') else info.unlink(missing_ok=True)
     Path(state).mkdir(parents=True, exist_ok=True)
     subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     end = time.time() + wait
     while time.time() < end:
-        if info.exists():
-            return json.loads(info.read_text())['url']
+        got = json.loads(info.read_text() or '{}') if info.exists() else {}
+        if got.get('pid'):
+            return got['url']
         time.sleep(0.05)
     raise RuntimeError('the ask page server did not start')
 

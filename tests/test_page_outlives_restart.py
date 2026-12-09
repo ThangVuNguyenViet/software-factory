@@ -58,7 +58,7 @@ class AskServerKeepsItsUrl(unittest.TestCase):
 
     def test_a_server_that_died_comes_back_on_its_last_url(self):
         url = f'http://localhost:{free_port()}/keptToken/'
-        askpage.address_file(self.state).write_text(json.dumps({'url': url}))
+        askpage.info_file(self.state).write_text(json.dumps({'url': url, 'pid': 999999, 'code': 'x'}))     # its process is gone
         self.addCleanup(self.stop_server)
         self.assertEqual(askpage.ensure_server(self.state, self.argv), url)
         self.assertEqual(urllib.request.urlopen(url, timeout=5).status, 200)

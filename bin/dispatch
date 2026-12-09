@@ -229,7 +229,7 @@ def tick(config, state: Path) -> int:
     data = {} if dryrun.active() else gate.load(state)
     full = dryrun.active() or gate.full_due(data, now)
     unlabelled = []
-    ledger.MOVED.clear()                   # the moves of this tick, from the read on (ledger.now)
+    ledger.MOVED.clear()
     tasks = ledger.load(config.repos, config, cache=None if dryrun.active() else Path(state) / 'state' / 'issue-cache', unlabelled=unlabelled)
     every = tasks          # ADR 0046: a held repo's tasks are not acted on (no worker, page or issue); its pages and asks are left as they are
     tasks = [t for t in tasks if t.repo not in config.hold]
@@ -303,7 +303,7 @@ def tick(config, state: Path) -> int:
     if not dryrun.active():
         gate.save(state, {'tasks': kept, 'full_at': now if full else data.get('full_at', 0)})
         gate.log(state, 'tick', **counts, full=full, woke=woke)
-        every = ledger.now(every)       # paino#164: a task moved to merge-gate this tick keeps the page it just opened
+        every = [ledger.MOVED.get(t.id, t) for t in every]      # where each task is now, not when it was read
         close_answered_asks(state, every)
         if not dryrun.active():
             clean_outbox(state)
@@ -2379,9 +2379,9 @@ def main(argv=None) -> int:
             root = Path(args.state)
             token = port = None
             try:      # a restarted server keeps its url, so a tab the owner still has open goes on working
-                old = askpage.last_url(root)
+                old = json.loads(askpage.info_file(root).read_text())['url']
                 port, token = int(old.split(':')[2].split('/')[0]), old.rstrip('/').rsplit('/', 1)[1]
-            except (OSError, ValueError, KeyError, IndexError, AttributeError):
+            except (OSError, ValueError, KeyError, IndexError):
                 pass
             try:
                 server = askpage.AskServer(root, lambda i, l, t: answer_ask(config, root, i, l, t),
