@@ -97,6 +97,17 @@ class Send(unittest.TestCase):
         grillpages.save_send(self.session, [{'q': 'q1', 'type': 'answer', 'kind': 'text', 'text': 'Pro first'}])
         self.assertEqual(grillpages.deliver(self.session, 'a/b#7', orca=str(self.orca))['to'], 'Factory')
 
+    def test_a_retried_send_is_saved_once_and_delivered_once(self):
+        # 9 Dec 2026: the #1179 page saved one Send seven times; the page keeps one id per Send until it hears back
+        actions = [{'q': 'q8', 'type': 'answer', 'kind': 'accept', 'option': 'A'}]
+        self.assertEqual(grillpages.save_send(self.session, actions, 'send-1'), 1)
+        self.assertEqual(grillpages.save_send(self.session, actions, 'send-1'), 1)
+        self.assertEqual(grillpages.save_send(self.session, actions, 'send-2'), 2)
+        self.assertEqual([e.get('id') for e in grillpages.events(self.session)], ['send-1', 'send-2'])
+        grillpages.deliver(self.session, 'a/b#7', orca=str(self.orca))
+        (call,) = self.sent()
+        self.assertEqual(call[call.index('--body') + 1].count('answered A'), 2)
+
     def test_a_send_nobody_took_is_delivered_by_a_later_pass(self):
         self.write_orca(refuse='--to')      # Orca and GitHub are down: every send fails
         self.write_gh(ok=False)
