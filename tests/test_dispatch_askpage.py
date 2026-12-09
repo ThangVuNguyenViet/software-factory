@@ -124,7 +124,6 @@ class Pages(unittest.TestCase):
     def test_a_replaced_server_keeps_its_address_so_open_tabs_keep_working(self):
         # item 353, 9 Dec 2026: a merge changed askpage.py, the next ensure_server replaced the server, and the new one took a random port
         # and token: the owner's page on :58027 was "This site can't be reached" (the address had changed 8 times before)
-        import subprocess
         argv = [sys.executable, str(ROOT / 'bin' / 'dispatch'), '--state', str(self.state), 'ask-serve']
         pids = []
 
