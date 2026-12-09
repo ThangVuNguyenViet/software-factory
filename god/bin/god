@@ -13,6 +13,9 @@
 #   god idea "<owner's words>" --repo owner/repo [--to <issue number>]
 #       A product change users would see. Lists the repo's open design sessions; with --to it
 #       adds the words to that session, without --to it opens a new one.
+#   god sweep "<owner's words>"
+#       A request over several projects, sessions, PRs or machines (resume all, merge all, stale PRs, audits):
+#       a new Opus Factory chat coordinates it and starts one worker per target.
 #   god status
 #       What waits on the owner (each page live or dead) and what each task waits on.
 set -eu
@@ -135,6 +138,17 @@ except Exception: print("")' || true)
   echo "$out" | grep -oE 'dispatchId=[a-z0-9_]+' | head -1
   [ -n "$item" ] && echo "item=$item" || echo "item=none (orca bot item add failed; the worker still started)"
   echo "$route_out" | tail -1
+  ;;
+sweep)
+  # A request over several projects, sessions, PRs or machines goes to a new Opus Factory chat, a coordinator Orca allows to start
+  # workers on any machine and write items (owner, 9 Dec 2026: "agree"; a plain worker is refused --on, run resumes and item writes).
+  [ -n "$words" ] || { echo 'usage: god sweep "<owner words>"' >&2; exit 2; }
+  out=$(orca orchestration send --to bot:Factory --chat new --type handoff \
+        --subject "$(printf '%s' "$words" | tr '\n' ' ' | cut -c1-120)" \
+        --body "The owner asked, in his words: \"$words\"
+Do it end to end as your SOUL says: build the rows from facts, one item, one worker per row on the least-loaded machine, his pages for anything he must decide, then report to GOD." 2>&1) || { echo "god sweep: send failed: $out" >&2; exit 1; }
+  echo "$out" | grep -oE 'messageId=[a-z0-9_]+|chat[:=][a-z0-9-]+' | head -2
+  echo "sent to a new Factory chat"
   ;;
 idea)
   [ -n "$words" ] && [ -n "$repo" ] || { echo 'usage: god idea "<owner words>" --repo owner/repo [--to <issue>]' >&2; exit 2; }
