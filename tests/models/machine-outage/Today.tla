@@ -17,7 +17,7 @@ TickReadsFine == vm = "up" /\ ticks < MaxTicks /\ ticks' = ticks + 1 /\ UNCHANGE
 \* handler: bin/dispatch#failed (transient: note resumed-<digest> once)
 TickNotesOnce == vm = "down" /\ ticks < MaxTicks /\ ~noted /\ noted' = TRUE /\ ticks' = ticks + 1 /\ UNCHANGED <<vm, filed>>
 
-\* handler: bin/dispatch#failed, dispatcher/fixes.py#file
+\* handler: bin/dispatch#failed
 TickFilesFix == vm = "down" /\ ticks < MaxTicks /\ noted /\ filed' = TRUE /\ ticks' = ticks + 1 /\ UNCHANGED <<vm, noted>>
 
 Done == ticks = MaxTicks /\ UNCHANGED vars

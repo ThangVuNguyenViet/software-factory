@@ -37,7 +37,8 @@ def command(machine: str, repo: str, dry_run: bool, state: Path = None, held=())
     # wt-cap lives in the software-factory checkout on that machine (REMOTE_SF), not in the repo it cleans; the remote shell expands ~
     sf = os.environ.get('DISPATCH_REMOTE_SF', REMOTE_SF)
     tail += [w for h in held if '#' in h for w in ('--hold', shlex.quote(h))]    # a Mac path means nothing there
-    return ['ssh', machine, f'{sf}/libexec/wt-cap --repo {repo}' + ''.join(f' {t}' for t in tail)]
+    # ssh runs a non-login shell: gh in ~/.local/bin (my-pc) was missing, so every task read 'state unknown' and was kept (9 Dec 2026)
+    return ['ssh', machine, f'PATH="$HOME/.local/bin:$PATH" {sf}/libexec/wt-cap --repo {repo}' + ''.join(f' {t}' for t in tail)]
 
 
 def run(config, state: Path, dry_run: bool = False, skip=()) -> None:

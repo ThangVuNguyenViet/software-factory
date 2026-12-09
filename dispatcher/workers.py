@@ -99,7 +99,7 @@ PRIMARY_BRIEF = ('You are this idea\'s design session (ADR 0024, 0026): you gril
                  '(a prototype in the real app for UI, a graph or a checked statechart otherwise); when the topic moves between states (a user flow, a lifecycle, retries, a queue, a sync), model it with /statechart from round 1: Today is the current flow, checked, the proposed flow follows the settled answers, a rule that breaks (a red state) becomes a grill question, and the checked chart is the picture (beside the prototype for a UI flow); then a last round that shows the design doc and asks Approve '
                  'spec / Change / Hold. Every task is grilled (ADR 0013): a small one is one round, and you never ask whether to skip the grill. '
                  'As soon as round 1 is on the page, run `bin/dispatch grill-ready <task> --url <url> --session <the grill-with-ui session folder>`: '
-                 'that opens the page in the owner\'s Chrome (through a tunnel from brother-vm). Never wait for the last round to call him. '
+                 'that opens the page in the owner\'s Chrome, served by the one Mac page server at localhost:8765 (ADR 0046: the design session runs on the Mac; no tunnels). Never wait for the last round to call him. '
                  'When the owner approves the spec on the last round, run `bin/dispatch approve <task> grill --answer "Approve spec"`; it is '
                  'refused until that round is on the page, and it records the grill, prototype and spec approvals at once.\n'
                  'Constraints (ADR 0040): the design doc and every ticket body carry a `## Constraints` section, one line per limit, '
@@ -270,7 +270,7 @@ METRICS_BRIEF = ('Metric work (this issue counts, sums, compares or reports some
                  '5. The answer names each side: "no data" only when every side is empty.\n')
 
 
-BENCH_BRIEF = ('When the PR changes dispatcher.yaml, a brief (dispatcher/workers.py, classify.py, route.py, fold.py, sdlc/roles/) or GOD\'s '
+BENCH_BRIEF = ('When the PR changes dispatcher.yaml, a brief (dispatcher/workers.py, classify.py, route.py, sdlc/roles/) or GOD\'s '
                'SOUL, settings or system prompt, run `bin/dispatch bench compare --task <task>` in the PR checkout before worker_done: it '
                'asks the fixed past decisions in benchmarks/replay.jsonl again at origin/main and at your head and names what the change '
                'broke and fixed (#661). Put its line in the PR body and the state comment; a case it broke is yours to fix or explain.\n')
@@ -682,6 +682,8 @@ def mac_record(dispatch: str) -> Optional[MacRecord]:
 def _send(machine: str, run, args: list, ref: Optional[WorkerRef] = None) -> Optional[WorkerRef]:
     """Bind the Run on the Mac, then send (ADR 0004), on every machine (sf#625). A VM worker is reached with `send --on <machine>`:
     send --environment is refused as agent_server_route_refused (acceptance test, 4 Dec 2026), so the Run goes with --run.
+    A bind refused for want of an Orca terminal (stable_pane_required: the review and ask page servers, 8 Dec 2026) is skipped and the
+    send made with --run, which Orca takes: before, every owner comment from a page went "Not sent".
     A run_not_found on the bind is a wrong record first (ADR 0045, sf#897): the worker is read again from the Mac's own Orca and, when
     the Mac knows it, its Run (else the dispatcher Run of its machine) is bound and the message goes there; the corrected ref is
     returned for the caller to record. Once per bind (owner, 8 Dec 2026: "Keep the line"): a second refusal raises. A worker the Mac
@@ -691,15 +693,18 @@ def _send(machine: str, run, args: list, ref: Optional[WorkerRef] = None) -> Opt
         try:
             _bind(run)
         except OrcaError as err:
-            if ref is None or isinstance(err, MachineDown) or not RUN_NOT_FOUND.search(str(err)):
+            if NO_TERMINAL.search(str(err)) and not isinstance(err, MachineDown):
+                pass        # outside Orca: the send's --run names the Run
+            elif ref is None or isinstance(err, MachineDown) or not RUN_NOT_FOUND.search(str(err)):
                 raise
-            mac = mac_record(ref.dispatch)
-            fixed = mac and (mac.run or dispatcher_run(None, mac.machine))
-            if not fixed:
-                raise
-            _bind(fixed)
-            healed = replace(ref, run=fixed, machine=mac.machine)
-            machine, run = healed.machine, fixed
+            else:
+                mac = mac_record(ref.dispatch)
+                fixed = mac and (mac.run or dispatcher_run(None, mac.machine))
+                if not fixed:
+                    raise
+                _bind(fixed)
+                healed = replace(ref, run=fixed, machine=mac.machine)
+                machine, run = healed.machine, fixed
     on = [] if machine == 'local' else ['--on', machine]
     _fenced_retry(['orchestration', 'send', *on, *args, *(['--run', run] if run else [])], run)
     return healed
@@ -882,6 +887,14 @@ def send(ref: WorkerRef, subject: str, body_file: Path, task_id=None) -> Optiona
     healed = _send(ref.machine, ref.run, ['--to', f'dispatch:{ref.dispatch}', '--subject', subject, '--body-file', str(body_file), '--type', 'handoff'], ref)
     _wake('send', task_id, why=subject[:200])
     return healed
+
+
+def to_god(task_id: str, body_file: Path) -> None:
+    """A Send the worker could not take goes to GOD's chat, whose SOUL routes it with `god work` (owner, 8 Dec 2026: every Send on an
+    owner page reaches the worker or GOD, never "Not sent")."""
+    body = f'The worker of {task_id} was not reachable, so this comes to you. Route it with `god work`, with these words.\n\n'
+    _orca(['orchestration', 'send', '--to', 'bot:GOD', '--type', 'handoff', '--subject', f'Owner on {task_id}: worker not reachable'[:140],
+           '--body', body + Path(body_file).read_text()])
 
 
 def stop(ref: WorkerRef) -> None:

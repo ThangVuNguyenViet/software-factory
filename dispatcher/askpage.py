@@ -22,11 +22,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import askgrill, focus, proc, reviewsession
+from . import askgrill, focus, host, proc, reviewsession
 
 LONG_WAIT = 3600            # an ask opened and not answered after this long is listed as over an hour
 REOPEN_EVERY = 24 * 3600    # the waiting list opens itself again this often while anything waits
 HELD = ('Hold',)      # the one answer after which the same key is not asked again until the task changes
+SENT_TO_GOD = 'Sent to GOD: the worker was not reachable'      # the dispatcher's line in a page's thread
 _LOCK = threading.RLock()     # this process's threads; _update adds a file lock the hook and the tick share
 
 
@@ -163,13 +164,6 @@ def mark_opened(state, ask: dict, now: Optional[float] = None) -> None:
     _update(state, ask['id'], lambda a: a.__setitem__('opened', when))
 
 
-def resolve_for(state, key_prefix: str, label: str = 'Answered elsewhere') -> None:
-    """A decision that was answered somewhere else (the task moved on, the stop was lifted): its open ask is closed."""
-    for a in open_asks(state):
-        if a.get('key', '').startswith(key_prefix):
-            mark_answered(state, a['id'], label)
-
-
 # ---- the waiting list ------------------------------------------------------------------------------------------------------------
 
 def waiting_file(state) -> Path:
@@ -234,8 +228,33 @@ def open_pages(state) -> list:
     return out
 
 
+def sent_to(session=None, thread=None) -> str:
+    """Whom the page waits on after the owner's last Send ('the worker' or 'GOD'), or '' when it waits on him (owner, 8 Dec 2026: a Send
+    clears Needs you until a reply or a new question). Read from facts: a thread whose last word is his or the line that it went to GOD,
+    or a Send in the session's events past agent.handled (forwarded.json: the grill server sent it to GOD)."""
+    last = (reviewsession.thread_load(thread) or [{}])[-1] if thread and Path(thread).exists() else {}
+    if last.get('text') == SENT_TO_GOD or last.get('who') == 'owner':
+        return 'GOD' if last.get('who') != 'owner' else 'the worker'
+    try:
+        handled = int(reviewsession.read_state(session)['agent'].get('handled') or 0)
+    except (OSError, ValueError, KeyError, TypeError):
+        return ''
+    if not any(e.get('type') == 'send' and int(e.get('seq') or 0) > handled for e in reviewsession.events(session)):
+        return ''
+    try:
+        return 'GOD' if json.loads((Path(session) / 'forwarded.json').read_text()).get('to') == 'GOD' else 'the worker'
+    except (OSError, ValueError):
+        return 'the worker'
+
+
+def _thread_of(state, key: str):
+    gate, _, task = key.partition(':')
+    return Path(state) / 'review-threads' / f'{task.replace("/", "__").replace("#", "-")}.json' if gate == 'merge' else None
+
+
 def waiting(state, now: Optional[float] = None) -> dict:
-    """{'items': [...], 'long': [...]}: everything that waits on the owner, and the part of it that has waited over an hour."""
+    """{'items': [...], 'long': [...]}: everything that waits on the owner, and the part of it that has waited over an hour; an item he
+    sent on and that waits on its worker or GOD has `sent` (sent_to) and is in neither Needs you nor `long`."""
     now = now or time.time()
     try:
         gate = json.loads(waiting_file(state).read_text()).get('items', [])
@@ -243,14 +262,15 @@ def waiting(state, now: Optional[float] = None) -> dict:
         gate = []
     items = [{'key': i['key'], 'title': i.get('title', ''), 'what': i.get('what', ''), 'url': i.get('url', ''), 'since': i.get('since', now),
               'reachable': i.get('reachable', True), **({'session': i['session']} if i.get('session') else {}),
+              'sent': sent_to(i.get('session'), _thread_of(state, i['key'])),
               **({'kind': i['kind'], 'task': i.get('task')} if i.get('kind') else {})} for i in gate]   # a stuck line goes on its task's item (sf#898)
     for r in open_pages(state):
         items.append({'key': r['key'], 'title': r.get('title', ''), 'what': r.get('what', ''), 'url': r.get('url', ''), 'since': r.get('since', now),
-                      **({'session': r['session']} if r.get('session') else {})})
+                      **({'session': r['session']} if r.get('session') else {}), 'sent': sent_to(r['session'])})
     for a in open_asks(state):
         items.append({'key': a['id'], 'title': a.get('title') or a['question'], 'what': a['question'], 'url': f'ask/{a["id"]}',
-                      'since': a.get('opened') or a['created'], 'ask': True})
-    return {'items': items, 'long': [i for i in items if now - i['since'] >= LONG_WAIT]}
+                      'since': a.get('opened') or a['created'], 'ask': True, 'sent': sent_to(thread=askgrill.session_dir(state, a) / 'thread.json')})
+    return {'items': items, 'long': [i for i in items if now - i['since'] >= LONG_WAIT and not i['sent']]}
 
 
 # ---- pages -----------------------------------------------------------------------------------------------------------------------
@@ -280,6 +300,7 @@ def render_list(data: dict, now: Optional[float] = None) -> str:
         link = i['url']
         title = f'<a href="{e(link)}">{e(i["title"])}</a>' if link else e(i['title'])     # a machine outage has no page (sf#731)
         down = '' if i.get('reachable', True) else '; its machine is not answering, the page comes back when it does'
+        down += f'; you sent it, waiting on {i["sent"]}' if i.get('sent') else ''
         return f'<li>{title}: {e(i["what"])} <small>(waiting {wait}{down})</small></li>'
     long_keys = {i['key'] for i in data['long']}
     fresh = [i for i in data['items'] if i['key'] not in long_keys]
@@ -352,9 +373,6 @@ class AskServer:
                     return self._send(404, b'not found', 'text/plain')
                 if rel in ('', 'index.html'):
                     return self._send(200, render_list(waiting(outer.state)).encode())
-                if rel == 'weekly':         # sf#652: the weekly metrics page (dispatcher/weekly.py)
-                    page = Path(outer.state) / 'weekly' / 'index.html'
-                    return self._send(200, page.read_bytes()) if page.is_file() else self._send(404, b'no weekly page yet', 'text/plain')
                 if rel.startswith('page/'):     # a Needs-you link: the page served again when its server stopped (9 Dec 2026)
                     session = reviewsession.resolve(outer.state, rel[len('page/'):])
                     if session is None:
@@ -383,10 +401,6 @@ class AskServer:
 
             def do_POST(self):
                 rel = self._rel() or ''
-                if rel == 'weekly/open-in-orca':     # sf#652: the weekly page's Open in Orca button: the page in Orca's browser
-                    done = subprocess.run(['orca', 'tab', 'create', '--url', outer.url + 'weekly'], capture_output=True, text=True, check=False)
-                    out = {'ok': True} if done.returncode == 0 else {'ok': False, 'error': (done.stderr or done.stdout).strip()[:200]}
-                    return self._send(200 if out['ok'] else 409, json.dumps(out).encode(), 'application/json')
                 m = re.fullmatch(r'ask/([\w-]+)/(answer|open-worker)', rel)
                 if not m:
                     return self._send(404, b'not found', 'text/plain')
@@ -436,31 +450,38 @@ def _code_stamp() -> str:
 
 
 def ensure_server(state, argv: list, wait: float = 10.0) -> str:
-    """The base url of the ask server for this state dir; starts `argv` (the dispatcher's ask-serve) when none is alive."""
-    info = info_file(state)
+    """The base url of the ask server for this state dir; starts `argv` (the dispatcher's ask-serve) when none is alive. The info file
+    is kept, so ask-serve comes back on the same port and token and every posted link still works (items 353 and 373, 9 Dec 2026)."""
+    info, old = info_file(state), None
     if info.exists():
         got = json.loads(info.read_text() or '{}')
-        if _alive(got.get('pid')) and got.get('code') == _code_stamp():
+        old = got.get('pid')
+        if _alive(old) and got.get('code') == _code_stamp():
             return got['url']
-        if _alive(got.get('pid')):      # it runs older page code (owner, 5 Dec 2026: an old-look page after the style change): replace it
+        if _alive(old):      # it runs older page code (owner, 5 Dec 2026: an old-look page after the style change): replace it
             try:
-                os.kill(int(got['pid']), 15)
+                os.kill(int(old), 15)
             except OSError:
                 pass
-            end = time.time() + 5       # the new server binds the same port: wait until the old one let it go
-            while _alive(got.get('pid')) and time.time() < end:
+            end = time.time() + 5
+            while _alive(old) and time.time() < end:     # its port is free before the new server takes it again
                 time.sleep(0.05)
         if got.get('url') and not address_file(state).exists():     # a server started before the address file: keep its address too
             address_file(state).write_text(json.dumps({'url': got['url']}))
-        info.unlink(missing_ok=True)
     Path(state).mkdir(parents=True, exist_ok=True)
-    subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=host.server_env())  # speaks as GOD's bot
     end = time.time() + wait
     while time.time() < end:
-        if info.exists():
-            return json.loads(info.read_text())['url']
+        got = json.loads(info.read_text() or '{}') if info.exists() else {}
+        if got.get('url') and got.get('pid') != old:
+            return got['url']
         time.sleep(0.05)
     raise RuntimeError('the ask page server did not start')
+
+
+def keep_server(state, argv: list) -> Optional[str]:
+    """The tick's keeper: a server that ran for this state dir and died comes back on its url; a state dir that never had one gets none."""
+    return ensure_server(state, argv) if info_file(state).exists() else None
 
 
 def url_for(state, ask: dict, argv: list) -> str:

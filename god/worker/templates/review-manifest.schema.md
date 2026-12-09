@@ -10,7 +10,7 @@ Relative `path`s resolve from the manifest's directory.
   "pr": "Braise-Lab/nestle-vn#323",
   "base": "<40-char base sha the reviewer diffed against>",
   "head": "<40-char frozen head sha>",
-  "reviewer": { "dispatch": "ctx_<reviewer>", "model": "claude-code/claude-opus-5-5" },
+  "reviewer": { "dispatch": "ctx_<reviewer>", "model": "anthropic/claude-opus-5-5" },
   "verdict": "approve | must-fix",
   "mustFix": [{ "where": "path:line", "what": "...", "seen": "command or screenshot" }],
   "shouldFix": [{ "where": "path:line", "what": "...", "priority": "P0 | P1 | P2 | P3" }],

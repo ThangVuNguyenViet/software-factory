@@ -1,5 +1,6 @@
 // The front desk router's decisions, with no Pi and no model (ADR 0006, spec #509). god-router.ts passes each input here.
 // run(args, stdin) runs `bin/dispatch <args>` and returns { code, stdout }.
+import { closeSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from 'node:fs'
 
 // "──── From: <sender> (<sender kind>) (<type>) ────" for Orca's own mail, "From: <worker> (<type>)" for a worker's.
 export function parseHeader(text) {
@@ -61,7 +62,43 @@ export function route(text, run) {
 // bin/dispatch and orca(args) the orca CLI; each may return a promise. Returns the results it recorded.
 export const NEEDS_YOU_NUDGE = 'nudge: needs-you sync'
 
-export async function syncNeedsYou(run, orca) {
+//
+// Every Pi chat opened in GOD's folder loads this extension and runs the watch (owner, 9 Dec 2026: items 373 and 374 for one grill page,
+// one from GOD's Home chat and one from a test chat; 357-367 the same way). The plan reads what is recorded, so two processes between
+// --plan and --applied both open the page. `lock` (a file in GOD's state) makes the whole sync one process at a time; a process that
+// finds it held returns null and syncs again later, against the recorded state.
+const LOCK_STALE_MS = 10 * 60_000
+
+function alive(pid) {
+  if (!pid) return false
+  try { process.kill(pid, 0); return true } catch (e) { return e.code === 'EPERM' }
+}
+
+export function takeLock(path) {
+  for (let tries = 0; tries < 2; tries++) {
+    try {
+      const fd = openSync(path, 'wx')
+      writeSync(fd, String(process.pid))
+      closeSync(fd)
+      return () => { try { if (readFileSync(path, 'utf8') === String(process.pid)) unlinkSync(path) } catch {} }
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e
+    }
+    let pid = 0, age = 0
+    try { pid = Number(readFileSync(path, 'utf8')); age = Date.now() - statSync(path).mtimeMs } catch { continue }     // released meanwhile
+    if (alive(pid) && age < LOCK_STALE_MS) return null
+    try { unlinkSync(path) } catch {}        // its process died mid-sync: take it over
+  }
+  return null
+}
+
+export async function syncNeedsYou(run, orca, { lock } = {}) {
+  const release = lock ? takeLock(lock) : () => {}
+  if (!release) return null
+  try { return await syncOnce(run, orca) } finally { release() }
+}
+
+async function syncOnce(run, orca) {
   const planned = await run(['needs-you', '--plan'], '')
   let ops = []
   try { ops = JSON.parse(planned.stdout || '[]') } catch { return [] }
@@ -88,7 +125,7 @@ export async function syncNeedsYou(run, orca) {
       // sf#818: a decision made on a page, one line on the task's item; a failed post is planned again
       ok = (await orca(['bot', 'item', 'comment', String(item), '--text', op.line])).code === 0
     } else if (op.op === 'close') {
-      ok = !item || (await orca(['bot', 'item', 'set', item, '--status', 'in-progress', '--note', 'Answered on the page.'])).code === 0
+      ok = !item || (await orca(['bot', 'item', 'set', item, '--status', 'in-progress', '--note', op.note || 'Answered on the page.'])).code === 0
     }
     // the item shows its task's session thread and PR like default Orca (owner, 7 Dec 2026, sf#786); a failed link is planned again
     // all refs in one call; when Orca refuses it, one ref per call, so a ref it refuses (a worker it does not know) keeps no other off

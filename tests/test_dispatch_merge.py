@@ -432,7 +432,7 @@ class MergeGate(Dispatch):
 
 
 class OneTaskRaises(Dispatch):
-    def test_a_raise_in_one_task_is_filed_and_the_next_task_still_ticks(self):
+    def test_a_raise_in_one_task_files_nothing_and_the_next_task_still_ticks(self):
         # #622: one task's unexpected raise stopped the tick for every task after it
         import importlib.machinery, importlib.util
         loader = importlib.machinery.SourceFileLoader('dispatch_bin_622', str(ROOT / 'bin' / 'dispatch'))
@@ -453,7 +453,7 @@ class OneTaskRaises(Dispatch):
         os.environ.update(FAKE_STATE=str(self.state_file), PATH=f'{self.bin}:{os.environ["PATH"]}', GOD_STATE_DIR=str(self.root / 'godstate'))
         try:
             code = mod.tick(cfg, self.home)
-            mod.tick(cfg, self.home)        # a tick error is transient once: the second raise files it
+            mod.tick(cfg, self.home)        # ADR 0046: a repeat files no fix issue either
             mod.tick(cfg, self.home)
         finally:
             for k, v in old.items():
@@ -464,8 +464,7 @@ class OneTaskRaises(Dispatch):
         self.assertEqual(code, 1)
         self.assertEqual(seen[:2], [7, 8])
         fixes = [i for i in self.db()['issues'] if 'Fix: a dispatcher tick raised' in i.get('title', '')]
-        self.assertEqual(len(fixes), 1, [i.get('title') for i in self.db()['issues']])
-        self.assertIn('KeyError', fixes[0]['body'])
+        self.assertEqual(fixes, [])
 
 
 if __name__ == '__main__':

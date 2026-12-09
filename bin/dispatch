@@ -10,7 +10,7 @@
                                                                an open Orca item becomes an issue (read with `orca bot item show`); once only; past the
                                                                grill only with the owner's answer
   dispatch loop [--every 60] [--housekeeping-every 600]       inside an Orca terminal: the fast tick every minute (read the issues, act, open the owner's pages), the loop's mail, and
-                                                               housekeeping (wt-cap, the workers' 4 GB cap, rules sync, wiki lint, doctor) every 10 minutes
+                                                               housekeeping (wt-cap, the workers' 4 GB cap, rules sync, doctor) every 10 minutes
   dispatch ask <owner/repo#n> --question Q --options "A,B,C" [--worker CTX]   a worker's question for the owner: a one-question page opens in Chrome (recommended option first);
                                                                the answer comes back to the worker as a message. Never `orca orchestration ask` for the owner.
   dispatch ask-serve                                           the small local server for those pages and the waiting-list page (started by a tick)
@@ -53,16 +53,9 @@
                                                                the product repos' pre-push hook (libexec/push-guard) refuses any other push
   dispatch dream [--pending|--brief|--done]                    the nightly "GOD dream" automation: --pending is its precheck (exit 0 only on new owner
                                                                feedback), --brief its prompt, --done stamps the run (dispatcher/feedback.py)
-  dispatch metrics [--since 7d] [--tasks]                       #652: per-repo metrics (Warp's four numbers, flow efficiency, first-time-right), the biggest problems
-                                                               and (#679) the judge's labels per repo and its outliers (key judge), JSON
-  dispatch weekly                                              #652: write the weekly metrics page now, file its three problems as step:grill issues, open it
-  dispatch judge-record <owner/repo#n> --efficiency L --spec-fit L --efficiency-why T --spec-fit-why T [--worker CTX]
-                                                               the sampled judge's labels for a merged task (dispatcher/judge.py, #660): kept in
-                                                               <state>/judge.jsonl; a wasteful or off-spec label starts a retro once
-  dispatch judge-summary [--since 7d]                          the judge's labels per repo and the outliers
   dispatch should-fix <task> [--pr N] (--manifest F | --item "P2 | what | where" ...)
-                                                               the critic's Should-Fix list goes on the issue; when the PR merges the dispatcher
-                                                               files each as an issue with its P0-P3 label, linked to the PR (#664)
+                                                               the critic's Should-Fix list goes on the issue (#664; filing them after the merge
+                                                               is frozen by ADR 0046)
   dispatch bench freeze|run|compare [--base REF] [--head REF] [--at REF] [--task T]
                                                                replay benchmarks (#661): the fixed past decisions in benchmarks/replay.jsonl asked
                                                                again with the prompts, SOUL and models of pinned factory commits; compare names
@@ -75,11 +68,8 @@ tick is skipped; a full pass every 15 minutes ignores it. Where code cannot deci
 a cheap model is asked once per issue (dispatcher/classify.py) and its answer kept in the task's artifacts; facts override it.
 Whether a task has screens is decided by code (dispatcher/ui.py), never by the `ui` label.
 
-  (housekeeping runs libexec/god-wiki lint on <state>/wiki once a week as plain code, dispatcher/wiki.py, #562)
-
-A failed run becomes one issue labelled `fix` (dispatcher/fixes.py, #560): from escalation mail, a stuck worker or a tick error, deduped by
-signature; a transient failure resumes its thread once first; a failure inside a fix run files nothing; a cause in the factory also gets
-step:grill so the normal flow and the owner's merge run on it.
+ADR 0046 deleted the learning and reporting jobs (retro, judge, weekly metrics, the wiki lint), folding and fix filing: a failed run
+goes back to the task's own session (a transient one resumes it once), and nothing is filed.
 
 A task is a GitHub issue labelled step:<name>. A task cannot pass an owner gate without approved:<gate> (dispatcher/ledger.py move);
 a step label set by hand past an unapproved gate is put back at the gate on the next tick. The tracker is the truth: delete the state
@@ -101,7 +91,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 try:
-    from dispatcher import adopt as adoptmod, askgrill, askpage, pagekeeper, bench, askrelay, checks, classify, dryrun, feedback, gate, judge, outcome, reach, trust, fixes, fmt, focus, fold, frontdesk, host, install, launchd, ledger, merge, metrics, pages, place, prs, retro, reviewsession, weekly, needsyou, route as routemod, sdlcsync, shouldfix, sessions, status, steps, sync, ui, wiki, workers, wtcap, reap, machines as machinecheck  # noqa: E402
+    from dispatcher import adopt as adoptmod, askgrill, askpage, pagekeeper, bench, askrelay, checks, classify, dryrun, feedback, gate, outcome, reach, trust, fixes, fmt, focus, frontdesk, host, install, launchd, ledger, merge, metrics, pages, place, prs, reviewsession, needsyou, route as routemod, sdlcsync, shouldfix, sessions, status, steps, sync, ui, workers, wtcap, reap, machines as machinecheck  # noqa: E402
 except Exception as import_error:   # a python without yaml or with a broken pyexpat: say so instead of a traceback
     from dispatcher import doctor as _doctor    # noqa: E402
     print(_doctor.report()[1] + f'\nimport failed: {import_error}', file=sys.stderr)
@@ -174,7 +164,7 @@ def loop_failing(state: Path, text: str, key: str) -> None:
 
 def housekeeping(config, root: Path, dry_run: bool = False) -> None:
     """Every 10 minutes (the fast tick reads issues and acts every minute): wt-cap on every machine over ssh, the sweep's holds pushed to
-    every machine, the rules sync, wiki lint, doctor."""
+    every machine, the rules sync, doctor."""
     off = reach.offline(config)            # a machine whose ssh fails is one line this round and nothing runs against it
     wtcap.run(config, root, dry_run, off)  # finished workspaces go on both machines
     if not dry_run:
@@ -184,20 +174,6 @@ def housekeeping(config, root: Path, dry_run: bool = False) -> None:
     install.run(config, dry_run, off)      # #596: the same hooks, extensions and repo setup on every machine
     if dry_run:
         return
-    try:
-        outcomes_and_trust(config, root)    # outcome checks a day and a week after each merge; earned autonomy
-    except (ledger.GhError, OSError) as err:
-        print(f'dispatch: outcomes: {err}', file=sys.stderr, flush=True)
-    try:    # sf#652: the weekly metrics page and its three problems, only where the dispatcher's loop runs (the owner's Mac)
-        if host.fresh(root) and weekly.run(config, root, ask_argv(root), small_max=_critic_small_max()):
-            print(json.dumps({'action': 'weekly-metrics'}))
-    except Exception as err:        # noqa: BLE001 - the metrics never stop housekeeping
-        print(f'dispatch: weekly: {type(err).__name__}: {err}', file=sys.stderr, flush=True)
-    try:
-        if wiki.run(config, root):          # #562: GOD's memory wiki is linted once a week, as code
-            print(json.dumps({'action': 'wiki-lint'}))
-    except workers.OrcaError as err:
-        print(f'dispatch: wiki-lint: {err}', file=sys.stderr, flush=True)
     code, text = doctor.report()
     lines = [text] if code else [f'drift: {l}' for l in (sync.drift(config, off) if config.sync else [])]
     for line in lines:
@@ -251,7 +227,11 @@ def tick(config, state: Path) -> int:
     data = {} if dryrun.active() else gate.load(state)
     full = dryrun.active() or gate.full_due(data, now)
     unlabelled = []
+    ledger.MOVED.clear()
     tasks = ledger.load(config.repos, config, cache=None if dryrun.active() else Path(state) / 'state' / 'issue-cache', unlabelled=unlabelled)
+    every = tasks          # ADR 0046: a held repo's tasks are not acted on (no worker, page or issue); its pages and asks are left as they are
+    tasks = [t for t in tasks if t.repo not in config.hold]
+    unlabelled = [(repo, i) for repo, i in unlabelled if repo not in config.hold]
     reach.forget()                         # a machine is probed afresh each tick: one that answers again takes work again
     WAITING.clear()
     STOPPED_NOW.clear()
@@ -261,8 +241,7 @@ def tick(config, state: Path) -> int:
     heads = gate.pr_heads(sorted({t.repo for t in tasks if t.artifacts.get('pr')})) if rows is not None else {}
     redirects(tasks, state)
     signal_pass(tasks, unlabelled, state, config)
-    folded = fold_new(tasks, state, config)
-    folded |= intake(tasks, state, config, folded)
+    folded = intake(tasks, state, config)
     if full and not dryrun.active():
         hot_stacks(tasks, state)
     parents = ledger.trackers(tasks)      # a /to-tickets parent whose children are filed is a tracker, not a task
@@ -322,13 +301,14 @@ def tick(config, state: Path) -> int:
     if not dryrun.active():
         gate.save(state, {'tasks': kept, 'full_at': now if full else data.get('full_at', 0)})
         gate.log(state, 'tick', **counts, full=full, woke=woke)
-        close_answered_asks(state, tasks)
+        every = [ledger.MOVED.get(t.id, t) for t in every]      # where each task is now, not when it was read
+        close_answered_asks(state, every)
         if not dryrun.active():
             clean_outbox(state)
         askpage.write_waiting(state, list(WAITING) + outage_lines(state, waited))
-        needsyou.write_links(state, tasks)      # sf#786: GOD's router links each task's item to its live session and PR
-        keep_pages(state, tasks)
-        tidy_pages(state, tasks)
+        needsyou.write_links(state, every)      # sf#786: GOD's router links each task's item to its live session and PR
+        keep_pages(state, every)
+        tidy_pages(state, every)
     return code
 
 
@@ -378,8 +358,10 @@ def redirects(tasks, state: Path) -> None:
 
 def keep_pages(state: Path, tasks) -> None:
     """#700 (ADR 0030): every grill and session page on the waiting list answers from the Mac, or is served again and its tunnel reopened.
-    One line per page it acted on; a failure is said, never the tick's."""
+    One line per page it acted on; a failure is said, never the tick's. The ask server, which every page/... link goes through, comes first."""
     try:
+        if not dryrun.active():
+            askpage.keep_server(state, ask_argv(state))
         items = json.loads(askpage.waiting_file(state).read_text()).get('items', [])      # with `since`: a page gets its first minute
         for done in pagekeeper.keep(state, None, items, {t.id for t in tasks}):
             print(json.dumps(done), file=sys.stderr, flush=True)
@@ -404,46 +386,6 @@ def pages_now(state: Path) -> int:
         print(json.dumps({'key': item.get('key'), 'title': item.get('title'), 'url': url, 'up': up,
                           **({'did': done.get('did'), 'why': done.get('why')} if done else {})}))
     return 0
-
-
-def fold_new(tasks, state: Path, config=None) -> set:
-    """Related fixes are one task (owner, 5 Dec 2026): a new issue naming files an open task in the same repo is changing is folded into it
-    (fold.py). Returns the folded ids; a gh failure leaves the issue to run as its own task."""
-    done, known_in = set(), {}
-    pr_files = lambda t: prs.facts(t.repo, t.artifacts['pr']).get('files', []) if t.artifacts.get('pr') else ()
-    for task in [t for t in tasks if fold.is_new(t, tasks)]:
-        try:
-            known = known_in.setdefault(task.repo, fold.tracked(task.repo))
-            hit = fold.target(task, [t for t in tasks if t.id not in done], lambda t: [f.get('path', f) if isinstance(f, dict) else f for f in pr_files(t)],
-                              known)
-            if not hit:
-                hit, task = guess_fold(task, [t for t in tasks if t.id not in done], known, state)
-                for i, t in enumerate(tasks):     # the block it wrote: a stale copy wrote a second one (carehub#1162, 5 Dec 2026)
-                    if t.id == task.id:
-                        tasks[i] = task
-            if not hit:
-                continue
-            into, files = hit
-            if dryrun.active():
-                say(task, 'fold', into=into.id, files=sorted(files), dry=True)
-                continue
-            ledger.gh('issue', 'comment', str(into.number), '-R', into.repo, '--body', fold.note_for_target(task, files))
-            ledger.gh('issue', 'close', str(task.number), '-R', task.repo, '--comment', fold.note_for_new(into, files))
-            prior = [n for n in str(into.artifacts.get('folded') or '').split(',') if n]
-            into = ledger.record_artifacts(into, {'folded': ','.join(prior + [str(task.number)])})
-            for i, t in enumerate(tasks):
-                if t.id == into.id:
-                    tasks[i] = into
-            if into.primary:
-                msg = Path(state) / 'briefs' / f'{into.repo.replace("/", "__")}-{into.number}-fold-{task.number}.md'
-                msg.parent.mkdir(parents=True, exist_ok=True)
-                msg.write_text(fold.message_for_thread(into, task))
-                into = send_to(into, into.primary, f'{into.id}: scope folded in from #{task.number}'[:140], msg)
-            done.add(task.id)
-            say(task, 'fold', into=into.id, files=sorted(files))
-        except (ledger.GhError, workers.OrcaError) as err:
-            say(task, 'error', why=f'fold: {err}')
-    return done
 
 
 def intake(tasks, state: Path, config, skip=frozenset()) -> set:
@@ -964,24 +906,6 @@ def end_trackers(tasks, parents) -> None:
             say(t, 'error', why=f'tracker: {err}')
 
 
-def guess_fold(task, tasks, known, state: Path):
-    """An issue that names no file of the repo: code cannot tell whether it belongs to an open task, so the cheap model is asked once
-    (fold-guess, kept on the issue), and only when there is an open task it could join."""
-    if dryrun.active() or 'fold-guess' in task.artifacts or any(known(p) for p in fold.paths(f'{task.title}\n{task.body}')):
-        return None, task
-    candidates = fold.candidates(task, tasks)
-    if not candidates:
-        return None, task
-    got = classify.ask(state, task.id, 'fold', classify.fold_prompt(task, candidates)) or {}
-    pick = next((t for t in candidates if str(t.number) == str(got.get('task'))), None)
-    task = ledger.record_artifacts(task, {'fold-guess': f'#{pick.number}' if pick else 'none', 'fold-guess-why': str(got.get('why') or 'no answer')[:300]})
-    # kept with the routing decisions, so the replay bench asks it again and the owner's reopen with `separate` corrects it (sf#686)
-    routemod.record(state, f'{task.title}\n{task.body}', task.repo, pick.number if pick else 'new', str(got.get('why') or 'no answer'),
-                    f'fold guess of #{task.number}', facts=routemod.fold_facts(candidates), kind='fold')
-    said(task, 'classify', what='fold', answer=pick.id if pick else 'none')
-    return ((pick, {f'the same change ({fmt.clip(str(got.get("why") or ""), 120)})'}) if pick else None), task
-
-
 MERGED_NOW = set()      # repos a PR merged into this tick: the next approved merge there waits for the next tick (ADR 0035)
 STOPPED_NOW = set()     # tasks this tick stopped itself (the list read at the start of the tick does not show the label yet)
 WAITING = []        # the gate pages (grill, merge) that wait on the owner this tick, for the waiting-list page (#605)
@@ -1005,8 +929,8 @@ def close_answered_asks(state: Path, tasks) -> None:
 
 
 def failed(task, failure, log: str, ref, config, state: Path, quiet=False) -> None:
-    """#560: a failed run becomes one `fix` issue. A failure inside a fix run files and starts nothing. A transient failure is noted and
-    its thread resumed once (the note is in the task's block); only a repeat files. Never raises: a failure here is said, not chained."""
+    """A failed run: a transient failure resumes its thread once; any other goes back to the task's own session. Nothing is filed
+    (ADR 0046 freezes fix filing). Never raises: a failure here is said, not chained."""
     def say(task, action, **info):      # quiet: the stuck path keeps its one stdout line
         if quiet:
             print(json.dumps({'task': task.id, 'action': action, **info}), file=sys.stderr, flush=True)
@@ -1038,14 +962,8 @@ def failed(task, failure, log: str, ref, config, state: Path, quiet=False) -> No
                             f'<your dispatch id>` and carry on.\n\n{fixes.tail(log)}\n')
             task = send_to(task, owner, f'Failed: {failure.summary}'[:140], body)
             say(task, 'fix-to-session', signature=failure.signature, dispatch=owner.dispatch)
-        root = host.code_root()     # #654: a repeat of a failure whose fix merged but is not loaded yet files nothing
-        number, how = fixes.file(config.home_repo, failure, log, task.id if task is not None else None, running=host.running_code(root),
-                                 code_root=root, state=Path(state))
-        info = {'signature': failure.signature, 'issue': number}
-        if task is not None:
-            say(task, f'fix-{how}', **info)
-        else:
-            print(json.dumps({'action': f'fix-{how}', **info}), flush=True)
+        if task is None:      # ADR 0046: no fix issue is filed; a failure outside a task is said in the loop log
+            print(json.dumps({'action': 'failed', 'signature': failure.signature, 'why': fixes.tail(log)[:300]}), flush=True)
     except (ledger.GhError, workers.OrcaError, OSError) as err:
         print(json.dumps({'action': 'fix-failed', 'why': str(err)[:300]}), flush=True)
 
@@ -1084,100 +1002,13 @@ def _raw_config(config_path=None) -> dict:
         return {}
 
 
-def _critic_small_max() -> int:
-    return int((_raw_config(CONFIG_PATH).get('critic') or {}).get('small_max_lines') or 150)
-
-
-def change_kind(task) -> str:
-    """The PR's kind of change for earned autonomy (dispatcher/trust.py), from its files; risky = the critic size guide's risky paths."""
-    files = [f.get('path', f) if isinstance(f, dict) else f for f in (prs.facts(task.repo, task.artifacts['pr']).get('files', []) if task.artifacts.get('pr') else [])]
-    globs = (_raw_config().get('critic') or {}).get('risky') or []
-    risky = any(ui.matches(f, globs) for f in files)
-    return trust.kind_of(files, [f for f in (task.artifacts.get('ui-files') or '').split(',') if f], risky), files
-
-
-def after_merge(task, config, state, tasks):
-    """What follows every merge: the outcome checks one day and a week later (dispatcher/outcome.py), and the retro (ADR 0025)."""
-    try:
-        kind, files = change_kind(task)
-        outcome.note_merge(state, task.id, task.repo, task.artifacts['pr'], files, kind, sent_back=bool(task.returns))
-    except (ledger.GhError, KeyError, OSError) as err:
-        print(f'dispatch: outcome: {task.id}: {err}', file=sys.stderr, flush=True)
-    try:
-        for url in shouldfix.file_all(task):        # #664: the critic's Should-Fix list, recorded by the implementor
-            say(task, 'should-fix-filed', issue=url)
-    except (ledger.GhError, KeyError, ValueError) as err:   # the task is closed now: the issue keeps the list and how many were filed (should-fix-filed)
-        print(f'dispatch: should-fix: {task.id}: {err}; the rest of the list on the issue is not filed', file=sys.stderr, flush=True)
-    start_retro(task, config, state, tasks)
-    start_judge(task, config, state)
-
-
-def start_judge(task, config, state):
-    """#660 (Warp's scorers): on merge about one task in `judge.sample` gets the judge, a grader on the Mac that reads the task's
-    sessions wherever they ran and records two labels with `dispatch judge-record`."""
-    wanted, why = judge.decide(task, config.judge_sample)
-    if not wanted:
-        return
-    if dryrun.active():
-        say(task, 'start-judge', machine='local', dry=True, why=why)
-        return
-    ref = workers.start(task, 'judge', 'judge', config.worker_for('judge'), 'local', config.runs.get('local'), state, why=why)
-    say(task, 'start-judge', machine='local', dispatch=ref.dispatch, why=why)
-
-
-def judge_record(config, state, args) -> int:
-    """The judge's labels for a merged (closed) task. A label outside the set is refused; an outlier starts a retro, once, and only
-    when the merge did not start one already."""
-    labels = {'efficiency': args.efficiency, 'spec-fit': args.spec_fit}
-    problem = judge.problems(labels)
-    if problem:
-        print('dispatch: judge-record refused: ' + '; '.join(problem), file=sys.stderr)
-        return 2
-    repo, _, number = args.task.partition('#')
-    got = json.loads(ledger.gh('issue', 'view', number, '-R', repo, '--json', 'number,title,body,labels,comments') or '{}')
-    task = ledger.parse_task(repo, got, config)
-    if task is None:
-        print(f'dispatch: judge-record refused: {args.task} is not a dispatcher task', file=sys.stderr)
-        return 2
-    seen_outlier = any(r.get('outlier') for r in judge.rows(state) if r.get('task') == task.id)
-    row = judge.record(state, task.id, labels, {'efficiency': args.efficiency_why, 'spec-fit': args.spec_fit_why}, args.worker or '')
-    print(json.dumps({'task': task.id, 'action': 'judge-record', 'labels': labels, 'outlier': row.get('outlier', [])}))
-    if row.get('outlier') and not seen_outlier and not retro.decide(task, config.retro_sample)[0]:
-        why = '; '.join(f'judge: {name} {labels[name]} ({row["why"].get(name, "")})' for name in row['outlier'])
-        start_retro(replace(task, friction=task.friction + (why,)), config, state, [])
-    return 0
-
-
 def ci_green(task) -> bool:
-    """No failing and no pending check on the PR head (gh pr view statusCheckRollup)."""
-    try:
-        got = json.loads(ledger.gh('pr', 'view', str(task.artifacts['pr']), '-R', task.repo, '--json', 'statusCheckRollup') or '{}')
-    except (ledger.GhError, ValueError):
-        return False
-    states = [(c.get('conclusion') or c.get('state') or c.get('status') or '').upper() for c in got.get('statusCheckRollup') or []]
-    return all(s in ('SUCCESS', 'NEUTRAL', 'SKIPPED', 'COMPLETED') for s in states)
-
-
-def trusted_merge(task, config, state: Path):
-    """Earned autonomy: a PR of a kind the owner said to skip merges after CI and a passing critic decision, without the review page.
-    Returns the task with approved:merge recorded, or unchanged."""
-    if task.step != 'merge-gate' or 'merge' in task.approvals or not task.artifacts.get('pr') or dryrun.active():
-        return task
-    passed = task.critic == 'small' or (task.patch and task.artifacts.get('verified-patch') == task.patch)
-    if not passed:
-        return task
-    kind, _ = change_kind(task)
-    if not trust.skips(state, task.repo, kind) or not ci_green(task):
-        return task
-    task = ledger.record_approval(task, 'merge', f'Merged without review: {task.repo} {kind} PRs are trusted (earned autonomy, the owner said Skip it)',
-                                  'trust', config)
-    askpage.create(state, f'unreviewed:{task.id}', 'unreviewed', f'Merged without review: {fmt.clip(task.title, 90)}',
-                   askpage.options_of(['Keep | it stays merged', 'Revert | opens a revert PR (gh pr revert)']),
-                   f'A {kind} PR in {task.repo}, merged after CI and a passing critic decision because you said to skip the review page for '
-                   f'this kind. It is listed here for a day.', task.id, task.title, issue_links(task), 0, True,
-                   extra={'pr': str(task.artifacts['pr']), 'repo': task.repo, 'until': time.time() + 24 * 3600})
-    say(task, 'trusted-merge', kind=kind)
-    return task
+    """The one answer to "are the PR head's checks green?" for every merge decision (libexec/ci_checks.py; owner, 9 Dec 2026: CI is not a
+    blocker): GitHub's CI when it answered, else the repo's own checks run here on that exact head. A stuck CI never holds a PR."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'libexec'))
+    import ci_checks
+    spawn = None if dryrun.active() or os.environ.get('DISPATCH_NO_LOCAL_CI') else ci_checks.spawn_local
+    return ci_checks.verdict(task.repo, task.artifacts['pr'], gh=ledger.gh, spawn=spawn).green
 
 
 def self_gates(task, config):
@@ -1210,51 +1041,66 @@ def self_merge(task, config):
     say(task, 'self-approve', gate='merge', head=task.head[:12])
     return task
 
-
-def outcomes_and_trust(config, state: Path) -> None:
-    """Housekeeping: due outcome checks, the trust record, its offers, and the day-long "merged without review" list."""
-    health = (_raw_config().get('health') or {})
-
-    def record(task_id, text):
-        repo, _, number = task_id.partition('#')
-        ledger.gh('issue', 'comment', number, '-R', repo, '--body', text)
-
-    def bad(task_id, row, why):
-        trust.count(state, row['repo'], row['kind'], False, task_id, '; '.join(why))
-        repo, _, number = task_id.partition('#')
-        # a bad outcome is friction: a retro reads the task's sessions and files the cause (ADR 0025)
-        got = json.loads(ledger.gh('issue', 'view', number, '-R', repo, '--json', 'number,title,body,labels,comments') or '{}')
-        task = ledger.parse_task(repo, got, config)
-        if task is not None:
-            start_retro(replace(task, friction=task.friction + ('bad outcome: ' + '; '.join(why),)), config, state, [])
-    for task_id, name, verdict in outcome.run(state, health, record, bad):
-        row = outcome.load(state)[task_id]
-        if name == '7d' and verdict == 'good':
-            trust.count(state, row['repo'], row['kind'], not row.get('sent_back'), task_id, 'sent back' if row.get('sent_back') else '')
-        print(json.dumps({'task': task_id, 'action': 'outcome', 'check': name, 'outcome': verdict}))
-    for repo, kind, r in trust.offers(state):
-        askpage.create(state, f'trust:{repo}:{kind}', 'trust', trust.offer_question(repo, kind),
-                       askpage.options_of([o.format(kind=kind) for o in trust.OPTIONS]), trust.offer_context(repo, kind, r), None,
-                       f'{repo} {kind}', [], 0, True, extra={'repo': repo, 'change_kind': kind})
-        trust.mark_offered(state, repo, kind)
-    for ask in askpage.open_asks(state):
-        if ask.get('kind') == 'unreviewed' and time.time() > float(ask.get('until') or 0):
-            askpage.mark_answered(state, ask['id'], 'Kept')
+def change_kind(task) -> str:
+    """The PR's kind of change for earned autonomy (dispatcher/trust.py), from its files; risky = the critic size guide's risky paths."""
+    files = [f.get('path', f) if isinstance(f, dict) else f for f in (prs.facts(task.repo, task.artifacts['pr']).get('files', []) if task.artifacts.get('pr') else [])]
+    globs = (_raw_config().get('critic') or {}).get('risky') or []
+    risky = any(ui.matches(f, globs) for f in files)
+    return trust.kind_of(files, [f for f in (task.artifacts.get('ui-files') or '').split(',') if f], risky), files
 
 
-def start_retro(task, config, state, tasks):
-    """#561, ADR 0025: on merge, one short retro session for the tasks with friction and for a sample of the rest. It runs on the Mac,
-    where GOD's wiki is, and reads the task's design and implementor sessions wherever they ran."""
-    wanted, why = retro.decide(task, config.retro_sample)
-    if not wanted:
-        return
-    if dryrun.active():
-        say(task, 'start-retro', machine='local', dry=True, why=why)
-        return
-    # on the Mac: GOD's wiki lives here; a session file on another machine is read over ssh (the brief says how)
-    ref = workers.start(task, 'retro', 'retro', config.worker_for('retro'), 'local', config.runs.get('local'), state, why=why)
-    where = 'local'
-    say(task, 'start-retro', machine=where, dispatch=ref.dispatch, why=why)
+def trusted_merge(task, config, state: Path):
+    """Earned autonomy: a PR of a kind the owner said to skip merges after CI and a passing critic decision, without the review page.
+    Returns the task with approved:merge recorded, or unchanged."""
+    if task.step != 'merge-gate' or 'merge' in task.approvals or not task.artifacts.get('pr') or dryrun.active():
+        return task
+    passed = task.critic == 'small' or (task.patch and task.artifacts.get('verified-patch') == task.patch)
+    if not passed:
+        return task
+    kind, _ = change_kind(task)
+    if not trust.skips(state, task.repo, kind) or not ci_green(task):
+        return task
+    task = ledger.record_approval(task, 'merge', f'Merged without review: {task.repo} {kind} PRs are trusted (earned autonomy, the owner said Skip it)',
+                                  'trust', config)
+    askpage.create(state, f'unreviewed:{task.id}', 'unreviewed', f'Merged without review: {fmt.clip(task.title, 90)}',
+                   askpage.options_of(['Keep | it stays merged', 'Revert | opens a revert PR (gh pr revert)']),
+                   f'A {kind} PR in {task.repo}, merged after CI and a passing critic decision because you said to skip the review page for '
+                   f'this kind. It is listed here for a day.', task.id, task.title, issue_links(task), 0, True,
+                   extra={'pr': str(task.artifacts['pr']), 'repo': task.repo, 'until': time.time() + 24 * 3600})
+    say(task, 'trusted-merge', kind=kind)
+    return task
+
+
+def bench_cmd(config, state: Path, args) -> int:
+    """#661: replay benchmarks (dispatcher/bench.py). compare --task records the result on the task for the commit it replayed."""
+    ask = lambda kind, model, system, text: classify.ask(state, 'bench', f'bench-{kind}', text, model=model, system=system)
+    try:
+        if args.what == 'freeze':
+            print(json.dumps({'added': bench.freeze(state, Path(args.suite), args.repo or config.repos), 'suite': args.suite}))
+            return 0
+        if args.what == 'run':
+            print(json.dumps(bench.run(state, Path(args.suite), Path(args.factory), args.at, ask), indent=1))
+            return 0
+        task = None
+        if args.task:
+            task = next((t for t in ledger.load([args.task.partition('#')[0]], config) if t.id == args.task), None)
+            if task is None:
+                print(f'dispatch: bench: {args.task} has no step label or is not open', file=sys.stderr)
+                return 2
+        got = bench.compare(state, Path(args.suite), Path(args.factory), args.base, args.head, ask)
+    except bench.BenchError as err:
+        print(f'dispatch: bench: {err}', file=sys.stderr)
+        return 2
+    got['line'] = bench.summary(got)
+    if task is not None:
+        ledger.record_artifacts(task, {'bench': got['line'], 'bench-head': got['head']['sha']})
+        pr = args.pr or task.artifacts.get('pr')
+        pr_head = prs.facts(task.repo, pr).get('headRefOid') if pr else None
+        if pr_head and pr_head != got['head']['sha']:
+            print(f'dispatch: note: replayed {got["head"]["sha"][:8]}, but PR #{pr} is at {pr_head[:8]}: push first, or run it again '
+                  'after the push, so the result counts for the PR head', file=sys.stderr)
+    print(json.dumps(got, indent=1))
+    return 0
 
 
 def read_pr(task):
@@ -1438,7 +1284,8 @@ def page_event(config, state: Path, session: Path, wait: bool = True, who=None) 
             host.wake(Path(state))
             return 0
         if ask is not None:
-            askgrill.pump(state, ask, lambda i, l, t: answer_ask(config, state, i, l, t), wait=wait)
+            askgrill.pump(state, ask, lambda i, l, t: answer_ask(config, state, i, l, t), wait=wait,
+                          on_comment=lambda a, t: comment_on_ask(config, state, a, t))
         return 0
     print(f'dispatch: page-event: {session} is not a dispatcher page', file=sys.stderr)
     return 2
@@ -1459,7 +1306,7 @@ def handle_clicks(config, state: Path) -> None:
         except Exception as err:      # noqa: BLE001 -- one page never stops the others or the tick
             print(f'dispatch: review page {got.get("task")}: {type(err).__name__}: {err}', file=sys.stderr, flush=True)
     try:
-        askgrill.pump_all(state, lambda i, l, t: answer_ask(config, state, i, l, t))
+        askgrill.pump_all(state, lambda i, l, t: answer_ask(config, state, i, l, t), lambda a, t: comment_on_ask(config, state, a, t))
     except Exception as err:          # noqa: BLE001
         print(f'dispatch: ask pages: {type(err).__name__}: {err}', file=sys.stderr, flush=True)
 
@@ -1509,8 +1356,7 @@ def answer_review(config, state: Path, task_id: str, head: str, choice: str, not
             tick_now(config, state)     # sf#807: the page server is outside Orca; it wakes the loop, which merges within seconds
             return {'ok': True, 'message': 'Merging.'}
         if choice == 'send-back':
-            out = send_back(config, state, task, note)
-            return {'ok': True, 'message': 'Sent back.'} if out is None else {'ok': False, 'error': out}
+            return send_back(config, state, task, note)
         ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', 'Owner answered "Hold".')
         return {'ok': True, 'message': 'On hold.'}
     except (ledger.GhError, ledger.GateRefused, workers.OrcaError, merge.MergeError) as err:
@@ -1543,20 +1389,18 @@ def send_back(config, state: Path, task, note: str):
     """The owner's Send back at the merge gate, from the review page: the note (and the page's comments) go to the primary thread,
     the answer goes on the issue, and the task returns along the gate's rework edge, so the next PR head needs worker-done, verify
     and a new page (acceptance test, 4 Dec 2026: a Send back left the task at merge-gate, and the reworked head was never picked up).
-    Returns an error string, or None."""
-    ref = primary_ref(task)
+    Returns the page's answer."""
     owner = [m for m in reviewsession.thread_load(thread_file(state, task)) if m['who'] == 'owner']
     if owner:
         note = (note.strip() + '\n\n' if note.strip() else '') + 'Comments on the page:\n' + '\n'.join(
             f'- {"[" + m["anchor"] + "] " if m["anchor"] else ""}{m["text"]}' for m in owner)
-    if ref is None or not note.strip():
-        return 'Write the note first.' if ref else 'No worker to send this to.'
+    note = note.strip() or 'The owner sent it back with no note: ask him what to change with `bin/dispatch ask`.'   # never a refusal (owner, 8 Dec 2026)
     step = config.step('merge-gate' if updating_with_main(task) else task.step)     # from the held page: the merge gate's rework edge
     body = state / 'bounced' / f'{task.repo.replace("/", "__")}-{task.number}-sendback.md'
     body.parent.mkdir(parents=True, exist_ok=True)
     body.write_text(note.strip() + '\n\n' + workers.with_task_id(task, 'Fix it on the same PR, rebuild the review page for the new head, '
                                                                     'then run worker-done again.\n'))
-    task = send_to(task, ref, f'Sent back: {task.title}'[:140], body)
+    task, god = deliver(primary_ref(task), task, f'Sent back: {task.title}', body)
     ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'Owner answered "Send back":\n\n> {note.strip()}')
     sent = thread_file(state, task)     # the comments went with this note; the next head's page starts a fresh thread
     if sent.exists():
@@ -1567,9 +1411,21 @@ def send_back(config, state: Path, task, note: str):
         if task.step != step.rework:
             task = ledger.move(task, step.rework, SENT_BACK_NOTE, config)
         told = primary_ref(task)
-        if told is not None:
+        if told is not None and not god:
             ledger.record_sent(task, told, step.rework)     # the note above is this round's message
-    return None
+    return {'ok': True, 'message': f'Sent back. {god}'.strip()}
+
+
+def deliver(ref, task, subject: str, body: Path):
+    """The owner's Send goes to the worker; with none, or a send Orca refuses, to GOD (owner, 8 Dec 2026). Returns (task, '' or GOD's line
+    for the page); the task carries a healed bind (send_to, ADR 0045). Raises OrcaError only when GOD's send fails too."""
+    if ref is not None:
+        try:
+            return send_to(task, ref, subject[:140], body), ''
+        except workers.OrcaError:
+            pass
+    workers.to_god(task.id, body)
+    return task, askpage.SENT_TO_GOD
 
 
 def thread_file(state: Path, task) -> Path:
@@ -1583,11 +1439,9 @@ def primary_ref(task):
 def comment_on_review(config, state: Path, task_id: str, anchor: str, text: str) -> dict:
     """A comment on the review page goes to the primary thread (orchestration send); its reply comes back by `review-reply`."""
     feedback.record(state, 'review:comment', f'{anchor}: {text}' if anchor else text, task=task_id)
-    repo, _, _ = task_id.partition('#')
-    task = next((t for t in ledger.load([repo], config) if t.id == task_id), None)
-    ref = primary_ref(task) if task else None
-    if ref is None:
-        return {'ok': False, 'error': 'No worker to send this to.'}
+    repo, _, number = task_id.partition('#')
+    task = next((t for t in ledger.load([repo], config) if t.id == task_id), None) or SimpleNamespace(id=task_id, repo=repo, number=number,
+                                                                                                     title=task_id, primary=None)
     thread = thread_file(state, task)
     msg_id = len(reviewsession.thread_load(thread)) + 1
     body = state / 'bounced' / f'{task.repo.replace("/", "__")}-{task.number}-comment-{msg_id}.md'
@@ -1596,10 +1450,12 @@ def comment_on_review(config, state: Path, task_id: str, anchor: str, text: str)
                     f'{" at " + anchor if anchor else ""}:\n\n{text}\n\n'
                     f'Answer it with: bin/dispatch review-reply {task.id} --to {msg_id} --text "<your reply>"\n')
     try:
-        task = send_to(task, ref, f'Review comment on {task.title}'[:140], body)
+        task, god = deliver(primary_ref(task), task, f'Review comment on {task.title}', body)
     except workers.OrcaError as err:
         return {'ok': False, 'error': str(err)[:300]}
     reviewsession.thread_add(thread, 'owner', text, anchor)       # kept only once the send worked (#597): a failed send is not in the thread
+    if god:
+        reviewsession.thread_add(thread, 'dispatcher', god)
     return {'ok': True}
 
 
@@ -1732,18 +1588,26 @@ def prototype_ask(task, state: Path) -> None:
                    extra={'step': task.step, 'about': askpage.about(task), 'visual_url': task.artifacts.get('preview-link')})
 
 
+def home_machine(task, old, config) -> str:
+    """Where a fresh worker for a lost or cold one starts: the task's on:<machine> label (a task moved off a machine is relabelled), else
+    the old worker's machine; one not in dispatcher.yaml is the Mac (ADR 0046)."""
+    machine = task.machine or old.machine
+    return machine if machine in config.machines else place.LOCAL
+
+
 def resume_lost(task, kind, config, state, old=None) -> int:
     """sf#702 (ADR 0030): the worker the task waits on is lost. One fresh worker of its role starts on its machine (where the grill
     session folder is), briefed from the issue and told to drain the page's unread answers first; it replaces the lost one in the block,
     so the next tick finds it and starts nothing. The issue gets one line, which counts toward the rework cap."""
     old = old or resume.active(task, config)
-    if not reach.probe(old.machine)[0]:
-        say(task, 'wait', why=f'held: the {old.role} worker is lost and {old.machine} does not answer; resumed when it does')
+    machine = home_machine(task, old, config)
+    if not reach.probe(machine)[0]:
+        say(task, 'wait', why=f'held: the {old.role} worker is lost and {machine} does not answer; resumed when it does')
         return 0
-    task, ref = start_pending(task, old.role, task.step, old.machine, config, state, cold=True, why=resume.why(task, old, kind))
+    task, ref = start_pending(task, old.role, task.step, machine, config, state, cold=True, why=resume.why(task, old, kind))
     task = ledger.promote(task, ref, old)
     ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', resume.line(old, ref, kind))
-    say(task, 'resume-lost', role=old.role, machine=old.machine, dispatch=ref.dispatch, replaces=old.dispatch, why=kind)
+    say(task, 'resume-lost', role=old.role, machine=machine, dispatch=ref.dispatch, replaces=old.dispatch, why=kind)
     return 0
 
 
@@ -1760,7 +1624,6 @@ def adopt_hand_merge(task, done: dict, config, state, tasks) -> int:
     focus.close(state, task)
     reviewsession.stop(state, task)
     say(task, 'merge', head=task.head, via='hand')
-    after_merge(task, config, state, tasks)
     send_sdlc(task, config, state)
     end_sessions(task)
     return 0
@@ -1915,7 +1778,6 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
             if baseline.get('note'):
                 say(task, 'baseline', note=baseline['note'][:300])
             say(task, 'merge', head=baseline.get('head') or task.head, via='gh')
-            after_merge(task, config, state, tasks)   # outcome checks later; the retro (ADR 0025): friction always, one in five of the rest
             send_sdlc(task, config, state)
             end_sessions(task)
             return 0
@@ -1971,10 +1833,11 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
             st = primary_status if act.ref == primary else workers.status_or_gone(act.ref)
             if workers.choose(task, act.ref, st, time.time(), config.warm_minutes, config.small_context_tokens) == 'fresh':
                 is_primary = act.ref == primary
-                task, ref = start_pending(task, act.role, act.step, act.ref.machine, config, state, cold=is_primary)
+                where = home_machine(task, act.ref, config)
+                task, ref = start_pending(task, act.role, act.step, where, config, state, cold=is_primary)
                 if is_primary:      # ADR 0023: the fresh session is the task's primary thread now
                     task = ledger.promote(task, ref, act.ref)
-                say(task, 'start-worker', role=act.role, machine=act.ref.machine, dispatch=ref.dispatch, why='cold')
+                say(task, 'start-worker', role=act.role, machine=where, dispatch=ref.dispatch, why='cold')
             else:
                 try:
                     healed = workers.resume(task, act.ref, act.step, act.role, st, state)
@@ -2066,7 +1929,7 @@ def answer_rework(config, state: Path, task, label: str) -> int:
             body.parent.mkdir(parents=True, exist_ok=True)
             body.write_text('The owner sent this back after repeated failures. The count starts again. What failed:\n\n'
                             + ''.join(f'- {r.splitlines()[0]}\n' for r in reasons[-3:]))
-            task = send_to(task, ref, f'Sent back: {task.title}'[:140], body)
+            task, _ = deliver(ref, task, f'Sent back: {task.title}', body)
     elif label == 'Close':
         ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', 'Owner answered "Close".')
         ledger.gh('issue', 'close', str(task.number), '-R', task.repo)
@@ -2100,19 +1963,21 @@ def carry_out_ask(config, state: Path, ask_id: str, ask: dict, label: str, text:
     if ask['kind'] == 'gate' and label == 'Text':       # free text on the prototype page is a change request
         label = 'Change'
     kind, answer = ask['kind'], (text.strip() if label == 'Text' else label + (f': {text.strip()}' if text.strip() else ''))
+    god = ''
     try:
         task = find_task(config, ask['task']) if ask.get('task') else None
         if kind == 'worker':
-            workers.reply(ask['reply_to'], answer)
-        elif kind == 'ask':
-            ref = None if task is None else next((w for w in task.workers if w.dispatch == ask.get('worker')), None) or primary_ref(task)
-            if ref is not None:     # the worker first: the issue's answer comment closes the ask, so it is written only once the worker has it
-                body = state / 'bounced' / f'{task.repo.replace("/", "__")}-{task.number}-ask-{ask["ask_id"]}.md'
-                body.parent.mkdir(parents=True, exist_ok=True)
-                body.write_text(f'The owner answered your question ({ask["question"]}):\n\n{answer}\n')
-                task = send_to(task, ref, f'Answer: {ask["question"]}'[:140], body)
-            if task is not None:
-                ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'{ledger.ASK_ANSWER_MARK}{ask["ask_id"]} -->\nOwner answered: {answer}')
+            try:
+                workers.reply(ask['reply_to'], answer)
+            except workers.OrcaError:
+                god = ask_to_god(state, ask, f'The owner answered the question ({ask["question"]}):\n\n{answer}\n')
+        elif kind == 'ask' and task is not None:
+            body = state / 'bounced' / f'{task.repo.replace("/", "__")}-{task.number}-ask-{ask["ask_id"]}.md'
+            body.parent.mkdir(parents=True, exist_ok=True)
+            body.write_text(f'The owner answered your question ({ask["question"]}):\n\n{answer}\n')
+            # the worker (else GOD) first: the issue's answer comment closes the ask, so it is written only once someone has the answer
+            task, god = deliver(ask_worker(task, ask), task, f'Answer: {ask["question"]}', body)
+            ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'{ledger.ASK_ANSWER_MARK}{ask["ask_id"]} -->\nOwner answered: {answer}')
         elif kind == 'stopped' and task is not None:
             answer_rework(config, state, task, 'Send back' if label == 'Start' else label)
         elif kind == 'gate' and task is not None and ask.get('step') == task.step:
@@ -2139,7 +2004,34 @@ def carry_out_ask(config, state: Path, ask_id: str, ask: dict, label: str, text:
     except (ledger.GhError, ledger.GateRefused, workers.OrcaError, merge.MergeError) as err:
         return {'ok': False, 'error': str(err)[:300]}
     askpage.mark_answered(state, ask_id, label, text)
-    return {'ok': True, 'message': 'Sent.'}
+    return {'ok': True, 'message': god or 'Sent.'}
+
+
+def ask_worker(task, ask: dict):
+    return next((w for w in task.workers if w.dispatch == ask.get('worker')), None) or primary_ref(task)
+
+
+def ask_to_god(state: Path, ask: dict, text: str) -> str:
+    body = state / 'bounced' / f'ask-{ask["id"]}-{int(time.time() * 1000)}.md'
+    body.parent.mkdir(parents=True, exist_ok=True)
+    body.write_text(text)
+    workers.to_god(ask.get('task') or f'the ask page {ask["id"]}', body)
+    return askpage.SENT_TO_GOD
+
+
+def comment_on_ask(config, state: Path, ask: dict, text: str) -> dict:
+    """A comment on an ask page goes to the worker that asked, else to GOD (owner, 8 Dec 2026: everything on a page is sendable)."""
+    words = f'The owner commented on the question "{ask["question"]}" (ask page {ask["id"]}):\n\n{text}\n'
+    task = find_task(config, ask['task']) if ask.get('task') else None
+    try:
+        if task is None:
+            return {'ok': True, 'message': ask_to_god(state, ask, words)}
+        body = state / 'bounced' / f'{task.repo.replace("/", "__")}-{task.number}-ask-{ask["id"]}-comment-{int(time.time() * 1000)}.md'
+        body.parent.mkdir(parents=True, exist_ok=True)
+        body.write_text(words)
+        return {'ok': True, 'message': deliver(ask_worker(task, ask), task, f'Comment: {ask["question"]}', body)[1]}
+    except (workers.OrcaError, ledger.GhError) as err:
+        return {'ok': False, 'error': str(err)[:300]}
 
 
 ASK_CONTEXT_MIN = 120
@@ -2226,38 +2118,6 @@ def test_evidence(config, task, args) -> int:
     return 0
 
 
-def bench_cmd(config, state: Path, args) -> int:
-    """#661: replay benchmarks (dispatcher/bench.py). compare --task records the result on the task for the commit it replayed."""
-    ask = lambda kind, model, system, text: classify.ask(state, 'bench', f'bench-{kind}', text, model=model, system=system)
-    try:
-        if args.what == 'freeze':
-            print(json.dumps({'added': bench.freeze(state, Path(args.suite), args.repo or config.repos), 'suite': args.suite}))
-            return 0
-        if args.what == 'run':
-            print(json.dumps(bench.run(state, Path(args.suite), Path(args.factory), args.at, ask), indent=1))
-            return 0
-        task = None
-        if args.task:
-            task = next((t for t in ledger.load([args.task.partition('#')[0]], config) if t.id == args.task), None)
-            if task is None:
-                print(f'dispatch: bench: {args.task} has no step label or is not open', file=sys.stderr)
-                return 2
-        got = bench.compare(state, Path(args.suite), Path(args.factory), args.base, args.head, ask)
-    except bench.BenchError as err:
-        print(f'dispatch: bench: {err}', file=sys.stderr)
-        return 2
-    got['line'] = bench.summary(got)
-    if task is not None:
-        ledger.record_artifacts(task, {'bench': got['line'], 'bench-head': got['head']['sha']})
-        pr = args.pr or task.artifacts.get('pr')
-        pr_head = prs.facts(task.repo, pr).get('headRefOid') if pr else None
-        if pr_head and pr_head != got['head']['sha']:
-            print(f'dispatch: note: replayed {got["head"]["sha"][:8]}, but PR #{pr} is at {pr_head[:8]}: push first, or run it again '
-                  'after the push, so the result counts for the PR head', file=sys.stderr)
-    print(json.dumps(got, indent=1))
-    return 0
-
-
 def should_fix(task, args) -> int:
     """#664: the critic's Should-Fix list goes on the issue now; the dispatcher files each as an issue after the merge."""
     try:
@@ -2340,7 +2200,7 @@ def main(argv=None) -> int:
     ap_done.add_argument('--machine', default=None)
     ap_done.add_argument('--preview', help='prototype step: the url of the page that shows the prototype')
     ap_done.add_argument('--repo-dir', default='.', help='the PR branch checkout: the scope-bleed check (build) and a conflict fix\'s joins and tests (default: here)')
-    ap_sf = sub.add_parser('should-fix', help="the critic's Should-Fix list, filed as issues by the dispatcher after the merge (#664)")
+    ap_sf = sub.add_parser('should-fix', help="the critic's Should-Fix list, kept on the issue (#664)")
     ap_sf.add_argument('task')
     ap_sf.add_argument('--pr', help='the PR number (default: the one recorded for the task)')
     ap_sf.add_argument('--manifest', help="the critic's review-manifest.json (its shouldFix list: where, what, priority)")
@@ -2379,20 +2239,6 @@ def main(argv=None) -> int:
     ap_sos = sub.add_parser('sessions', help='the open design sessions, for GOD to route an idea (ADR 0026)')
     ap_sos.add_argument('--open', action='store_true', required=True)
     ap_sos.add_argument('--repo')
-    ap_metrics = sub.add_parser('metrics', help='#652: per-repo metrics and the biggest problems over a window, as JSON (no filing, no page)')
-    ap_metrics.add_argument('--since', default='7d', help='how far back: 24h, 7d, 30d')
-    ap_metrics.add_argument('--tasks', action='store_true', help='also print each task\'s per-step facts')
-    sub.add_parser('weekly', help='#652: write the weekly metrics page now, file its three problems and open it')
-    ap_bench = sub.add_parser('bench', help='replay benchmarks: fixed past decisions asked again at pinned factory commits (#661)')
-    ap_bench.add_argument('what', choices=['freeze', 'run', 'compare'])
-    ap_bench.add_argument('--suite', default=str(Path(__file__).resolve().parent.parent / 'benchmarks' / 'replay.jsonl'))
-    ap_bench.add_argument('--factory', default=str(Path(__file__).resolve().parent.parent), help='the software-factory checkout whose commits are replayed')
-    ap_bench.add_argument('--at', default='HEAD', help='run: the commit whose prompts are asked')
-    ap_bench.add_argument('--base', default='origin/main', help='compare: the commit before the change')
-    ap_bench.add_argument('--head', default='HEAD', help='compare: the commit with the change')
-    ap_bench.add_argument('--task', help='compare: record the result on this task (owner/repo#n) for its PR head')
-    ap_bench.add_argument('--pr', help='compare --task: the PR number (default: the one recorded for the task); a head other than its head is said')
-    ap_bench.add_argument('--repo', action='append', default=[], help='freeze: only these repos (default: every repo in dispatcher.yaml)')
     sub.add_parser('replay-routes', help='ask every recorded routing decision again with the facts it saw and the current guidance')
     ap_rt = sub.add_parser('route', help="GOD's routing decision: send an idea to an open design session, or record a new one (ADR 0026)")
     ap_rt.add_argument('idea', help="the idea, in the owner's words")
@@ -2419,15 +2265,16 @@ def main(argv=None) -> int:
     ap_launchd.add_argument('--plist-dir')
     ap_launchd.add_argument('--dry-run', action='store_true', help='the dry-run agent: ticks with --dry-run, its own label')
     ap_launchd.add_argument('--no-load', action='store_true', help='write the plist only; launchctl is not called')
-    ap_jr = sub.add_parser('judge-record', help="the sampled judge's two labels for a merged task (#660)")
-    ap_jr.add_argument('task')
-    ap_jr.add_argument('--efficiency', required=True, help=' | '.join(judge.LABELS['efficiency']))
-    ap_jr.add_argument('--spec-fit', required=True, help=' | '.join(judge.LABELS['spec-fit']))
-    ap_jr.add_argument('--efficiency-why', required=True, help='one line: what in the transcript the label rests on')
-    ap_jr.add_argument('--spec-fit-why', required=True, help='one line: what in the spec and the diff the label rests on')
-    ap_jr.add_argument('--worker', help="the judge's dispatch id")
-    ap_js = sub.add_parser('judge-summary', help="the judge's labels per repo and the outliers")
-    ap_js.add_argument('--since', default='7d', help='how far back: 24h, 7d')
+    ap_bench = sub.add_parser('bench', help='replay benchmarks: fixed past decisions asked again at pinned factory commits (#661)')
+    ap_bench.add_argument('what', choices=['freeze', 'run', 'compare'])
+    ap_bench.add_argument('--suite', default=str(Path(__file__).resolve().parent.parent / 'benchmarks' / 'replay.jsonl'))
+    ap_bench.add_argument('--factory', default=str(Path(__file__).resolve().parent.parent), help='the software-factory checkout whose commits are replayed')
+    ap_bench.add_argument('--at', default='HEAD', help='run: the commit whose prompts are asked')
+    ap_bench.add_argument('--base', default='origin/main', help='compare: the commit before the change')
+    ap_bench.add_argument('--head', default='HEAD', help='compare: the commit with the change')
+    ap_bench.add_argument('--task', help='compare: record the result on this task (owner/repo#n) for its PR head')
+    ap_bench.add_argument('--pr', help='compare --task: the PR number (default: the one recorded for the task); a head other than its head is said')
+    ap_bench.add_argument('--repo', action='append', default=[], help='freeze: only these repos (default: every repo in dispatcher.yaml)')
     ap_vf = sub.add_parser('verify-failed')
     ap_vf.add_argument('task')
     ap_vf.add_argument('--why', required=True)
@@ -2575,16 +2422,6 @@ def main(argv=None) -> int:
                       f'{REPLY_MARK} to={args.to or 0} -->\nReply on the review page: {args.text}')
             print(json.dumps({'ok': True, 'id': msg['id']}))
             return 0
-        if args.cmd == 'metrics':
-            data = weekly.gather(config, Path(args.state), time.time(), small_max=_critic_small_max(), window=gate.parse_since(args.since))
-            if not args.tasks:
-                data.pop('facts')
-            print(json.dumps(data, indent=1, default=str))
-            return 0
-        if args.cmd == 'weekly':
-            path = weekly.run(config, Path(args.state), ask_argv(Path(args.state)), force=True, small_max=_critic_small_max())
-            print(json.dumps({'action': 'weekly-metrics', 'page': str(path)}))
-            return 0
         if args.cmd == 'stats':
             print(json.dumps({**gate.stats(Path(args.state), gate.parse_since(args.since)), 'outcomes': outcome.per_repo(Path(args.state)),
                               'worker_mail': gate.mail_turns(Path(args.state), gate.parse_since(args.since)),
@@ -2623,11 +2460,6 @@ def main(argv=None) -> int:
                 print(json.dumps(needsyou.applied(Path(args.state), json.loads(sys.stdin.read() or '[]'))))
                 return 0
             print(json.dumps(needsyou.plan(Path(args.state))))
-            return 0
-        if args.cmd == 'judge-record':
-            return judge_record(config, Path(args.state), args)
-        if args.cmd == 'judge-summary':
-            print(json.dumps(judge.summary(Path(args.state), gate.parse_since(args.since)), indent=1))
             return 0
         if args.cmd == 'sessions':
             tasks = ledger.load([args.repo] if args.repo else config.repos, config)
