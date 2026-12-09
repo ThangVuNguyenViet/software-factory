@@ -1,0 +1,18 @@
+{
+ "Factory.cfg": {
+  "OneState": "red/OneState.cfg",
+  "OneWorker": "red/OneWorker.cfg",
+  "AnswerOnce": "red/AnswerOnce.cfg",
+  "LeaseEnds": "red/LeaseEnds.cfg",
+  "SameBranch": "red/SameBranch.cfg",
+  "MergeSafe": "red/MergeSafe.cfg"
+ },
+ "chart.cfg": {
+  "OneState": "red/OneState.cfg",
+  "OneWorker": "red/OneWorker.cfg",
+  "AnswerOnce": "red/AnswerOnce.cfg",
+  "LeaseEnds": "red/LeaseEnds.cfg",
+  "SameBranch": "red/SameBranch.cfg",
+  "MergeSafe": "red/MergeSafe.cfg"
+ }
+}
