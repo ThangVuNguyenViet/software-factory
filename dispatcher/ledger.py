@@ -499,6 +499,17 @@ def reset_for_rework(task: Task, step: stepmod.Step) -> Task:
     return write_workers(task, workers) if workers != task.workers else task
 
 
+# Every step a task moved to since the tick read the tasks (task id -> the moved Task), so code at the tick's end acts on where each task
+# is now, not where it was when the list was read (paino#164, 9 Dec 2026: the tick moved it to merge-gate, opened its review page, then
+# stopped that page as "not at the gate" because its list still said verify). The tick clears it when it reads the tasks.
+MOVED: dict = {}
+
+
+def now(tasks) -> list:
+    """`tasks` with each one this tick moved replaced by its moved Task."""
+    return [MOVED.get(t.id, t) for t in tasks]
+
+
 def _relabel(task: Task, to: str, note: str) -> Task:
     ensure_label(task.repo, f'step:{to}')
     args = ['issue', 'edit', str(task.number), '-R', task.repo, '--add-label', f'step:{to}']
@@ -507,7 +518,9 @@ def _relabel(task: Task, to: str, note: str) -> Task:
             args += ['--remove-label', f'step:{old}']
     gh(*args)
     gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'dispatch: {task.step} -> {to}: {note}')
-    return replace(task, step=to, step_labels=(to,), last_move=(task.step, to, note.strip()[:600]))
+    moved = replace(task, step=to, step_labels=(to,), last_move=(task.step, to, note.strip()[:600]))
+    MOVED[task.id] = moved
+    return moved
 
 
 def approve_from_parent(task: Task, parent: str, today: Optional[str] = None) -> Task:
