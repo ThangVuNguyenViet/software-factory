@@ -575,7 +575,7 @@ class DiskHold(Fixture):
         for path, state, minutes in rows:
             at = int((time.time() - minutes * 60) * 1000)
             agents = [dict(a, state=state, stateStartedAt=at, updatedAt=at) for a in template['agents']] if state else []
-            listed.append(dict(template, path=str(path), agents=agents))
+            listed.append(dict(template, path=str(path), agents=agents, lastOutputAt=at))
         answer['result']['worktrees'] = listed
         answer['result']['totalCount'] = len(listed)
         out = Path(self.tmp.name) / 'orca-ps.json'

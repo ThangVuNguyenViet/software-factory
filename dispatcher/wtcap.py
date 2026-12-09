@@ -103,8 +103,11 @@ def clean_on_disk_hold(config, state, machine: str, ask, held_line: str, dry_run
     if now - float(stamps.get(machine) or 0) < DISK_HOLD_EVERY:
         return False, held_line         # cleaned less than 10 minutes ago and still full: wait (never every minute)
     if not dry_run:
-        last.parent.mkdir(parents=True, exist_ok=True)
-        last.write_text(json.dumps({**stamps, machine: now}))
+        try:
+            last.parent.mkdir(parents=True, exist_ok=True)
+            last.write_text(json.dumps({**stamps, machine: now}))
+        except OSError:
+            pass                        # a full disk may refuse the stamp; the cleanup still runs and never fails the tick
     root.mkdir(parents=True, exist_ok=True)
     held = holds(root)
     with (root / 'wt-cap.log').open('a') as log:
