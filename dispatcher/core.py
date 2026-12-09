@@ -61,6 +61,7 @@ class Task:
     reworks: int = 0
     item: Optional[int] = None
     nudged: str = ''            # the dispatch nudged under the current lease
+    carry: str = ''             # an approved head whose conflict fix keeps the owner's Merge (fixing conflicts never needs him)
     page: str = ''              # the page the last worker named (the spec page)
     events: tuple = ()          # records after the last move, oldest first
 
@@ -113,6 +114,8 @@ def parse(repo: str, issue: dict) -> Optional[Task]:
             t = replace(t, nudged=r.get('dispatch', ''))
         elif kind == 'page':
             t = replace(t, page=r.get('path', ''))
+        elif kind == 'carry':
+            t = replace(t, carry=r.get('head', ''))
         elif kind in ('done', 'answer'):
             since.append(r)
     return replace(t, events=tuple(since))
@@ -148,7 +151,10 @@ def on_worker_done(task: Task, event: dict) -> list:
             out.append(('record', record('page', path=event['page'])))
         return out + [('item', 'needs-you', 'The spec is ready: Approve spec or Change on its page')]
     if task.state == 'build' and role == 'build' and event.get('pr'):
-        return move(task, 'checks', 'build done') + [('record', record('pr', pr=int(event['pr']), head=event.get('head') or ''))]
+        out = move(task, 'checks', 'build done') + [('record', record('pr', pr=int(event['pr']), head=event.get('head') or ''))]
+        if task.carry and task.carry == task.approved and event.get('head'):
+            out.append(('record', record('approved', head=event['head'], by='conflict fix of ' + task.carry)))
+        return out
     return []
 
 
@@ -223,8 +229,18 @@ def on_merge_ready(task: Task, event: dict) -> list:
     return []
 
 
+def on_conflict(task: Task, event: dict) -> list:
+    """The merge found the PR in conflict with main: the build worker merges main in and fixes it. It is no rework (no cap), and the
+    owner's Merge carries to the fixed head, whose checks still run (owner: fixing conflicts and rebasing never need him)."""
+    if task.state != 'waiting-merge':
+        return []
+    return move(task, 'build', 'conflict') + [('record', record('carry', head=task.approved))] + start_worker(
+        task, 'build', 'Main moved and the PR conflicts with it: merge origin/main into your branch, fix the conflicts, run the checks, '
+                       'push, and record done again with the same PR. Change nothing else.')
+
+
 HANDLERS = {'worker-done': on_worker_done, 'answer': on_answer, 'ci': on_ci, 'push': on_push, 'merged': on_merged,
-            'closed': on_closed, 'lease-expired': on_lease_expired, 'merge-ready': on_merge_ready}
+            'closed': on_closed, 'conflict': on_conflict, 'lease-expired': on_lease_expired, 'merge-ready': on_merge_ready}
 
 
 def decide(task: Task, event: dict) -> list:
@@ -458,7 +474,8 @@ def run_effects(task: Task, effects: list, model: str = os.environ.get('FACTORY_
                            'or a question; after three hours a new worker takes the branch.', '--type', 'handoff')
         elif kind == 'merge':
             from dispatcher import mergestep
-            mergestep.merge(repo, e[1], e[2])
+            if mergestep.merge(repo, e[1], e[2]) == 'conflict':
+                run_effects(task, decide(task, {'kind': 'conflict'}), model)
         elif kind == 'checks':
             from dispatcher import mergestep
             mergestep.start_checks(repo, task.pr, e[1])

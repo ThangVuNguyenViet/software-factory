@@ -175,5 +175,17 @@ class Rules(unittest.TestCase):
         self.assertEqual(pageserver.system_notes('no notes'), '')
 
 
+    def test_a_conflict_goes_back_to_build_and_the_merge_carries_to_the_fixed_head(self):
+        t = Task(repo='o/app', number=7, state='waiting-merge', pr=5, head='h1', approved='h1', reworks=core.MAX_REWORK)
+        effects = core.decide(t, {'kind': 'conflict'})
+        self.assertEqual(effects[0], ('label', 'build'))                    # no stop at the rework cap: a conflict is no rework
+        t = replace(core.after(t, effects), carry='h1')
+        t = core.after(t, core.decide(t, {'kind': 'worker-done', 'role': 'build', 'pr': 5, 'head': 'h2'}))
+        self.assertEqual((t.state, t.head, t.approved), ('checks', 'h2', 'h2'))
+        self.assertEqual(core.decide(t, {'kind': 'merge-ready'}), [])        # its checks still run first
+        t = core.after(t, core.decide(t, {'kind': 'ci', 'head': 'h2', 'result': 'green'}))
+        self.assertEqual(core.decide(t, {'kind': 'merge-ready'}), [('merge', 5, 'h2')])
+
+
 if __name__ == '__main__':
     unittest.main()
