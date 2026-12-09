@@ -77,6 +77,7 @@ WRITERS_ALLOWED = {
 # GOD's home files that copy a task's state (docs/simple-factory-design.md, rule 1), and the modules that name them today
 STATE_FILES = ('items.json', 'needs-you.json', 'filed.json', "'asks'", "'bounced'", "'leftovers'", 'item-links.json')
 STATE_FILES_ALLOWED = {
+    'dispatcher/frontdesk.py',
     'bin/dispatch',
     'dispatcher/askpage.py',
     'dispatcher/askrelay.py',
