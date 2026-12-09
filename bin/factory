@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -95,8 +96,12 @@ def main(argv=None) -> int:
     if a.cmd == 'done':
         repo, n = split(a.task)
         head = ''
-        if a.pr:
-            head = json.loads(core.gh('pr', 'view', str(a.pr), '-R', repo, '--json', 'headRefOid'))['headRefOid']
+        if a.pr:    # the worker's own pushed HEAD: GitHub's headRefOid can still name the old head right after a push
+            pr = json.loads(core.gh('pr', 'view', str(a.pr), '-R', repo, '--json', 'headRefOid,headRefName'))
+            head = pr['headRefOid']
+            git = lambda *x: subprocess.run(['git', *x], capture_output=True, text=True).stdout.strip()  # noqa: E731
+            if git('branch', '--show-current') == pr['headRefName'] and git('rev-parse', 'HEAD') == git('rev-parse', f'origin/{pr["headRefName"]}'):
+                head = git('rev-parse', 'HEAD') or head
         core.gh('issue', 'comment', str(n), '-R', repo, '--body',
                 core.record('done', role=a.role, **({'pr': a.pr, 'head': head} if a.pr else {}), **({'page': a.page} if a.page else {})))
         task = pageserver.find(repo, n)
