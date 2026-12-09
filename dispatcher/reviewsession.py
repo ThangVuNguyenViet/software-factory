@@ -353,7 +353,7 @@ def start_server(session: Path, own_home: bool = True) -> dict:
     if own_home:
         env['GRILL_HOME'] = str(Path(session).parent)
     done = subprocess.run([node(), str(grill_home() / 'server.mjs'), 'serve', '--session', str(session), '--detach'],
-                          capture_output=True, text=True, check=False, env=env, stdin=subprocess.DEVNULL, start_new_session=True)
+                          capture_output=True, text=True, check=False, env=env)
     for line in done.stdout.splitlines():
         try:
             got = json.loads(line)
