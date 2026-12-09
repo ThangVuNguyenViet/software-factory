@@ -124,7 +124,7 @@ def runner_for(root: Path, test: str) -> Optional[tuple]:
             return [sys.executable, str(Path(__file__).with_name('plugintest.py')), leaf], cwd
         pkg = cwd / 'package.json'
         if pkg.is_file() and 'vitest' in pkg.read_text(errors='replace'):
-            return ['npx', 'vitest', 'run', rel, '-t', leaf], cwd
+            return ['npx', 'vitest', 'run', rel, '-t', re.escape(leaf)], cwd    # -t is a pattern: a name with ( ) must match itself
         return ['node', '--test', f'--test-name-pattern={re.escape(leaf)}', rel], cwd
     pubspec = cwd / 'pubspec.yaml'
     flutter = pubspec.is_file() and 'sdk: flutter' in pubspec.read_text(errors='replace')
