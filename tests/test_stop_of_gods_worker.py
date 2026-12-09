@@ -159,7 +159,6 @@ class Replay(Dispatch):
         first = path[0]['state']
         ctx = fixtests.CTX if first['owned'] else GODS
         self.started()
-        fixes = 0
         for k, step in enumerate(path[1:], 1):
             action, after = step['action'], path[k + 1]['action'] if k + 1 < len(path) else None
             if action == 'SendsWaitingNote':
@@ -174,9 +173,8 @@ class Replay(Dispatch):
                     self.assertTrue(line.get('dropped'), line)
                 elif want == 'AskOnce':
                     self.assertTrue(line.get('asked'), line)
-                elif want == 'FileFix':
-                    fixes += 1
-                    self.assertTrue(str(line.get('signature')).startswith('no-worker-done'), line)
+                elif want == 'FileFix':     # ADR 0046 froze fix filing: the stop goes back to the task's session and nothing is filed
+                    self.assertEqual(self.fixes(), [], line)
                 elif want == 'ToGod':
                     self.assertFalse(line['handled'], line)
             elif action == 'SendsWorkerDone':
@@ -186,8 +184,7 @@ class Replay(Dispatch):
         # the model takes a stop report and the dispatcher's answer to it as two steps; the code does both in one event. A path that
         # ends at 'stopped' has had that answer already: an ask when the worker was not asked, else a fix issue for a task's worker
         stopped = end['phase'] == 'stopped'
-        self.assertEqual(len(self.fixes()), fixes + (1 if stopped and end['asked'] and end['owned'] else 0))
-        self.assertEqual(len(self.fixes()), 1 if end['outcome'] == 'fixfiled' or (stopped and end['asked'] and end['owned']) else 0)
+        self.assertEqual(self.fixes(), [])      # ADR 0046: fix filing is frozen, so no path files an issue
         self.assertEqual(len(self.asks_to(ctx)), 1 if end['asked'] or stopped else 0)
 
     def test_every_path_of_the_model_through_bin_dispatch_event(self):

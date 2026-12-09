@@ -101,17 +101,6 @@ class Delivery(Dispatch):
         self.assertEqual(self.summary(done), [{'action': 'event-block', 'mails': 6, 'handled': 5, 'rest': ASK + FOOTER_655}])
 
 
-    def test_a_stop_with_no_waiting_note_asks_the_worker_once_and_a_second_silent_stop_files(self):
-        # the sf#656 shape: the stop report alone, no Waiting note from that worker
-        self.started()
-        done = self.run_stdin(STOP + NOTE)
-        self.assertEqual(self.fixes(), [])
-        self.assertEqual(len(self.sends_to(CTX)), 1)
-        self.assertTrue(self.actions(done)[-1].get('asked'), done.stdout)
-        self.run_stdin(STOP + NOTE)
-        self.assertEqual(len(self.fixes()), 1)
-        self.assertEqual(len(self.sends_to(CTX)), 1)
-
     def test_a_stop_of_a_worker_orca_shows_finished_is_no_news(self):
         # sf#918: Orca's "ended without worker_done" notice is checked against the worker's real state before anything is filed;
         # a worker whose worker_done went out (Orca: succeeded, settled) is neither asked nor filed
@@ -143,19 +132,6 @@ class Delivery(Dispatch):
         self.assertEqual(filed, [])
         self.assertEqual(len(self.sends_to(CTX)), 1)
 
-
-    def test_a_stop_whose_ask_cannot_be_sent_files_and_the_rest_of_the_delivery_is_read(self):
-        # critic on #666: a failed send (machine unreachable) must not lose the stop report or the mails after it
-        self.started()
-        real = self.bin / 'orca-real'
-        (self.bin / 'orca').rename(real)
-        (self.bin / 'orca').write_text(f'#!/bin/sh\nif [ "$1 $2" = "orchestration send" ]; then echo "ssh: unreachable" >&2; exit 1; fi\n'
-                                       f'exec "{real}" "$@"\n')
-        (self.bin / 'orca').chmod(0o755)
-        done = self.run_stdin(STOP + WAITING.replace(CTX, 'ctx_777777777777') + NOTE)
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual(len(self.fixes()), 1)
-        self.assertEqual(self.actions(done)[-1], {'action': 'event', 'type': 'status', 'handled': True, 'waiting': True})
 
     def test_the_asked_record_lasts_six_hours(self):
         from dispatcher import askrelay
