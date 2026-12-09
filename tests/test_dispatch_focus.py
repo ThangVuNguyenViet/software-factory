@@ -9,6 +9,12 @@ from tests.test_dispatch_merge import pr
 URL = 'http://localhost:4317/?t=abc'
 
 
+def pages_chrome(test, url):
+    """The one call that opens a page: the pages Chrome (its own profile, a new instance in the background), never the main Chrome."""
+    return ['open', '-g', '-n', '-a', 'Google Chrome', '--args', f'--user-data-dir={test.root / "pages-chrome"}', '--remote-debugging-port=9',
+            '--no-first-run', '--no-default-browser-check', url]
+
+
 class Focus(Dispatch):
     def setUp(self):
         super().setUp()
@@ -26,7 +32,7 @@ class Focus(Dispatch):
         self.ready()
         done = self.run_cli('tick')
         self.assertIn('gate-open', [a['action'] for a in self.actions(done)])
-        self.assertEqual(self.calls('open'), [['open', '-g', '-a', 'Google Chrome', URL]])
+        self.assertEqual(self.calls('open'), [pages_chrome(self, URL)])
         self.assertEqual([c for c in self.calls('ssh') if 'wt-cap' not in c[2] and 'libexec/contain' not in c[-1] and 'reap-holds' not in c[-1] and c[-1] != 'true'], [])
         again = self.run_cli('tick')
         self.assertEqual(len(self.calls('open')), 1)
@@ -65,12 +71,14 @@ class Focus(Dispatch):
         self.assertEqual(len(exits), 1)
         self.assertFalse(sock.exists())
 
-    def test_chrome_missing_falls_back_to_plain_open(self):
+    def test_a_pages_chrome_that_will_not_start_falls_back_to_nothing(self):
+        # never a plain `open <url>`: the default browser is the owner's main Chrome (sf#997); the page is said and tried next tick
         self.ready()
-        (self.bin / 'open').write_text(FAKE_TOOL.replace('import json, os, sys\n', 'import json, os, sys\nif "Google Chrome" in sys.argv: sys.exit(1)\n', 1))
+        (self.bin / 'open').write_text(FAKE_TOOL + 'sys.exit(1)\n')      # recorded, then fails
         done = self.run_cli('tick')
-        self.assertIn('gate-open', [a['action'] for a in self.actions(done)])
-        self.assertEqual(self.calls('open')[-1], ['open', '-g', URL])
+        self.assertIn('focus-failed', done.stdout)
+        self.assertTrue(self.calls('open'))
+        self.assertTrue(all(c == pages_chrome(self, URL) for c in self.calls('open')), self.calls('open'))
 
     def test_a_failed_open_is_said_and_tried_again(self):
         self.ready()
@@ -94,7 +102,7 @@ class ReviewPage(Dispatch):
                   prs={'12': pr()})
         self.run_cli('tick')
         mac = self.root / 'review-staging' / 'app-pr-12' / 'index.html'
-        self.assertEqual(self.calls('open'), [['open', '-g', '-a', 'Google Chrome', mac.resolve().as_uri()]])
+        self.assertEqual(self.calls('open'), [pages_chrome(self, mac.resolve().as_uri())])
         self.assertEqual([c for c in self.calls('ssh') if 'wt-cap' not in c[2] and 'libexec/contain' not in c[-1] and 'reap-holds' not in c[-1] and c[-1] != 'true'], [])
         self.run_cli('tick')
         self.assertEqual(len(self.calls('open')), 1)

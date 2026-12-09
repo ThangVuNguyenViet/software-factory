@@ -1,4 +1,5 @@
-"""Owner gates open at once in Chrome, in the background (ADR 0020, 0021; owner 6 Dec 2026: never take his focus): `libexec/chrome-open <url>` on the Mac (plain `open` without Chrome), no queue. A grill page served on brother-vm
+"""Owner gates open at once in the pages Chrome, in the background (ADR 0020, 0021; owner 6 Dec 2026: never take his focus; 10 Dec 2026: never
+the main Chrome): `libexec/chrome-open <url>` on the Mac, no queue. A grill page served on brother-vm
 is reached through an SSH tunnel held while the design session lasts. Each page opens once per url (a marker in <state>/opened)."""
 from __future__ import annotations
 
@@ -99,13 +100,10 @@ def page_url(page: str) -> str:
 
 
 def open_in_chrome(url: str) -> None:
-    """Chrome comes to the front with the page (owner, 2026-12-04), in the tab already showing that host:port when there is one (owner, 6 Dec
-    2026: one page per port, never a second tab); plain `open` when Chrome is missing."""
-    one_tab = Path(__file__).resolve().parent.parent / 'libexec' / 'chrome-open'     # one tab per page: reuses a tab on the same host:port
-    try:
-        _run([str(one_tab), url] if one_tab.exists() else ['open', '-g', '-a', 'Google Chrome', url])
-    except FocusError:
-        _run(['open', '-g', url])
+    """The page opens once, in the background, in the pages Chrome (the session apart from the owner's main Chrome; libexec/chrome-open),
+    in the tab already showing it when there is one. Never the main Chrome and never a plain `open` (the default browser is the main
+    Chrome): a page that cannot open there raises FocusError and is tried again next tick (owner, 10 Dec 2026, sf#997)."""
+    _run([str(Path(__file__).resolve().parent.parent / 'libexec' / 'chrome-open'), url])
 
 
 def opened_url(state: Path, task, kind: str) -> Optional[str]:

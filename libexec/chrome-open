@@ -1,39 +1,14 @@
-#!/bin/sh
-# chrome-open URL: one Chrome tab per page (owner, 6 Dec 2026: "only 1 per port"), opened in the background: Chrome never comes to
-# the front and the owner's focus stays where it is (owner, 6 Dec 2026, replacing "pages take the owner's focus" of 4 Dec); the
-# page waits in Chrome and in Orca's Needs you. When a Chrome tab already shows the same
-# page, that tab is brought to the front and pointed at URL; otherwise URL opens in a
-# new tab. The page is scheme://host:port/path, so a grill session (one port, path /) is always one tab, and each ask page on the
-# shared ask server (one port, a path per ask) keeps its own tab. Chrome missing: plain `open`. Used by the dispatcher (focus.open_in_chrome) and by grill-with-ui's --open on the Mac.
-set -eu
-url="${1:?usage: chrome-open URL}"
-# Tests set CHROME_OPEN_OSASCRIPT and CHROME_OPEN_OPEN to fakes, so a test never touches the owner's Chrome.
-OSASCRIPT="${CHROME_OPEN_OSASCRIPT:-osascript}"
-OPEN="${CHROME_OPEN_OPEN:-open}"
-if [ -z "${CHROME_OPEN_OSASCRIPT:-}" ] && [ ! -d '/Applications/Google Chrome.app' ] && [ ! -d "$HOME/Applications/Google Chrome.app" ]; then exec "$OPEN" "$url"; fi
-key=$(printf '%s' "$url" | sed -E 's#[?#].*$##; s#/$##')     # the page: scheme, host, port and path; the query (a grill token) and fragment do not count
-found=$("$OSASCRIPT" - "$url" "$key" <<'OSA' 2>/dev/null || true
-on run argv
-  set theUrl to item 1 of argv
-  set theKey to item 2 of argv
-  if application "Google Chrome" is not running then return "none"
-  tell application "Google Chrome"
-    repeat with w in windows
-      set i to 0
-      repeat with t in tabs of w
-        set i to i + 1
-        set u to URL of t
-        if u is theKey or u starts with (theKey & "/") or u starts with (theKey & "?") or u starts with (theKey & "#") then
-          if u is not theUrl then set URL of t to theUrl
-          set active tab index of w to i
-          return "reused"
-        end if
-      end repeat
-    end repeat
-  end tell
-  return "none"
-end run
-OSA
-)
-[ "$found" = "reused" ] && exit 0
-exec "$OPEN" -g -a 'Google Chrome' "$url"
+#!/usr/bin/env python3
+"""chrome-open URL: open a page that waits on the owner in the pages Chrome (the Chrome session apart from his main one), once, in the
+background: never in the main Chrome, never taking his focus (owner, 10 Dec 2026, sf#997; was: the main Chrome through AppleScript and
+`open -a`, while bin/needs-you-tabs opened the same page in the pages Chrome, so each page showed in two windows). A tab already showing
+the page (scheme, host, port and path; the query and fragment do not count) is kept, so a grill session is one tab and each ask page
+on the shared server keeps its own. Prints started, already, replaced or opened. Used by the dispatcher (focus.open_in_chrome) and by
+grill-with-ui's --open on the Mac (~/.local/bin/chrome-open). The logic is libexec/owner_chrome.py."""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import owner_chrome  # noqa: E402
+
+sys.exit(owner_chrome.main(sys.argv[1:]))

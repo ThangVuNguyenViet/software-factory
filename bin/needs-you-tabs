@@ -10,8 +10,9 @@ One pass (launchd com.software-factory.needs-you-tabs runs it every 15 seconds):
   2. Each page must answer. One that does not is started again: the one page server (launchd com.software-factory.pages) is restarted,
      a grill-with-ui session server is started again on its own port from its session folder. A port taken by an ssh tunnel on ::1
      (dispatcher/focus.py tunnel) is freed first, since Chrome's localhost would reach the tunnel instead of the page.
-  3. The window: a Chrome of its own (--user-data-dir ~/.needs-you-chrome, DevTools on 127.0.0.1:9333), started in the background.
-     It holds exactly the Needs-you pages: a missing one is opened, a page no longer waiting is closed, a tab showing Chrome's error page
+  3. The window: the pages Chrome (libexec/owner_chrome.py: --user-data-dir ~/.needs-you-chrome, DevTools on 127.0.0.1:9333), started
+     in the background; libexec/chrome-open opens pages in the same session, never the main Chrome (sf#997). It holds exactly the
+     Needs-you pages, plus a page chrome-open opened until an Orca item links it (or it stops answering, finishes, or is a day old): a missing one is opened, a page no longer waiting is closed, a tab showing Chrome's error page
      or whose server was just started again is reloaded.
 Plain code, no model call. Log: ~/.orca/bots/god/needs-you-tabs.log (one JSON line per change).
 
@@ -30,12 +31,14 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'libexec'))
+import owner_chrome  # noqa: E402
+
 HOME = Path.home()
 STATE = HOME / '.orca' / 'bots' / 'god'
 LOG = STATE / 'needs-you-tabs.log'
 BOTS = ('GOD', 'Factory')
-DEVTOOLS = 9333
-PROFILE = HOME / '.needs-you-chrome'
+PROFILE = owner_chrome.PROFILE
 PAGES_LABEL = 'com.software-factory.pages'
 PAGES_PORT = 8765
 GRILL = HOME / '.agents' / 'skills' / 'grill-with-ui' / 'server.mjs'
@@ -62,9 +65,8 @@ def run(cmd, timeout=20):
         return ''
 
 
-def norm(url: str) -> str:
-    u = urllib.parse.urlsplit(url.replace('://localhost:', '://127.0.0.1:'))
-    return f'{u.scheme}://{u.netloc}{u.path.rstrip("/") or "/"}'
+norm = owner_chrome.norm
+devtools = owner_chrome.devtools
 
 
 def wanted() -> dict:
@@ -196,32 +198,22 @@ def revive(url: str) -> bool:
     return False
 
 
-def devtools(path: str, method='GET'):
-    req = urllib.request.Request(f'http://127.0.0.1:{DEVTOOLS}{path}', method=method)
-    with urllib.request.urlopen(req, timeout=4) as r:
-        body = r.read()
-    return json.loads(body) if body.strip().startswith((b'[', b'{')) else body
-
-
 def chrome() -> bool:
     """The Needs-you Chrome answers on its DevTools port; started in the background when it does not."""
-    try:
-        devtools('/json/version')
+    if owner_chrome.running():
         return True
-    except Exception:  # noqa: BLE001
-        pass
     log(action='chrome-start', profile=str(PROFILE))
     if DRY:
         return False
-    PROFILE.mkdir(exist_ok=True)
-    subprocess.run(['open', '-g', '-n', '-a', 'Google Chrome', '--args', f'--user-data-dir={PROFILE}',
-                    f'--remote-debugging-port={DEVTOOLS}', '--no-first-run', '--no-default-browser-check', 'about:blank'], check=False)
+    try:
+        owner_chrome.start()
+    except owner_chrome.OwnerChromeError as err:
+        log(action='chrome-dead', why=str(err))
+        return False
     for _ in range(30):
-        try:
-            devtools('/json/version')
+        if owner_chrome.running():
             return True
-        except Exception:  # noqa: BLE001
-            time.sleep(0.5)
+        time.sleep(0.5)
     log(action='chrome-dead', why='DevTools did not answer')
     return False
 
@@ -268,8 +260,24 @@ def told_lately(item: int) -> bool:
     return False
 
 
+def opened_by_chrome_open(pages: dict, now: float = None) -> None:
+    """Add the pages chrome-open opened that no Needs-you item links yet, so their tabs stay. One an item links now is handed to the
+    item (its tab then follows the item); one that stops answering or is a day old is dropped."""
+    now = time.time() if now is None else now
+    rows = owner_chrome.opened()
+    keep = {}
+    for key, row in rows.items():
+        if key in pages or now - float(row.get('at') or 0) > owner_chrome.KEEP or not answers_once(row.get('url', '')):
+            continue
+        keep[key] = row
+        pages[key] = {'url': row['url'].replace('://localhost:', '://127.0.0.1:'), 'item': None, 'bot': None, 'prs': [], 'opened': True}
+    if keep != rows and not DRY:
+        owner_chrome.save_opened(keep)
+
+
 def main() -> int:
     pages = wanted()
+    opened_by_chrome_open(pages)
     for key in list(pages):
         page = pages[key]
         done = finished(page['url'])
@@ -277,6 +285,11 @@ def main() -> int:
         if why is None:
             continue
         pages.pop(key)          # nothing waits on the owner there: no tab
+        if page.get('opened'):
+            rows = owner_chrome.opened()
+            if rows.pop(key, None) is not None and not DRY:
+                owner_chrome.save_opened(rows)
+            continue
         if told_lately(page['item']):
             continue
         log(action='finished', url=page['url'], item=page['item'], bot=page['bot'], why=why)

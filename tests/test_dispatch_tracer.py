@@ -379,9 +379,11 @@ class Dispatch(unittest.TestCase):
                'DISPATCH_WT_CAP': str(self.bin / 'wt-cap'), 'DISPATCH_CONTAIN': str(self.bin / 'contain'), 'DISPATCH_PROC_REAP': str(self.bin / 'proc-reap'), 'DISPATCH_SF_INSTALL': str(self.bin / 'sf-install'), 'DISPATCH_UI_BASELINE': str(self.bin / 'ui-baseline'), 'GOD_STATE_DIR': str(self.root / 'godstate'),
                'REVIEW_STAGING': str(self.root / 'review-staging'), 'DISPATCH_CLASSIFIER': str(self.bin / 'classifier'),
                'GOD_SPAWN_GATE': str(self.root / 'gate.sh'), 'HOLD_TARGETS': self.hold,
-               # libexec/chrome-open: a fake osascript (no tab found), so a test never reads the owner's Chrome and every machine takes
-               # the Chrome path (brother-vm has no Chrome.app)
-               'CHROME_OPEN_OSASCRIPT': str(self.bin / 'osascript'), 'CHROME_OPEN_OPEN': str(self.bin / 'open')}
+               # libexec/chrome-open (libexec/owner_chrome.py): the pages Chrome's DevTools never answers (port 9 refuses), so each page
+               # starts it through the fake `open` (one call per opened page, url last); a test never touches the owner's Chromes, and
+               # every machine takes the Chrome path (brother-vm has no Chrome.app)
+               'OWNER_CHROME_DEVTOOLS': 'http://127.0.0.1:9', 'OWNER_CHROME_OPEN': str(self.bin / 'open'), 'OWNER_CHROME_APP': str(self.bin),
+               'OWNER_CHROME_PROFILE': str(self.root / 'pages-chrome'), 'OWNER_CHROME_OPENED': str(self.root / 'pages-chrome-opened.json')}
         done = subprocess.run([sys.executable, str(ROOT / 'bin' / 'dispatch'), '--config', str(self.config),
                                '--state', str(home or self.home), *args], capture_output=True, text=True, env=env, check=False)
         return done
