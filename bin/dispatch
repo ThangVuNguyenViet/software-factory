@@ -229,6 +229,7 @@ def tick(config, state: Path) -> int:
     data = {} if dryrun.active() else gate.load(state)
     full = dryrun.active() or gate.full_due(data, now)
     unlabelled = []
+    ledger.MOVED.clear()
     tasks = ledger.load(config.repos, config, cache=None if dryrun.active() else Path(state) / 'state' / 'issue-cache', unlabelled=unlabelled)
     every = tasks          # ADR 0046: a held repo's tasks are not acted on (no worker, page or issue); its pages and asks are left as they are
     tasks = [t for t in tasks if t.repo not in config.hold]
@@ -302,6 +303,7 @@ def tick(config, state: Path) -> int:
     if not dryrun.active():
         gate.save(state, {'tasks': kept, 'full_at': now if full else data.get('full_at', 0)})
         gate.log(state, 'tick', **counts, full=full, woke=woke)
+        every = [ledger.MOVED.get(t.id, t) for t in every]      # where each task is now, not when it was read
         close_answered_asks(state, every)
         if not dryrun.active():
             clean_outbox(state)

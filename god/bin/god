@@ -49,11 +49,43 @@ You are an ad hoc worker (~/AGENTS.md, Worker rules). Do the job fully yourself,
 Repo: $r
 EOF
   route_out=$(D route "$words" --repo "$r" --to adhoc --why "god work: owner's request, done ad hoc" --from "GOD chat" 2>&1 || true)
-  out=$(orca orchestration worker-start --agent pi --model anthropic/claude-opus-5-5 --effort medium \
-        --worktree new-child --repo "name:$name" --task-title "$(printf '%s' "$words" | cut -c1-70)" \
-        --spec-file "$spec" 2>&1) || { echo "god work: worker-start failed: $out" >&2; exit 1; }
+  # One Orca item per request (owner, 9 Dec 2026: requests were started and forgotten). The item stays open until the
+  # worker reports done; Orca flags an In-progress item with nothing running, so a stalled request comes back to GOD.
+  title=$(printf '%s' "$words" | tr '\n' ' ' | cut -c1-90)
+  item=$(printf '%s' "$words" | orca bot item add --title "$title" --description-file - \
+         --done-means "The worker did what the owner asked and showed the evidence (commands and output, merged PRs)." \
+         --status in-progress --json 2>/dev/null | "$PY" -c 'import sys,json
+try:
+    d=json.load(sys.stdin); d=d.get("result",d); d=d.get("item",d); print(d.get("id") or d.get("number") or "")
+except Exception: print("")' || true)
+  # Placement (owner, 9 Dec 2026: "WE have the brother-vm and the my-pc for worker. PLEASE MOVE OFF THE LOAD"):
+  # the machine with the lowest load per core; the Mac counts 0.5 higher, so it is used only when the others are busier or down.
+  best=local; best_load=$(sysctl -n vm.loadavg hw.ncpu 2>/dev/null | tr -d '{}' | awk 'NR==1{l=$1} NR==2{printf "%.2f", l/$1+0.5}')
+  for m in brother-vm my-pc; do
+    l=$(ssh -o BatchMode=yes -o ConnectTimeout=5 "$m" 'awk "{print \$1}" /proc/loadavg; nproc' 2>/dev/null | awk 'NR==1{l=$1} NR==2{printf "%.2f", l/$1}')
+    [ -n "$l" ] || continue
+    if awk -v a="$l" -v b="$best_load" 'BEGIN{exit !(a<b)}'; then best=$m; best_load=$l; fi
+  done
+  slug=$(printf '%s' "$r" | tr 'A-Z' 'a-z')
+  if [ "$best" != local ]; then
+    rid=$(orca project setups --environment "$best" 2>/dev/null | awk -v p="project:github:$slug" '$2==p && /ready/ {print $1; exit}')
+    [ -n "$rid" ] || best=local
+  fi
+  if [ "$best" = local ]; then
+    out=$(orca orchestration worker-start --agent pi --model anthropic/claude-opus-5-5 --effort medium \
+          --worktree new-child --repo "name:$name" --task-title "$(printf '%s' "$words" | cut -c1-70)" \
+          ${item:+--item "$item"} --spec-file "$spec" 2>&1) || { echo "god work: worker-start failed: $out" >&2; exit 1; }
+  else
+    out=$(orca orchestration worker-start --on "$best" --agent pi --model anthropic/claude-opus-5-5 --effort medium \
+          --worktree new-top-level --repo "id:$rid" --task-title "$(printf '%s' "$words" | cut -c1-70)" \
+          --spec-file "$spec" 2>&1) || { echo "god work: worker-start on $best failed: $out" >&2; exit 1; }
+    d=$(echo "$out" | grep -oE 'dispatchId=[a-z0-9_]+' | head -1 | cut -d= -f2)
+    [ -n "$item" ] && [ -n "$d" ] && orca bot item link "$item" "dispatch:$d" >/dev/null 2>&1 || true
+  fi
   rm -f "$spec"
+  echo "machine=$best (load per core $best_load)"
   echo "$out" | grep -oE 'dispatchId=[a-z0-9_]+' | head -1
+  [ -n "$item" ] && echo "item=$item" || echo "item=none (orca bot item add failed; the worker still started)"
   echo "$route_out" | tail -1
   ;;
 idea)
