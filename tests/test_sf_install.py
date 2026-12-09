@@ -147,9 +147,14 @@ class Install(unittest.TestCase):
         self.assertEqual(got['subagents']['agentOverrides']['reviewer']['model'], 'anthropic/claude-opus-5-5')
         self.assertNotIn('pi subagent', self.run_install('--check').stdout)
 
+    def pi_agent(self) -> Path:
+        (self.sf / 'pi').mkdir(exist_ok=True)
+        (self.sf / 'pi' / 'one-provider').write_bytes((ROOT / 'pi' / 'one-provider').read_bytes())
+        return self.home / '.pi' / 'agent'
+
     def test_pi_names_claude_models_one_way_and_keeps_the_proxy_and_every_model(self):
         """Owner, 9 Dec 2026: anthropic/ and claude-code/ (and cliproxy/) were the same proxy under three names. my-pc's files that day."""
-        agent = self.home / '.pi' / 'agent'
+        agent = self.pi_agent()
         agent.mkdir(parents=True, exist_ok=True)
         proxy = {'baseUrl': 'http://127.0.0.1:8317', 'apiKey': 'k'}
         opus, only_alias = {'id': 'claude-opus-5-5', 'reasoning': True}, {'id': 'claude-fable-9', 'provider': 'claude-code', 'api': 'x'}
@@ -165,6 +170,9 @@ class Install(unittest.TestCase):
         (agent / 'auth.json').write_text(json.dumps({'claude-code': {'type': 'api_key'}, 'openai': {'type': 'oauth'}}))
         (agent / 'bin').mkdir()
         (agent / 'bin' / 'pi-claude-code-alias.py').write_text('#')
+        # the Mac, 9 Dec 14:00: a /multilogin account sent its own OAuth token to the proxy, which answered 401 Invalid API key
+        (agent / 'multiprovider-auth.json').write_text(json.dumps({'version': 1, 'providers': {'anthropic': {
+            'includeUpstream': False, 'accounts': [{'label': 'justinvu', 'enabled': True, 'credential': {'type': 'oauth'}}]}}}))
         self.assertIn('pi providers: models.json: claude-code, cliproxy folded into anthropic', self.run_install('--check').stdout)
         self.run_install()
         models = json.loads((agent / 'models.json').read_text())['providers']
@@ -173,16 +181,18 @@ class Install(unittest.TestCase):
         self.assertEqual(models['anthropic']['models'], [{'id': 'claude-fable-9'}])     # Pi's own catalog has opus already
         settings = json.loads((agent / 'settings.json').read_text())
         self.assertEqual(settings['defaultProvider'], 'anthropic')
-        self.assertEqual(settings['packages'], ['npm:pi-memory'])
+        self.assertNotIn('https://github.com/earendil-works/pi-claude-code', settings['packages'])
         self.assertEqual(settings['compaction']['modelOverrides'], {'anthropic/claude-opus-5-5': {'reserveTokens': 1}})
         self.assertEqual(settings['subagents']['agentOverrides']['scout']['model'], 'anthropic/claude-haiku-5-5')
         self.assertEqual(json.loads((agent / 'auth.json').read_text()), {'openai': {'type': 'oauth'}})
         self.assertFalse((agent / 'bin' / 'pi-claude-code-alias.py').exists())
+        pool = json.loads((agent / 'multiprovider-auth.json').read_text())['providers']['anthropic']
+        self.assertEqual((pool['includeUpstream'], pool['accounts'][0]['enabled'], pool['accounts'][0]['credential']), (True, False, {'type': 'oauth'}))
         self.assertTrue(list(agent.glob('models.json.bak-*-one-anthropic')))
         self.assertNotIn('pi providers', self.run_install('--check').stdout)
 
     def test_an_anthropic_provider_with_its_own_endpoint_keeps_it(self):
-        agent = self.home / '.pi' / 'agent'
+        agent = self.pi_agent()
         agent.mkdir(parents=True, exist_ok=True)
         (agent / 'models.json').write_text(json.dumps({'providers': {'anthropic': {'baseUrl': 'http://mine', 'apiKey': 'a'},
                                                                       'claude-code': {'baseUrl': 'http://other', 'apiKey': 'b'}}}))
