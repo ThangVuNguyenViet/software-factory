@@ -1,5 +1,5 @@
 ---- MODULE Routing ----
-\* A new step:grill issue on one dispatcher tick (sf#686, ADR 0030): the fold check, the intake (routing) check, then its own design
+\* A new step:grill issue on one dispatcher tick (sf#686, ADR 0030): the intake (routing) check, then its own design
 \* session. The issue may be a planned child (it names its parent, or an open issue lists it on a "- #n" line); the owner may reopen a
 \* closed issue with the `separate` label, at most twice.
 \* outside: bin/dispatch#end_trackers - closes a design tracker whose tickets are all done, never a new issue
@@ -18,10 +18,6 @@ Init == status = "new" /\ separate = FALSE /\ planned \in BOOLEAN /\ reopens = 0
 
 Closing == closedWhileSeparate' = (closedWhileSeparate \/ separate) /\ closedWhilePlanned' = (closedWhilePlanned \/ planned)
 
-\* handler: dispatcher/fold.py#is_new (the tick's fold call is frozen by ADR 0046; the action stays until fold.py is deleted)
-Fold == status = "new" /\ ~separate /\ (FIXED => ~planned)
-        /\ status' = "folded" /\ Closing /\ UNCHANGED <<separate, planned, reopens>>
-
 \* handler: bin/dispatch#intake, dispatcher/route.py#needs_intake
 Route == status = "new" /\ (FIXED => (~separate /\ ~planned))
         /\ status' = "routed" /\ Closing /\ UNCHANGED <<separate, planned, reopens>>
@@ -31,16 +27,16 @@ StartOwn == status = "new" /\ status' = "own" /\ UNCHANGED <<separate, planned, 
 
 \* The owner's reopen is recorded against the decision it corrects.
 \* handler: dispatcher/route.py#record_redirect
-OwnerReopensSeparate == status \in {"folded", "routed"} /\ reopens < 2
+OwnerReopensSeparate == status = "routed" /\ reopens < 2
         /\ status' = "new" /\ separate' = TRUE /\ reopens' = reopens + 1
         /\ UNCHANGED <<planned, closedWhileSeparate, closedWhilePlanned>>
 
-Done == (status = "own" \/ (status \in {"folded", "routed"} /\ reopens = 2)) /\ UNCHANGED vars
+Done == (status = "own" \/ (status = "routed" /\ reopens = 2)) /\ UNCHANGED vars
 
-Next == Fold \/ Route \/ StartOwn \/ OwnerReopensSeparate \/ Done
+Next == Route \/ StartOwn \/ OwnerReopensSeparate \/ Done
 
-\* The owner's rule (sf#686): an issue labelled separate is never routed or folded; it runs as its own task.
+\* The owner's rule (sf#686): an issue labelled separate is never routed; it runs as its own task.
 SeparateIsNeverRouted == ~closedWhileSeparate
-\* ADR 0030: a planned child of a design issue is never routed or folded; routing it back would undo the owner's split.
+\* ADR 0030: a planned child of a design issue is never routed; routing it back would undo the owner's split.
 PlannedChildIsNeverRouted == ~closedWhilePlanned
 ====

@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Optional, Tuple
 
-from . import metrics, retro as retromod, shouldfix as shouldfixmod, steps as stepmod, ui as uimod
+from . import metrics, shouldfix as shouldfixmod, steps as stepmod, ui as uimod
 
 WORKERS_MARK = '<!-- dispatch:workers -->'
 DESIGN_ROLES = stepmod.DESIGN_ROLES
@@ -33,6 +33,7 @@ STOPPED = 'needs:owner'
 ASK_MARK = '<!-- dispatch:ask id='
 ASK_ANSWER_MARK = '<!-- dispatch:ask-answer id='
 RELEASE_STALLED = 'release-stalled'     # the night watch's: a signal ticket's merged fix is not on production (carehub#1268, sf#898)
+MOVED: dict = {}     # task id -> the Task as this tick moved it; the tick's end tidies with it (paino#164: its new page was stopped)
 # friction, retro: ADR 0025; night-watch and signal: the night watch's signal ticket (carehub ADR-0020, owner 7 Dec 2026, sf#830), labels code
 # writes; release-stalled: the night watch's too, a fact it writes and takes off (carehub#1238 Q5, sf#898)
 TRIGGER_LABELS = ('step:', 'on:', 'approved:', 'pin', 'fix', 'separate', 'friction', 'retro', STOPPED, 'night-watch', 'signal', RELEASE_STALLED)   # prefixes and names parse_task may read
@@ -84,9 +85,8 @@ class Task:
     machine: Optional[str] = None   # label on:<machine>, written at the first build start (ADR 0008)
     states: Tuple[dict, ...] = ()   # state comments, oldest first: {at, text} (ADR 0023)
     pinned: bool = False            # label pin: the Mac only
-    separate: bool = False          # label separate: the owner keeps it out of an open task's scope (fold.py)
+    separate: bool = False          # label separate: the owner keeps it out of an open task's scope
     fix: bool = False               # label fix: a failure issue (#560); a failure inside its run files nothing
-    friction: Tuple[str, ...] = ()  # why the task was hard (dispatcher/retro.py); read from the issue
     retro: bool = False             # a retro task: label retro; it gets no retro of its own
     returns: Tuple[str, ...] = ()   # why each return to an earlier step happened since the owner last reset the count (#559)
     stopped: bool = False           # label needs:owner: the task hit max_rework and waits for the owner
@@ -383,7 +383,6 @@ def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) 
                 body=issue.get('body') or '', step=steps[0], ui=False, step_labels=steps,
                 stopped=STOPPED in labels, held=held_of(comments), returns=returns_of(comments, config), spend_usd=metrics.spend_since_reset(comments),
                 machine=next((l[3:] for l in labels if l.startswith('on:')), None), pinned='pin' in labels, separate='separate' in labels, fix='fix' in labels,
-                friction=tuple(retromod.friction(comments, labelled='friction' in labels)),
                 retro='retro' in labels or bool(re.search(r'^From: retro\b', issue.get('body') or '', re.M)),
                 approvals=frozenset(l[9:] for l in labels if l.startswith('approved:')) & answered_gates(comments, config))
     if signal:
@@ -507,7 +506,8 @@ def _relabel(task: Task, to: str, note: str) -> Task:
             args += ['--remove-label', f'step:{old}']
     gh(*args)
     gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'dispatch: {task.step} -> {to}: {note}')
-    return replace(task, step=to, step_labels=(to,), last_move=(task.step, to, note.strip()[:600]))
+    MOVED[task.id] = replace(task, step=to, step_labels=(to,), last_move=(task.step, to, note.strip()[:600]))
+    return MOVED[task.id]
 
 
 def approve_from_parent(task: Task, parent: str, today: Optional[str] = None) -> Task:

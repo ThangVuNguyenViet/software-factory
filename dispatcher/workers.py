@@ -270,7 +270,7 @@ METRICS_BRIEF = ('Metric work (this issue counts, sums, compares or reports some
                  '5. The answer names each side: "no data" only when every side is empty.\n')
 
 
-BENCH_BRIEF = ('When the PR changes dispatcher.yaml, a brief (dispatcher/workers.py, classify.py, route.py, fold.py, sdlc/roles/) or GOD\'s '
+BENCH_BRIEF = ('When the PR changes dispatcher.yaml, a brief (dispatcher/workers.py, classify.py, route.py, sdlc/roles/) or GOD\'s '
                'SOUL, settings or system prompt, run `bin/dispatch bench compare --task <task>` in the PR checkout before worker_done: it '
                'asks the fixed past decisions in benchmarks/replay.jsonl again at origin/main and at your head and names what the change '
                'broke and fixed (#661). Put its line in the PR body and the state comment; a case it broke is yours to fix or explain.\n')

@@ -14,7 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tests'))
-from dispatcher import fold, ledger, route  # noqa: E402
+from dispatcher import ledger, route  # noqa: E402
 from test_dispatch_merge import block, worker  # noqa: E402
 from test_dispatch_tracer import REPO, Dispatch, issue  # noqa: E402
 
@@ -35,13 +35,11 @@ class Checks(unittest.TestCase):
     def test_a_separate_issue_is_never_routed(self):
         self.assertTrue(route.needs_intake(task(40)))
         self.assertFalse(route.needs_intake(task(40, separate=True)))
-        self.assertFalse(fold.is_new(task(40, separate=True)))
 
     def test_a_child_naming_its_parent_is_a_planned_child(self):
         kid = task(41, body='Parent #1201: approved in its design session.')
         self.assertTrue(ledger.planned_child(kid, [DESIGN, kid]))
         self.assertFalse(route.needs_intake(kid, [DESIGN, kid]))
-        self.assertFalse(fold.is_new(kid, [DESIGN, kid]))
 
     def test_an_issue_listed_on_an_open_issues_list_line_is_a_planned_child(self):
         for n in (1202, 1203, 1204, 1205):
@@ -49,7 +47,6 @@ class Checks(unittest.TestCase):
             tasks = [DESIGN, kid]
             self.assertTrue(ledger.planned_child(kid, tasks), n)
             self.assertFalse(route.needs_intake(kid, tasks), n)
-            self.assertFalse(fold.is_new(kid, tasks), n)
         self.assertEqual(ledger.listed_children([DESIGN], REPO), {1202, 1203, 1204, 1205})
 
     def test_a_number_only_mentioned_in_prose_or_listed_elsewhere_is_not(self):
@@ -60,7 +57,6 @@ class Checks(unittest.TestCase):
         for tasks in ([prose, kid], [other_repo, kid], [itself]):
             self.assertFalse(ledger.planned_child(tasks[-1], tasks))
             self.assertTrue(route.needs_intake(tasks[-1], tasks))
-            self.assertTrue(fold.is_new(tasks[-1], tasks))
 
 
 class SixDecember(Dispatch):
@@ -163,26 +159,22 @@ class Model(unittest.TestCase):
                 continue
             out = {st['action'] for st in m['steps'] if st['from'] == sid}
             kid, tasks = as_task(s)
-            self.assertEqual(fold.is_new(kid, tasks), 'Fold' in out, s)
             self.assertEqual(route.needs_intake(kid, tasks), 'Route' in out, s)
 
     def test_every_path_replays(self):
         for path in self.load('proposed', 'paths.json'):
             for before, step in zip(path['steps'], path['steps'][1:]):
                 kid, tasks = as_task(before['state'])
-                if step['action'] == 'Fold':
-                    self.assertTrue(fold.is_new(kid, tasks), path['covers'])
-                elif step['action'] == 'Route':
+                if step['action'] == 'Route':
                     self.assertTrue(route.needs_intake(kid, tasks), path['covers'])
 
     def test_the_bug_paths_without_the_fix_are_refused(self):
         bugs = [p for p in self.load('today', 'paths.json') if p['kind'] == 'rule']
         self.assertEqual({p['covers'] for p in bugs}, {'SeparateIsNeverRouted', 'PlannedChildIsNeverRouted'})
         for path in bugs:
-            before, last = path['steps'][-2], path['steps'][-1]
+            before = path['steps'][-2]
             kid, tasks = as_task(before['state'])
-            check = fold.is_new if last['action'] == 'Fold' else route.needs_intake
-            self.assertFalse(check(kid, tasks), path['covers'])
+            self.assertFalse(route.needs_intake(kid, tasks), path['covers'])
 
     @unittest.skipUnless((Path.home() / '.agents/skills/statechart/scripts/statechart').is_file() and shutil.which('node'),
                          'the statechart skill is not installed on this machine')

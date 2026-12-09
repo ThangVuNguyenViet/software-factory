@@ -312,11 +312,6 @@ class ProseDependencies(unittest.TestCase):
                '<!-- dispatch:workers -->\n```json\n{"workers": [], "artifacts": {"note": "builds on #15"}}\n```']
         self.assertEqual(stack.prose_blockers(parsed(REPO, 16, comments=own)), [])
 
-    def test_a_fold_note_is_the_dispatchers_own(self):
-        from dispatcher import fold
-        folded = fold.note_for_target(task(17, body=RECSYS16_COMMENT), ['a.py'])
-        self.assertEqual(stack.prose_blockers(parsed(REPO, 16, comments=[folded])), [])
-
     def test_the_verb_list_and_refs(self):
         self.assertEqual(stack.prose('Depends on o/other#3. Stacked on https://github.com/o/x/issues/4, needs #5 first; requires #6. '
                                      "Ship after #7's PR lands. Builds on #16 itself.", REPO, f'{REPO}#16'),
