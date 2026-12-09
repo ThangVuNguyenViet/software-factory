@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -662,12 +663,18 @@ class LiveAgents(Fixture):
 
     CAPTURED = json.loads((Path(__file__).parent / 'fixtures' / 'orca-live-agents.json').read_text())
 
-    def orca_state(self, path, agent='done', worker='ready', liveness='live', host='local', ps_ok=True, scope='all'):
-        """Orca's answers for one workspace at `path`: its agent in state `agent` (None: no agent), its worker in state `worker` (None: none)."""
+    def orca_state(self, path, agent='done', worker='ready', liveness='live', host='local', ps_ok=True, scope='all', updated=...):
+        """Orca's answers for one workspace at `path`: its agent in state `agent` (None: no agent), its worker in state `worker` (None: none),
+        the agent's last activity `updated` in minutes ago (None: Orca gave no time; by default the capture's own time, long past)."""
         ps, workers = json.loads(json.dumps(self.CAPTURED['ps'])), json.loads(json.dumps(self.CAPTURED['workers']))
         row = ps['result']['worktrees'][0]
         row['path'] = str(path)
         row['agents'] = [dict(row['agents'][0], state=agent, mainAgent={'state': agent})] if agent else []
+        if agent and updated is not ...:
+            if updated is None:
+                row['agents'][0].pop('updatedAt', None)
+            else:
+                row['agents'][0]['updatedAt'] = int((time.time() - updated * 60) * 1000)
         w = workers['result']['workers'][0]
         workers['result']['workers'] = [dict(w, workspace=f'{w["workspace"].partition("::")[0]}::{path}', state=worker, liveness=liveness,
                                              host=host, **({'outcome': 'in_progress'} if worker == 'ready' else {}))] if worker else []
@@ -687,6 +694,27 @@ class LiveAgents(Fixture):
         out = self.cap(self.orca_state(p, agent='done', worker='ready'))
         self.assertTrue(p.exists(), out)
         self.assertIn(f'refuse {p} (done): Orca worker ctx_dac084ef4b4f runs', out)
+
+    def test_a_merged_worktree_whose_chat_the_owner_wrote_to_minutes_ago_is_kept(self):
+        # 9 Dec 2026, braise-ai-6-grill-2: worker_done sent, task closed, the owner still revisiting the design in that chat
+        for name, idle in (('just-now', 0), ('half-hour', 30), ('undated', None)):
+            with self.subTest(name):
+                p = self.worktree(name)
+                out = self.cap(self.orca_state(p, agent='done', worker='succeeded', updated=idle), merged=name)
+                self.assertTrue(p.exists(), out)
+                self.assertIn('Orca agent done', out)
+
+    def test_a_merged_worktree_whose_chat_has_been_quiet_for_over_an_hour_goes(self):
+        p = self.worktree('quiet')
+        out = self.cap(self.orca_state(p, agent='done', worker='succeeded', updated=61), merged='quiet')
+        self.assertFalse(p.exists(), out)
+
+    def test_the_quiet_time_is_set_by_the_environment(self):
+        p = self.worktree('short')
+        state = self.orca_state(p, agent='done', worker='succeeded', updated=30)
+        out = subprocess.run([sys.executable, str(WT_CAP), '--repo', str(self.repo), '--orca'], capture_output=True, text=True,
+                             env=self.env('short', WT_CAP_IDLE_MINUTES='10', **state)).stdout
+        self.assertFalse(p.exists(), out)
 
     def test_a_merged_worktree_with_an_agent_at_work_and_no_worker_is_kept(self):
         p = self.worktree('done')

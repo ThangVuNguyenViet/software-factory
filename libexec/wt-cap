@@ -41,6 +41,10 @@ their PRs, ctx_b6e6b629e148 in lancetfish and ctx_e134daf560b4 in char, lost the
 names a worker on this machine whose dispatch is not settled (no worker_done, not stopped) and whose terminal has not exited. Both
 are read once per run, from this machine's own Orca (the Mac app, the VM's server, my-pc's WSL-managed CLI); when either cannot be
 read in full, every worktree that would go is kept ("Orca state unknown").
+An agent at its prompt (state done) also holds its worktree for IDLE_KEEP_MINUTES (60, WT_CAP_IDLE_MINUTES) after its last activity,
+and for good when Orca gives no activity time: the owner may write to a chat whose task is closed (9 Dec 2026: braise-ai-6-grill-2, whose
+worker had sent worker_done at 04:13 and was revisiting the design with the owner, lost its worktree at 04:25 and its grill server and
+listener died with the session). A chat idle longer than that goes with its merged worktree, so finished sessions still leave.
 WT_CAP_GH replaces the gh binary (tests). Exit 0 always except 2 when DIR is not a git repository (and --open-task's 1 and 3).
 """
 
@@ -88,7 +92,24 @@ def local_path(path):
 
 
 SETTLED = ('succeeded', 'failed', 'stopped', 'cancelled', 'canceled', 'abandoned')
+IDLE_KEEP_MINUTES = 60.0    # an agent at its prompt keeps its worktree this long after its last activity
 LIVE_TERMINALS = ('active', 'retained', 'reclaimable', 'release_pending', 'release_unknown')    # not 'released': its process is gone
+
+
+def idle_keep():
+    try:
+        return float(os.environ.get('WT_CAP_IDLE_MINUTES', IDLE_KEEP_MINUTES))
+    except ValueError:
+        return IDLE_KEEP_MINUTES
+
+
+def idle_minutes(agent):
+    """Minutes since an Orca agent's last activity (its updatedAt, in ms), or None when Orca did not say."""
+    import time
+    stamp = agent.get('updatedAt')
+    if isinstance(stamp, bool) or not isinstance(stamp, (int, float)):
+        return None
+    return max(0.0, time.time() - stamp / 1000) / 60
 
 
 class LiveAgents:
@@ -122,10 +143,17 @@ class LiveAgents:
                 or 'local' in (scope.get('omittedHostIds') or []):
             raise ValueError('orca worktree ps is cut short')
         for row in ps['worktrees']:
-            states = [a.get('state') for a in (row.get('agents') or []) if isinstance(a, dict)]
-            running = [st for st in states if st != 'done']
+            agents = [a for a in (row.get('agents') or []) if isinstance(a, dict)]
+            running = [a.get('state') for a in agents if a.get('state') != 'done']
             if row.get('path') and running:
                 busy.setdefault(local_path(row['path']), f'Orca agent {running[0]}')
+            elif row.get('path'):
+                for a in agents:      # at its prompt: the owner may still write to it, so a recent or undated one stays
+                    quiet = idle_minutes(a)
+                    if quiet is None or quiet < idle_keep():
+                        busy.setdefault(local_path(row['path']), 'Orca agent done, activity unknown' if quiet is None
+                                        else f'Orca agent done {quiet:.0f} min ago')
+                        break
         for terminal in LIVE_TERMINALS:
             cursor = None
             for _ in range(1000):
