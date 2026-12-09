@@ -49,6 +49,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 TASK_NAME = re.compile(r'^(?P<name>.+)-(?P<n>\d+)-(?P<role>[a-z][a-z-]*)$')
 CLOSED_LEFTOVERS = ('uncommitted files, PR merged', 'uncommitted files, task closed')
+# A critic's workspace (bin/critic-decide names it critic-<PR>-<head sha7>): its report is its review-manifest.json and evidence, left
+# uncommitted, often on a detached head, so the rules above refused every one ("uncommitted files", "detached HEAD") and its Orca chat
+# stayed listed as done forever (9 Dec 2026: 40 critic sessions on the Mac). Once its PR is merged or closed it is finished: its leftovers
+# (patch and bundle) are saved and it goes, session and all. While the PR is open it stays.
+CRITIC_NAME = re.compile(r'^critic-(?P<pr>\d+)-(?P<sha>[0-9a-f]{7,40})$')
+CRITIC_DONE = 'critic of a finished PR'
 ORPHAN_DAYS = 7.0
 
 
@@ -86,6 +92,17 @@ def pr_merged(repo, branch):
         return done.returncode == 0 and bool(json.loads(done.stdout or '[]'))
     except (OSError, ValueError):
         return False
+
+
+def pr_state(repo, number):
+    """'open' | 'merged' | 'closed' | None (could not read it) for PR `number` of the checkout's origin."""
+    gh = os.environ.get('WT_CAP_GH', 'gh')
+    try:
+        done = subprocess.run([gh, 'pr', 'view', str(number), '--json', 'state'], cwd=repo, capture_output=True, text=True, check=False, timeout=60)
+        state = json.loads(done.stdout or '{}').get('state', '') if done.returncode == 0 else ''
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        state = ''
+    return {'OPEN': 'open', 'MERGED': 'merged', 'CLOSED': 'closed'}.get(state)
 
 
 def origin_repo(repo):
@@ -145,6 +162,14 @@ def inside(child, parent):
 def judge(repo, path, branch, base, task_state=task_state, holds=(), repos=None):
     """None when the worktree may go, else the one-line reason it stays. A dispatcher task's workspace is judged by its task (ADR 0030):
     kept while the task is open or unreadable, or while a waiting page or question (`holds`: task ids and paths) points at it."""
+    critic = CRITIC_NAME.match(os.path.basename(path))
+    if critic:
+        if any('#' not in h and inside(h, path) for h in holds):
+            return 'page waits'
+        state = pr_state(repo, critic.group('pr'))
+        if state is None:
+            return f'critic of PR #{critic.group("pr")}, PR state unknown'
+        return CRITIC_DONE if state in ('merged', 'closed') else f'critic of open PR #{critic.group("pr")}'
     tasks = tasks_of(repos if repos is not None else list(filter(None, [origin_repo(repo)])), os.path.basename(path), branch)
     for task in tasks:
         state = task_state(task)
@@ -347,6 +372,33 @@ def save_leftovers(path, branch, folder):
     return out
 
 
+def save_all(path, branch, folder):
+    """Bundle of the commits on no remote and patch of the uncommitted files; (saved paths, None) or (None, why it failed)."""
+    bundle, failed = save_bundle(path, branch, folder)
+    if failed:
+        return None, f'bundle failed: {failed}'
+    saved = [bundle] if bundle else []
+    if git(path, 'status', '--porcelain').stdout.strip():
+        patch = save_leftovers(path, branch, folder)
+        if not patch:
+            return None, 'patch failed' + (f'; bundle kept at {bundle}' if bundle else '')
+        saved.append(patch)
+    return saved, None
+
+
+def remove_critic(repo, path, branch, folder, orca):
+    """A finished critic's workspace: its report saved, then removed with its Orca session (CRITIC_DONE); 1 when removed."""
+    saved, failed = save_all(path, branch, folder)
+    if failed:
+        print(f'refuse {path} ({branch}): {CRITIC_DONE}, {failed}')
+        return 0
+    if saved:
+        print(f'saved {path} leftovers to {", ".join(saved)}')
+    deleted, line = remove(repo, path, branch, True, orca)
+    print(line + (f': {CRITIC_DONE}' if deleted else ''))
+    return int(deleted)
+
+
 def remove_orphan(repo, path, branch, days, folder):
     """Save an orphan's leftovers (patch when dirty, bundle when it has commits on no remote), then remove it with git; 1 when removed."""
     bundle, failed = save_bundle(path, branch, folder)
@@ -422,6 +474,15 @@ def main():
                 left -= 1
             else:
                 left -= remove_orphan(args.repo, path, branch, days, args.save_leftovers)
+            continue
+        if why == CRITIC_DONE:
+            if not args.save_leftovers:
+                print(f'refuse {path} ({branch}): {why}, no --save-leftovers')
+            elif args.dry_run:
+                print(f'would delete {path} ({branch}): {why}')
+                left -= 1
+            else:
+                left -= remove_critic(args.repo, path, branch, args.save_leftovers, args.orca)
             continue
         force = why in CLOSED_LEFTOVERS and bool(args.save_leftovers)
         if force and not args.dry_run:

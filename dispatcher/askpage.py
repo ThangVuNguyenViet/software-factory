@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import askgrill, focus, proc, reviewsession
+from . import askgrill, focus, host, proc, reviewsession
 
 LONG_WAIT = 3600            # an ask opened and not answered after this long is listed as over an hour
 REOPEN_EVERY = 24 * 3600    # the waiting list opens itself again this often while anything waits
@@ -162,13 +162,6 @@ def mark_opened(state, ask: dict, now: Optional[float] = None) -> None:
     when = now or time.time()
     ask['opened'] = when
     _update(state, ask['id'], lambda a: a.__setitem__('opened', when))
-
-
-def resolve_for(state, key_prefix: str, label: str = 'Answered elsewhere') -> None:
-    """A decision that was answered somewhere else (the task moved on, the stop was lifted): its open ask is closed."""
-    for a in open_asks(state):
-        if a.get('key', '').startswith(key_prefix):
-            mark_answered(state, a['id'], label)
 
 
 # ---- the waiting list ------------------------------------------------------------------------------------------------------------
@@ -454,7 +447,7 @@ def ensure_server(state, argv: list, wait: float = 10.0) -> str:
             while _alive(old) and time.time() < end:     # its port is free before the new server takes it again
                 time.sleep(0.05)
     Path(state).mkdir(parents=True, exist_ok=True)
-    subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=host.server_env())  # speaks as GOD's bot
     end = time.time() + wait
     while time.time() < end:
         got = json.loads(info.read_text() or '{}') if info.exists() else {}
