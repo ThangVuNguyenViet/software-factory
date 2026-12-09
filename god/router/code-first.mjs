@@ -122,6 +122,7 @@ export function fileStore(path) {
 }
 
 export const STOP_REASONS = ['finished', 'exited', 'lost', 'start-failed']      // Orca's stopReason on "Worker stopped / exited / lost / couldn't start"
+export const EXITED_KIND = 'providerExited'       // failureKind of "Pi stopped while this response was in progress": the process died (a kill, a crash); not a provider fault
 export const MAX_RETRIES = 2
 export const ERROR_RETRY_MS = 120_000
 const DROPPED_ITEMS_MAIL = [/^Another agent linked to it\b/, /^Orca checked back\b/, /^Orca changed \(\d+ items?\)/]
@@ -205,6 +206,10 @@ export function createCodeFirst({
 
   // `worker-start --retry-of`, with the agent, model and effort the worker started with and --on when it was remote.
   async function startRetry(dispatchId, taskId, rec) {
+    // Orca retries only a closed Dispatch. A worker that stopped on an error or ended its turn leaves its Dispatch open, so it is stopped first
+    // (settled: a no-op), which also makes sure two workers never share one workspace.
+    const stop = await orca(['orchestration', 'worker-stop', '--dispatch', dispatchId, '--json'])
+    if (stop.code !== 0) log({ action: 'worker-stop-failed', dispatch: dispatchId, why: (stop.stderr || stop.stdout).slice(0, 200) })
     const args = ['orchestration', 'worker-start', '--task', taskId, '--retry-of', dispatchId]
     if (rec.agent) args.push('--agent', rec.agent)
     if (rec.model) args.push('--model', rec.model)
@@ -242,7 +247,7 @@ export function createCodeFirst({
     if (!due) return          // another process took it
     const rec = store.get().workers?.[due.dispatch]
     const got = await startRetry(due.dispatch, taskId, rec)
-    log({ action: 'worker-retry', dispatch: due.dispatch, task: taskId, via: 'provider-error-delay', ...got })
+    log({ action: 'worker-retry', from: due.dispatch, task: taskId, via: 'provider-error-delay', ...got })
     if (!got.ok) await giveUp(due.dispatch, taskId, rec, `The retry after a provider error could not start: ${got.error}.`)
   }
 
@@ -251,7 +256,7 @@ export function createCodeFirst({
     if (!p?.dispatchId || !p.taskId) return false
     const rec = store.get().workers?.[p.dispatchId]
     if (!rec) return false                       // only workers GOD's tool started: a dispatcher task's workers stay with the dispatcher
-    const kind = p.failureKind || p.error ? 'error' : STOP_REASONS.includes(p.stopReason) ? 'stop' : null
+    const kind = STOP_REASONS.includes(p.stopReason) || p.failureKind === EXITED_KIND ? 'stop' : p.failureKind || p.error ? 'error' : null
     if (!kind) return false                      // waiting on a prompt, no progress: for GOD to judge
     const seen = store.get().retried?.[p.dispatchId]
     if (seen) return true                        // mail repeats after a crash
@@ -271,7 +276,7 @@ export function createCodeFirst({
       return true
     }
     const got = await startRetry(p.dispatchId, p.taskId, rec)
-    log({ action: 'worker-retry', dispatch: p.dispatchId, task: p.taskId, via: m.subject, ...got })
+    log({ action: 'worker-retry', from: p.dispatchId, task: p.taskId, via: m.subject, ...got })
     return got.ok            // a start Orca refused stays for GOD
   }
 

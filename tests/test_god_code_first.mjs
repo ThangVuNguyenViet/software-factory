@@ -201,6 +201,7 @@ test('a worker that was lost is retried in place with its agent, model and effor
   w.worker('ctx_a')
   const r = await w.cf.process(stopped('ctx_a', 'task_1', 'lost'))
   assert.equal(r.handled, true)
+  assert.deepEqual(w.orcaCalls('orchestration')[0].argv, ['orchestration', 'worker-stop', '--dispatch', 'ctx_a', '--json'], 'the dispatch is closed first: Orca retries only a closed one')
   assert.deepEqual(w.orcaCalls('orchestration worker-start')[0].argv, ['orchestration', 'worker-start', '--task', 'task_1', '--retry-of', 'ctx_a', '--agent', 'pi', '--model', 'anthropic/claude-sonnet-5-5', '--effort', 'high', '--json'])
   assert.equal(w.orcaCalls('bot item link').length, 0, 'Orca moves the link itself for a local retry')
   assert.equal(w.store.get().workers.ctx_new1.replaces, 'ctx_a', 'the new worker is recorded, so it can be retried too')
@@ -280,6 +281,15 @@ test('WIP of a remote worker is pushed over ssh from the machine that holds it, 
   assert.match(ssh.argv.at(-1), /cd .{0,4}\/home\/thang\/orca\/workspaces\/software-factory\/orcamap-mypc/)
   assert.equal(posixPath('id::/home/azuraith/orca/workspaces/x'), '/home/azuraith/orca/workspaces/x')
   assert.equal((await saveWip(w.exec, {}, 'job')).ok, false)
+})
+
+test('a worker whose Pi process was killed ("Pi stopped while this response was in progress") is retried at once, like a lost worker', async () => {
+  const w = setup()
+  w.worker('ctx_a')
+  const r = await w.cf.process(errored('ctx_a', 'task_1', 'providerExited', 'Pi stopped while this response was in progress. You can continue in this conversation.'))
+  assert.equal(r.handled, true)
+  assert.equal(w.orcaCalls('orchestration worker-start').length, 1)
+  assert.equal(w.timers.length, 0)
 })
 
 test('a provider error gets one retry after 2 minutes, and a second error gives up', async () => {
