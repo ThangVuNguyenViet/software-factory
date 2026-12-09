@@ -14,7 +14,7 @@ hold:   # ADR 0046 (owner, 8 Dec 2026): the tick starts no worker, page or issue
   - ThangVuNguyenViet/software-factory
 machines:
   # run: the dispatcher Run for this machine (run_...), passed to worker-start --run when set; no max_workers: only the spawn gate (RAM, CPU, disk) limits a machine (owner, 6 Dec 2026);
-  # gate: its spawn gate script (default $GOD_SPAWN_GATE, else ~/.orca/bots/god/bin/spawn-gate.sh), run as `sh <gate> <machine>`.
+  # gate: its spawn gate script (default $GOD_SPAWN_GATE, else libexec/spawn-gate.sh), run as `sh <gate> <machine>`.
   # my-pc is a Windows PC whose ssh lands in WSL Ubuntu (#606); any number of machines may be listed, placement picks by headroom across all of them.
   # host: its short hostname, so bin/dispatch run there (file-change --settled from a VM design session) knows its machine name (ADR 0045, sf#897).
   # A task whose machine is not listed starts its next worker on the Mac (ADR 0046).
@@ -57,3 +57,8 @@ resume: { warm_minutes: 60, small_context_tokens: 50000 }   # ADR 0014, for non-
 sync:   # git checkouts (software-factory itself) are never synced: each machine pulls them, and rsync -L turned their symlinks into folders. #578: the Mac is the source; each tick copies these to every other machine (rsync, by content), doctor reports what differs
   - ~/AGENTS.md
   - ~/.agents/skills
+# ADR 0035 item 11 (owner, 7 Dec 2026): what the sweep (libexec/proc-reap, run by `dispatch sweep` on each machine's timer) never ends,
+# as regexes on a process's command line: Orca's server, the dispatcher loop, GOD's router, ssh tunnels, cloudflared, Postgres, Docker.
+# Page servers on the waiting list are held by the holds, not by this list.
+sweep:
+  allow: ['orca-server|orcad|/orca/', 'bin/dispatch', 'god-router|[.]pi/router/', '(^|/)ssh( |$)|sshd|autossh', 'cloudflared', 'postgres', 'docker|containerd']
