@@ -125,6 +125,32 @@ class GodWork(Dispatch):
         again = self.run_cli('tick')       # the new worker is live: nothing more
         self.assertEqual(len(self.starts()), 2, again.stdout)
 
+    def test_a_restart_the_tick_makes_is_not_lost_to_the_dispatcher_runs_fence(self):
+        # 9 Dec 2026, loop.log: every restart of sf#963 and sf#969 failed with consumer_fenced, so the lost workers stayed lost
+        self.seed()
+        self.state_file.write_text(json.dumps({**self.db(), 'orca': {'bound': {}, 'screens': {}, 'workers': {}}}))
+        got = json.loads(self.run_cli('request', 'check for all red sessions', '--repo', REPO).stdout.strip().splitlines()[-1])
+        self.worker(got['dispatchId'], liveness='exited', state='failed')
+        db = self.db()
+        db['orca']['fail'] = {'worker-start': ['consumer_fenced: worker-start needs the coordinator bound to the Run']}
+        self.state_file.write_text(json.dumps(db))
+        tick = self.run_cli('tick')
+        self.assertIn('request-restart', tick.stdout, tick.stderr)
+        self.assertNotIn('owner requests: OrcaError', tick.stderr)
+        start = self.starts()[-1]
+        bound = [c for c in self.calls('orca') if c[2] == 'run-use']
+        self.assertEqual(bound[-1][bound[-1].index('--id') + 1], start[start.index('--run') + 1])
+
+    def test_an_empty_caller_starts_the_worker_as_whoever_runs_it(self):
+        # 9 Dec 2026: a coordinator ran request_start with DISPATCH_ORCA_FROM= and Orca refused the bare '--from ' (consumer_fenced)
+        from unittest import mock
+        self.seed()
+        self.state_file.write_text(json.dumps({**self.db(), 'orca': {'bound': {}, 'screens': {}, 'workers': {}}}))
+        with mock.patch.dict('os.environ', {'DISPATCH_ORCA_FROM': ''}):
+            done = self.run_cli('request', 'fix the thing', '--repo', REPO)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn('--from', self.starts()[0])
+
     def test_a_restart_starts_from_the_requests_draft_pr_branch(self):
         # ADR 0046 (9 Dec 2026): the durable pipeline: a lost worker's successor continues its pushed commits, not a fresh branch
         self.seed()

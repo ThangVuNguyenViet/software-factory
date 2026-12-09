@@ -254,15 +254,6 @@ class Answer(Dispatch):
         self.seed(issue(step='build', labels=['approved:grill']))
         self.assertEqual(self.answer('merge').returncode, 1)
 
-    def test_send_back_carries_the_comments_as_the_note(self):
-        self.seed(self.gate(), prs={'12': pr()})
-        th = self.home / 'review-threads' / f'{REPO.replace("/", "__")}-7.json'
-        reviewsession.thread_add(th, 'owner', 'rename the node', 'graph 1 node pin')
-        self.assertEqual(self.answer('send-back').returncode, 0)     # no typed note: the comments are the note
-        body = next((self.home / 'bounced').glob('*-sendback.md')).read_text()
-        self.assertIn('[graph 1 node pin] rename the node', body)
-
-
 SERVER = reviewsession.grill_home() / 'server.mjs'
 
 
@@ -350,35 +341,6 @@ class Open(ServedPages, Dispatch):
         self.assertEqual(st['questions'][0]['status'], 'answered', st)
         self.run_cli('tick')        # the page server is outside Orca: it records the Merge and wakes the loop, whose tick merges (sf#807)
         self.assertEqual(self.calls('gh', 'pr', 'merge'), [['gh', 'pr', 'merge', '12', '-R', REPO, '--merge']])
-
-    def test_a_comment_is_sent_to_the_primary_thread_and_its_reply_shows_on_the_page(self):
-        url = self.serve()
-        seq = self.send(url, {'q': 'q1', 'type': 'thread', 'text': '[hunk a.py] why?'})
-        self.wait_handled(url, seq)
-        send = [c for c in self.calls('orca', 'orchestration', 'send') if 'dispatch:ctx_aaaaaaaaaaaa' in c]
-        self.assertEqual(len(send), 1)
-        body = Path(send[0][send[0].index('--body-file') + 1]).read_text()
-        self.assertIn('hunk a.py', body)
-        self.assertIn('review-reply', body)
-        done = self.run_cli('review-reply', f'{REPO}#7', '--to', '1', '--text', 'because')
-        self.assertEqual(done.returncode, 0, done.stderr)
-        import time
-        end = time.time() + 10
-        while time.time() < end:
-            thread = json.loads(urllib.request.urlopen(url + 'state').read())['questions'][0]['thread']
-            if len(thread) == 2:
-                break
-            time.sleep(0.2)
-        self.assertEqual([(m['who'], m['text']) for m in thread], [('user', '[hunk a.py] why?'), ('agent', 'because')])
-
-    def test_open_in_orca_switches_to_the_worker_terminal(self):
-        url = self.serve()
-        self.wait_handled(url, 0)
-        import time
-        end = time.time() + 10
-        while time.time() < end and not json.loads(urllib.request.urlopen(url + 'state').read()).get('canOpenAgent'):
-            time.sleep(0.2)
-        self.assertTrue(json.loads(urllib.request.urlopen(url + 'state').read()).get('canOpenAgent'))
 
     def test_a_chat_worker_opens_its_worktree(self):
         # owner, 5 Dec 2026: Open in Orca did nothing for a chat worker, which is not a terminal

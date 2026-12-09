@@ -26,7 +26,6 @@ import god_wiki  # noqa: E402
 SRC = Path(__file__).resolve().parent.parent / 'god'
 FILES = {                          # repo file under god/ -> place in GOD's home
     'SOUL.md': 'SOUL.md',
-    'SYSTEM.md': '.pi/SYSTEM.md',
     'settings.json': '.pi/settings.json',
     'extensions/god-router.ts': '.pi/extensions/god-router.ts',
     'router/core.mjs': '.pi/router/core.mjs',
@@ -40,6 +39,11 @@ CREATED = '.pi/.cutover-created.json'
 def install(dest: Path, dry: bool) -> int:
     created_file = dest / CREATED
     created = json.loads(created_file.read_text()) if created_file.exists() else []
+    stale = dest / '.pi/SYSTEM.md'     # GOD runs on Pi's own system prompt (owner, 9 Dec 2026: an out-of-the-box Orca bot)
+    if stale.exists():
+        print('remove  .pi/SYSTEM.md')
+        if not dry:
+            stale.rename(stale.with_name('SYSTEM.md.removed'))
     for src_rel, rel in FILES.items():
         target, backup, source = dest / rel, dest / (rel + SUFFIX), SRC / src_rel
         if not source.is_file():

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 
 // GOD runs only its own commands (owner, 9 Dec 2026: Haiku improvised with orca/gh, e.g. started a Sonnet worker itself);
 // anything else goes to a worker (god work) or an Opus Factory chat (god sweep), which have the full tools.
-export const FRONT_DESK_TOOLS = ['shell', 'wiki']
+export const FRONT_DESK_TOOLS = ['wiki']
 
 // No deny-lists (owner, 7 Dec 2026, evening): "whenever I ask GOD to do anything, there shouldn't be any limitation at all". GOD is the
 // manager: it answers, looks and delegates to workers (SOUL.md), by judgement, not by fences. A merge without the owner's decision on

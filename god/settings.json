@@ -2,15 +2,6 @@
   "defaultProvider": "anthropic",
   "defaultModel": "claude-haiku-5-5",
   "defaultThinkingLevel": "medium",
-  "defaultTools": [
-    "orca",
-    "gh",
-    "dispatch",
-    "shell",
-    "relay_report",
-    "wiki",
-    "router_log"
-  ],
   "extensions": [
     "-builtin:codemode",
     "-builtin:tool-search"

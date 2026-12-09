@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-LINE_BUDGET = 13650    # lower it with each delete PR; target 3,500. Main's 13,450 plus 200 for the owner's 9 Dec request ("fix the root cause": requests.py, designbuild.py, idle workers); #961's provider check paid for by deleting the retired needs-you automation cleanup
+LINE_BUDGET = 13560    # lower it with each delete PR; target 3,500. Durable requests (+60) paid for by deleting outcome.py, the post-merge outcome check (an accepted loss, ADR 0046 round 1 decision 6)
 
 # modules that write a file of their own today (task state, pages, caches, logs): each goes or moves its state to the issue
 WRITERS_ALLOWED = {
@@ -37,7 +37,6 @@ WRITERS_ALLOWED = {
     'dispatcher/launchd.py',
     'dispatcher/ledger.py',
     'dispatcher/needsyou.py',
-    'dispatcher/outcome.py',
     'dispatcher/pageserver.py',     # review-page inputs built from the pushed PR (rule 4); replaces pagekeeper's and askpage's server files
     'dispatcher/place.py',
     'dispatcher/reach.py',

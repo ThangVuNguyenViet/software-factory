@@ -100,6 +100,21 @@ function closeLinked(p: any, subject: string, log: (line: string) => void, orca:
   })().catch((e) => log(JSON.stringify({ action: "item-done-failed", why: String(e).slice(0, 200) }) + "\n"))
 }
 
+// What counts as doing the work. Coordinating stays allowed: orca, gh reads and comments, git reads, god, curl, ps, ls, cat.
+export function workReason(tool: string, input: any, n: number): string {
+  if (tool === "edit" || tool === "write") return "Changing files is doing the work."
+  if (tool !== "bash") return n > 12 ? "That is a lot of looking for one message." : ""       // read, wiki
+  const c = String(input.command ?? "")
+  if (/(^|[\s;&|(\/])god\s+(work|idea|sweep|status)\b/.test(c)) return ""
+  const acts = /^\s*orca\s+(orchestration\s+(send|reply|worker-start|worker-stop|worker-release)|bot\s+item\s+(add|set|done|comment|link|cancel|reassign))\b/.test(c)
+  if (n > 12 && !acts) return "That is a lot of looking for one message."
+  if (/\bgit\s+(commit|push|merge|rebase|reset|checkout|switch|cherry-pick|am|apply|stash|revert|clean|worktree\s+add)\b/.test(c)) return "Changing a repo is doing the work."
+  if (/\bgh\s+pr\s+(merge|create|checkout|edit)\b|\bgh\s+(repo\s+(create|delete)|release\s+create)\b/.test(c)) return "Merging or opening PRs is doing the work."
+  if (/\b(npm|pnpm|yarn|bun|npx|pytest|vitest|jest|flutter|dart|cargo|make|tsc|eslint|xcodebuild|gradle|pip3?\s+install|brew\s+install)\b/.test(c)) return "Building or testing is doing the work."
+  if (/\bsed\s+-i|\bperl\s+-i|(^|[^>2&])>{1,2}\s*(~\/Workspace|\/Users\/[^/]+\/Workspace)|\brm\s+-r/.test(c)) return "Changing files is doing the work."
+  return ""
+}
+
 // pi.exec takes no stdin; this runs a command with stdin without blocking Pi's event loop (dispatch event runs a tick)
 function withStdin(cmd: string, argv: string[], cwd: string, stdin: string): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((done) => {
@@ -150,7 +165,7 @@ export default function (pi: any) {
       },
     })
   }
-  const pin = () => pi.setActiveTools([...FRONT_DESK_TOOLS])
+  const pin = () => pi.setActiveTools(["read", "bash", ...FRONT_DESK_TOOLS])     // Pi's own read and bash, minus edit and write (owner, 9 Dec 2026)
   const logLine = (line: string) => { mkdirSync(HOME, { recursive: true }); appendFileSync(join(HOME, "router.log"), `${new Date().toISOString()} ${line}`) }
   let stopWatch: (() => void) | null = null
   pi.on("session_start", async () => {
@@ -159,6 +174,22 @@ export default function (pi: any) {
   })
   pi.on("session_shutdown", async () => { stopWatch?.(); stopWatch = null })
   pi.on("before_agent_start", async () => { pin() })
+
+
+  // The one limit on an otherwise out-of-the-box Orca bot (owner, 9 Dec 2026: "remove Just the thing so prevent it from doing the
+  // actual work, leading to the context pollution ... don't remove too much"). GOD coordinates with orca, gh, git reads and its
+  // own commands; doing the work (changing code or files, building, testing, merging, long digging) goes to a worker.
+  let calls = 0
+  pi.on("before_agent_start", async () => { calls = 0 })
+  pi.on("tool_call", async (event: any) => {
+    const why = workReason(event.toolName, event.input ?? {}, ++calls)
+    if (why) return { block: true, reason: `${why} That is a worker's job: hand it over with \`god work "<his words>"\` (one job) or \`god sweep "<his words>"\` (many projects or machines).` }
+    if (event.toolName === "read" && !(event.input?.limit > 0 && event.input.limit <= 200)) event.input.limit = 200
+  })
+  pi.on("tool_result", async (event: any) => {
+    const text = (event.content ?? []).map((c: any) => c.text ?? "").join("\n")
+    if (text.length > 6000) return { content: [{ type: "text", text: text.slice(0, 6000) + `\n[... ${text.length - 6000} more characters cut: a deeper look is a worker's job]` }] }
+  })
 
   pi.on("input", async (event: { text: string }) => {
     closeItemsOnDone(event.text ?? "", logLine)       // owner, 9 Dec 2026: a request's item closes when its worker reports done, in code

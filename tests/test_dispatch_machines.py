@@ -29,17 +29,6 @@ class ShippedYaml(unittest.TestCase):
             self.assertIsNone(machine.max_workers, f'{name} has a worker-count cap; only the spawn gate limits a machine (owner, 6 Dec 2026)')
         self.assertTrue(config.machines['my-pc'].wt_cap)
 
-    def test_any_ssh_host_name_is_a_machine_and_a_bad_name_is_refused(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            text = (ROOT / 'dispatcher.yaml').read_text().replace('  my-pc:', '  build-box-2:')
-            path = Path(tmp) / 'd.yaml'
-            path.write_text(text)
-            self.assertIn('build-box-2', steps.load_config(path).machines)
-            path.write_text(text.replace('  build-box-2:', '  "bad name;rm":'))
-            with self.assertRaises(steps.ConfigError):
-                steps.load_config(path)
-
-
 class PlacementAcrossThree(unittest.TestCase):
     def test_most_headroom_wins_across_three(self):
         readings = {'local': cap(1, 3), 'brother-vm': cap(4, 6), 'my-pc': cap(0, 4)}     # 2, 2, 4

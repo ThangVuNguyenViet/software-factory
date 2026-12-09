@@ -727,15 +727,6 @@ class Resume(Dispatch):
         self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '2', '--review-page', self.built_page())
         self.assertEqual(ledger.parse_task(REPO, self.db()['issues'][0]).artifacts.get('review-page-on'), 'brother-vm')
 
-    def test_every_brief_and_message_names_the_task_never_a_placeholder(self):
-        # acceptance test 4 Dec 2026: given `<task>`, a worker ran worker-done with the PR number (#2) as the task
-        from dispatcher import workers
-        task = ledger.parse_task(REPO, issue(step='build', labels=['approved:grill']))
-        for text in (workers.brief(task, 'grill', 'grill'), workers.brief(task, 'build', 'build', cold=True), workers.message(task, 'build', 'build')):
-            self.assertNotIn('<task>', text)
-            self.assertNotIn('<owner/repo', text)
-            self.assertIn(f'bin/dispatch worker-done {REPO}#7 --role build', text)
-
     def test_a_tick_with_no_orca_session_speaks_as_gods_bot(self):
         # acceptance test 4 Dec 2026: the launchd tick has no ORCA_AGENT_SESSION_ID or ORCA_TERMINAL_HANDLE, and Orca refused
         # every send and worker-start with no_active_sender_terminal

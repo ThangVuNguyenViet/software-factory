@@ -93,7 +93,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 try:
-    from dispatcher import adopt as adoptmod, askgrill, askpage, bench, askrelay, checks, classify, dryrun, feedback, gate, outcome, reach, trust, fixes, fmt, focus, frontdesk, host, install, launchd, ledger, merge, metrics, pages, place, prs, reviewsession, needsyou, route as routemod, sdlcsync, shouldfix, sessions, status, steps, sync, ui, workers, wtcap, reap, machines as machinecheck  # noqa: E402
+    from dispatcher import adopt as adoptmod, askgrill, askpage, bench, askrelay, checks, classify, dryrun, feedback, gate, reach, trust, fixes, fmt, focus, frontdesk, host, install, launchd, ledger, merge, metrics, pages, place, prs, reviewsession, needsyou, route as routemod, sdlcsync, shouldfix, sessions, status, steps, sync, ui, workers, wtcap, reap, machines as machinecheck  # noqa: E402
 except Exception as import_error:   # a python without yaml or with a broken pyexpat: say so instead of a traceback
     from dispatcher import doctor as _doctor    # noqa: E402
     print(_doctor.report()[1] + f'\nimport failed: {import_error}', file=sys.stderr)
@@ -431,12 +431,20 @@ def request_start(config, repo: str, words: str, req=None, why: str = '', file_o
     brief = Path(tempfile.mkstemp(prefix='request-', suffix='.md')[1])
     brief.write_text(ownerreq.brief(req, why, pr))
     worker = config.worker_for('session')
-    out = workers._orca(['orchestration', 'worker-start', '--spec-file', str(brief), '--agent', worker.agent,
-                         '--worktree', 'new-child' if machine == 'local' else 'new-top-level',
-                         '--repo', f'name:{repo.split("/")[-1]}', '--task-title', f'#{req.number} {req.words}'[:80], '--json',
-                         *(['--base-branch', f'origin/{pr["branch"]}'] if pr else []), *([] if machine == 'local' else ['--on', machine]),
-                         '--from', os.environ.get('DISPATCH_ORCA_FROM', 'bot:GOD'),
-                         *(['--model', worker.model] + (['--effort', worker.effort] if worker.effort else []) if worker.model else [])])
+    cmd = ['orchestration', 'worker-start', '--spec-file', str(brief), '--agent', worker.agent,
+           '--worktree', 'new-child' if machine == 'local' else 'new-top-level',
+           '--repo', f'name:{repo.split("/")[-1]}', '--task-title', f'#{req.number} {req.words}'[:80], '--json',
+           *(['--base-branch', f'origin/{pr["branch"]}'] if pr else []), *([] if machine == 'local' else ['--on', machine]),
+           *(['--from', caller] if (caller := os.environ.get('DISPATCH_ORCA_FROM', 'bot:GOD')) else []),     # set and empty: no --from
+           *(['--model', worker.model] + (['--effort', worker.effort] if worker.effort else []) if worker.model else [])]
+    try:
+        out = workers._orca(cmd)
+    except workers.OrcaError as err:    # the tick's caller is bound to the dispatcher Run: every restart was consumer_fenced (9 Dec 2026)
+        run = workers.FENCED.search(str(err)) and workers.dispatcher_run(config)
+        if not run:
+            raise
+        workers._bind(run)
+        out = workers._fenced_retry(cmd + ['--run', run], run)
     ctx = re.search(r'ctx_[0-9a-f]+', out).group(0)
     if why == '':
         ledger.gh('issue', 'comment', str(req.number), '-R', repo, '--body', f'{ownerreq.marker(ctx, machine)} Worker {ctx} is on it.')
@@ -2494,7 +2502,7 @@ def main(argv=None) -> int:
             print(json.dumps({'ok': True, 'id': msg['id']}))
             return 0
         if args.cmd == 'stats':
-            print(json.dumps({**gate.stats(Path(args.state), gate.parse_since(args.since)), 'outcomes': outcome.per_repo(Path(args.state)),
+            print(json.dumps({**gate.stats(Path(args.state), gate.parse_since(args.since)),
                               'worker_mail': gate.mail_turns(Path(args.state), gate.parse_since(args.since)),
                               'routing': routemod.stats(Path(args.state), time.time() - gate.parse_since(args.since)),
                               'trust': {repo: {k: {'clean': r['clean'], 'skip': r['skip']} for k, r in kinds.items()}

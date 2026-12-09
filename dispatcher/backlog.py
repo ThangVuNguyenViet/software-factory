@@ -31,13 +31,13 @@ def rows(pages: list, prs_by_repo: dict, task_prs: set) -> dict:
     out = {}
     for p in pages:
         repo = _repo(p.get('task') or p['url'])
-        out.setdefault(repo, []).append({'kind': 'page', 'title': p['title'], 'asks': p['line'], 'url': p['url'], 'answer': 'Open the page'})
+        out.setdefault(repo, []).append({'kind': 'page', 'title': p['title'], 'question': p['line'], 'url': p['url'], 'answer': 'Open the page'})
     for repo, prs in sorted(prs_by_repo.items()):
         for pr in prs:
             if pr.get('isDraft') or f'{repo}#{pr["number"]}' in task_prs:
                 continue
             answer, why = recommend(pr)
-            out.setdefault(repo, []).append({'kind': 'pr', 'title': pr['title'], 'asks': f'Merge PR #{pr["number"]}?', 'answer': answer,
+            out.setdefault(repo, []).append({'kind': 'pr', 'title': pr['title'], 'question': f'Merge PR #{pr["number"]}?', 'answer': answer,
                                              'why': why, 'repo': repo, 'pr': pr['number'], 'head': pr['headRefOid'], 'url': pr.get('url', '')})
     return out
 
@@ -64,7 +64,7 @@ def render(groups: dict, said: str = '') -> str:
             else:
                 act = f'<a class="btn" href="{html.escape(r["url"])}" target="_blank">{html.escape(r["answer"])}: open the PR</a>'
             why = f' <span class="why">({html.escape(r["why"])})</span>' if r.get('why') else ''
-            lines.append(f'<tr><td>{html.escape(r["title"][:110])}</td><td>{html.escape(r["asks"][:160])}</td>'
+            lines.append(f'<tr><td>{html.escape(r["title"][:110])}</td><td>{html.escape(r["question"][:160])}</td>'
                          f'<td><b>{html.escape(r["answer"])}</b>{why}</td><td>{act}</td></tr>')
         body.append(f'<h2>{html.escape(repo)} · {len(rs)}</h2>{group}<table>{"".join(lines)}</table>')
     note = f'<p class="said">{html.escape(said)}</p>' if said else ''

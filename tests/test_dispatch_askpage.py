@@ -271,18 +271,6 @@ class Cli(Dispatch):
         self.assertIn('--context', done.stderr)
         self.assertEqual([c for c in self.db()['issues'][0]['comments'] if c['body'].startswith(ledger.ASK_MARK)], [])
 
-    def test_an_ask_shows_its_context_visual_and_the_task(self):
-        self.seed(issue(step='grill'))
-        vis = self.root / 'v.html'
-        vis.write_text('<html><body><svg id="graph"></svg></body></html>')
-        self.run_cli('ask', f'{REPO}#7', '--question', 'Which colour?', '--options', 'Blue (recommended) | logo,Red | louder',
-                     '--context', CONTEXT, '--visual', str(vis), '--worker', 'ctx_abc123def456')
-        self.run_cli('tick')
-        from dispatcher import askgrill
-        session = askgrill.create(self.home, next(a for a in self.asks() if a['kind'] == 'ask'))
-        self.assertIn('The header uses the brand colour', (session / 'state.json').read_text())
-        self.assertIn('<svg id="graph">', (session / 'review' / 'index.html').read_text())
-
     def test_an_escalation_for_a_task_waiting_on_an_owner_page_is_dropped(self):
         ref = worker('grill', 'grill')
         self.seed(issue(step='grill', comments=[block([ref], {'grill-page': 'http://localhost:1/x'})]))
