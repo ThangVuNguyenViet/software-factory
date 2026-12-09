@@ -174,11 +174,21 @@ def escaped_forms(name: str) -> list:
 def adding_commit(repo: str, base: str, head: str, file: str, name: str) -> Optional[str]:
     """The earliest commit of base..head that brings the test's name, or one of its source-escaped forms, into its file (git pickaxe)."""
     leaf = name.split('::')[-1]
-    found = set()
-    for form in escaped_forms(leaf):
-        done = subprocess.run(['git', '-C', repo, 'log', '--format=%H', f'-S{form}', f'{base}..{head}', '--', file],
-                              capture_output=True, text=True, check=False)
-        found.update(done.stdout.split())
+    def pickaxe(forms) -> set:
+        found = set()
+        for form in forms:
+            done = subprocess.run(['git', '-C', repo, 'log', '--format=%H', f'-S{form}', f'{base}..{head}', '--', file],
+                                  capture_output=True, text=True, check=False)
+            found.update(done.stdout.split())
+        return found
+    found = pickaxe(escaped_forms(leaf))
+    # A formatter may split a long name into adjacent string literals (Dart, paino PR #222): then its opening words, the longest
+    # run of at least four that a commit brings in, stand for it.
+    words = leaf.split(' ')
+    for cut in range(len(words) - 1, 3, -1):
+        if found:
+            break
+        found = pickaxe(escaped_forms(' '.join(words[:cut])))
     if not found:
         return None
     order = subprocess.run(['git', '-C', repo, 'rev-list', '--reverse', '--topo-order', f'{base}..{head}'], capture_output=True, text=True, check=False).stdout.split()
