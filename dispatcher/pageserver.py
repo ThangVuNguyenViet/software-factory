@@ -71,8 +71,8 @@ def build_review(task: core.Task) -> Optional[Path]:
     out = STAGING / f'{task.repo.split("/")[1]}-pr-{task.pr}'
     out.mkdir(parents=True, exist_ok=True)
     body = pr.get('body') or ''
-    fence = re.search(r'```system\.md\n(.*?)\n```', body, re.S)
-    (out / 'system.md').write_text(fence.group(1) if fence else f'# {pr.get("title") or task.title}\n\n{body[:3000]}\n')
+    fence = re.search(r'(`{3,})system\.md\n(.*?)\n\1', body, re.S)
+    (out / 'system.md').write_text(fence.group(2) if fence else f'# {pr.get("title") or task.title}\n\n{body[:3000]}\n')
     (out / 'base.txt').write_text(base + '\n')
     (out / 'request.json').write_text(json.dumps({'commit': head, 'pr': str(task.pr)}))
     screens = checkout / 'review' / 'screens.json'

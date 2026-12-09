@@ -153,5 +153,18 @@ class Rules(unittest.TestCase):
         self.assertEqual(json.loads(core.RECORD.search(c[0]['body']).group(1))['dispatch'], 'ctx_1')
 
 
+    def test_a_worker_that_recorded_done_is_never_restarted(self):
+        """The done record is the event; a settled worker that recorded it is finished, not lost (proof run, 9 Dec 2026: a done record
+        read as kind 'done' started a second worker on six tasks)."""
+        c = [{'body': core.record('lease', dispatch='ctx_1', role='build', branch='b')},
+             {'body': core.record('done', role='build', pr=4, head='h1')}]
+        t = core.parse('o/app', {'number': 1, 'labels': [{'name': 'state:build'}], 'comments': c, 'state': 'OPEN'})
+        ev = core.events_of(t, 0, pr=lambda repo, n: {}, worker=lambda lease: {'gone': False, 'settled': True, 'idle': 0})
+        self.assertEqual([e['kind'] for e in ev], ['worker-done', 'merge-ready'])
+        effects = [x for e in ev for x in core.decide(t, e)]
+        self.assertNotIn('start', [x[0] for x in effects])
+        self.assertEqual(effects[0], ('label', 'checks'))
+
+
 if __name__ == '__main__':
     unittest.main()

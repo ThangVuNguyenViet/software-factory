@@ -334,7 +334,7 @@ def events_of(task: Task, now: float, pr: Callable = pr_facts, worker: Callable 
     if facts.get('mergedAt'):
         return [{'kind': 'merged', 'hand': True}]
     for r in task.events:
-        out.append({'kind': 'worker-done', **r} if r['kind'] == 'done' else r)
+        out.append({**r, 'kind': 'worker-done'} if r['kind'] == 'done' else r)
     head = facts.get('headRefOid') or ''
     if head and head != task.head:
         out.append({'kind': 'push', 'head': head})
