@@ -30,6 +30,7 @@ FIRST_LOOK = 30 * 60
 SECOND_LOOK = 3 * 3600
 LOOK_BACK = 3 * 86400          # merges older than this are not read; a newer success clears them anyway
 READ_EVERY = 5 * 60
+NEWEST = 30                    # commits whose statuses are read per look: the newest stuck merge is what the line names
 
 
 def _ts(text: str) -> float:
@@ -67,7 +68,7 @@ def _gh_json(gh: Callable, *args):
 def read(repo: str, gh: Callable, now: float) -> list:
     """Main's commits of the last LOOK_BACK, newest first: {sha, merge, at, state, description}."""
     since = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now - LOOK_BACK))
-    rows = _gh_json(gh, f'repos/{repo}/commits?sha=main&since={since}&per_page=100') or []
+    rows = (_gh_json(gh, f'repos/{repo}/commits?sha=main&since={since}&per_page={NEWEST}') or [])[:NEWEST]
     out = []
     for row in rows:
         statuses = _gh_json(gh, f'repos/{repo}/commits/{row["sha"]}/statuses?per_page=100') or []
