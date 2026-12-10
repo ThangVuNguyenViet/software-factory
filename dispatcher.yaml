@@ -38,6 +38,8 @@ worker:
     # the one worker of `god work` and its restart by the dispatcher (owner, 10 Dec 2026, cost: "small single-worker jobs from
     # 'god work' should run on anthropic/claude-sonnet-5-5 at high effort, not Opus medium"); god/bin/god and bin/dispatch request_start read it
     request: { agent: pi, model: anthropic/claude-sonnet-5-5, effort: high }
+    # the implementor of an approved spec (owner, 9 Dec 2026: Sonnet at high effort builds; Opus reviews); 10 Dec: Opus builds were 93% of a day's cost
+    build: { agent: pi, model: anthropic/claude-sonnet-5-5, effort: high }
 format: { max_paragraph_words: 60, max_card_words: 120, max_bullets: 5 }   # ADR 0016; dispatcher/fmt.py
 steps:
   # label step:<name>. The grill step is its own owner gate: the card is the grill round, the owner's answer is approved:grill.
