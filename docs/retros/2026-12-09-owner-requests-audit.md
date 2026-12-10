@@ -81,3 +81,48 @@ What the pass found that nothing was carrying:
 - **Not a leak:** seven `approved:grill` issues at `step:grill` (carehub#1243, #1238, #1308, #1216, #1054, baron#233, paino#146) are trackers whose children run; `dispatch status` mislabels them "moves it to build".
 
 Recommendations: closing GOD's items for issues the dispatcher has closed: won't do here (items are GOD's; the owner-request issue now carries `god work`); the status line for trackers: won't do here (cosmetic, one line in dispatcher/status.py).
+
+## Third pass (9 Dec, 16:00 to 17:00)
+
+**#978 works.** The loop restarted at 0731f92 or later and sf#969's lost worker got a successor in the dispatcher Run: ctx_dac084ef4b4f, created 09:02:45Z, `live`, run_9846c507a3d5. The issue comment came at 09:02:54Z. sf#970 and carehub#1386 were restarted on my-pc in the same minute. No `consumer_fenced` on a worker-start appears in loop.log after line 40956.
+
+**A defect it uncovered, fixed in this PR.** loop.log has no `request-restart` row for any of those restarts. At line 41054 the next tick failed in a different place: the tell to sf#970's my-pc worker was `send --environment my-pc` with no Run, and Orca refused it as `consumer_fenced`. The exception left `check_all`, so:
+- the rows already made in that pass were never printed;
+- every request after sf#970 went unchecked on every tick;
+- sf#970 was never marked told, so the next tick failed the same way.
+
+Two changes fix it. `check_all` now gives each request its own row, and an error becomes a `request-error` row. The tell now goes through `workers._send`, which binds the worker's own Run and uses `--on` for another machine, as every other worker message already does.
+
+**Requests since the first pass (GOD's transcript, 04:00Z on).** Every request the owner made was routed with `god work` or answered in chat:
+- Linear: answered. Tagging GOD is the trigger; that has not been tested yet.
+- The release worker: it was alive, and GOD told it to wait for its jobs.
+- "Agent's pane is no longer available": the owner said he would close those himself.
+- Answers on pages: relayed to 9 workers.
+
+Requests routed before #959 (until 07:32Z) have Orca items but no issue. This is what those items carry now.
+
+**GOD's 100 open items (16:20).**
+
+| What carries the item | Count |
+| --- | --- |
+| An open PR | 28 |
+| An open issue the dispatcher runs | 13 |
+| A worker reporting `working` | 10 |
+| An open issue found by hand (sf#893, baron#233, carehub#1179, #1289, #1290, #1291, #1343 to #1346, #1371, #1381 to #1384) | 11 |
+| Nothing: the last worker completed, or the work is done elsewhere | 38 |
+
+The 38 for GOD to close are: 218, 222, 232, 283, 296, 297, 304, 311, 312, 315, 316, 317, 319, 321, 322, 324, 328, 330, 331, 352, 368, 370, 372, 380, 383, 384, 386, 387, 388, 391, 393, 395, 398, 407, 408, 409, 414 and 419. Workers cannot write items. Of the second pass's still_open list, 18 are still open, and all 18 are in these 38.
+
+**Issues filed but not picked up.** None were found outside software-factory's hold. The hold covers sf#893 ("a PR left 2 days is rebased or closed", carehub#1290 T7), which sits at `step:build` and is frozen by the owner's hold (ADR 0046).
+
+**WIP with no PR.** There are 105 `wip/*` branches on GitHub with no PR. Most are prune backups from 30 Nov and 3 Dec. Draft PRs were opened for every one saved since 5 Dec that is tied to a task, and for four Mac worktrees idle for over 3 hours whose work was on no remote:
+
+| Repo | Draft PRs | From idle Mac worktrees |
+| --- | --- | --- |
+| software-factory | #981 to #985 | nautilus, sf#895 follow-up, in #985 |
+| carehub | #1399 to #1403 | carehub-1146-build, 123 files on PR #1379's branch, in #1403 |
+| paino | #224 to #227 | paino-165-build, 98 files on PR #170's branch, in #226; paino-175-build, 4 commits, in #227 |
+
+One more save was pushed as a branch only, with no PR: my-pc's carehub-1371-grill has uncommitted prototype files while its grill worker waits on the owner, so they went to `wip/carehub-1371-grill`. brother-vm holds no unpushed work.
+
+Pushes only: carehub-1301-build (changed one minute before the check) and my-pc's 1376 and 1389 builds have live workers, so they were left alone.

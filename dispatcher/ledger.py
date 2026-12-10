@@ -58,6 +58,7 @@ class WorkerRef:
     patch_id: Optional[str] = None    # the PR patch a verifier was started on (ADR 0005)
     done: bool = False                # its worker_done arrived
     finished: Tuple[str, ...] = ()    # roles the primary thread reported done (worker-done --role) while it served that step
+    task: Optional[str] = None        # its Orca Task: every later worker for this role and step is a retry of it (dispatcher/replacement.py)
 
 
 @dataclass(frozen=True)

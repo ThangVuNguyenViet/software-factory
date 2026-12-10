@@ -78,6 +78,20 @@ class CheckAll(unittest.TestCase):
         out = self.run_check([issue(comments=c + self.said)], st(state='succeeded'))
         self.assertEqual((self.told, out[0]['action']), ([], 'none'))
 
+    def test_one_requests_error_is_its_own_row_and_the_next_request_is_still_restarted(self):
+        # 9 Dec 2026, loop.log: a fenced tell to sf#970's worker raised out of the pass every tick, so no request after it was checked
+        def tell(req):
+            raise RuntimeError('consumer_fenced: send needs the coordinator bound to the Run')
+        told = issue(n=5, comments=[requests.marker('ctx_aaaaaaaaa001')])
+        lost = issue(n=6, comments=[requests.marker('ctx_aaaaaaaaa002')])
+        said = []
+        out = requests.check_all([('o/r', told), ('o/r', lost)],
+                                 lambda req: st(state='succeeded') if req.number == 5 else st(state='failed'),
+                                 lambda req, why: ('ctx_00000000new2', 'local'), tell, lambda req, text: said.append((req.number, text)), now=NOW)
+        self.assertEqual([(o['request'], o['action']) for o in out], [('o/r#5', 'error'), ('o/r#6', 'restart')])
+        self.assertIn('consumer_fenced', out[0]['why'])
+        self.assertEqual([n for n, _ in said], [6])       # #5 is not marked told, so the next tick tells it again
+
     def test_after_the_restarts_it_stays_open_with_one_comment(self):
         c = [requests.marker(f'ctx_aaaaaaaaa00{i}') for i in range(requests.RESTARTS + 1)]
         out = self.run_check([issue(comments=c)], st(state='failed'))
@@ -129,6 +143,9 @@ class GodWork(Dispatch):
         self.assertIn('request-restart', tick.stdout)
         again = self.run_cli('tick')       # the new worker is live: nothing more
         self.assertEqual(len(self.starts()), 2, again.stdout)
+        for start in self.starts():        # owner, 10 Dec 2026: a request's worker, and its restart, is Sonnet at high effort
+            self.assertEqual(start[start.index('--model') + 1], 'anthropic/claude-sonnet-5-5')
+            self.assertEqual(start[start.index('--effort') + 1], 'high')
 
     def test_a_restart_the_tick_makes_is_not_lost_to_the_dispatcher_runs_fence(self):
         # 9 Dec 2026, loop.log: every restart of sf#963 and sf#969 failed with consumer_fenced, so the lost workers stayed lost
@@ -154,14 +171,39 @@ class GodWork(Dispatch):
                                                            {'number': 32, 'headRefName': 'other', 'body': f'Request: {REPO}#11'}]}))
         got = json.loads(self.run_cli('request', 'fix the thing', '--repo', REPO).stdout.strip().splitlines()[-1])
         self.assertNotIn('--base-branch', self.starts()[0])
-        self.worker(got['dispatchId'], liveness='exited', state='failed')
+        # its folder is gone (a sweep removed it), so the successor gets one worktree on the PR's own branch, as a retry of its Task
+        self.worker(got['dispatchId'], liveness='exited', state='failed', workspace=f'repo-1::{self.root}/gone/req-1')
+        tick = self.run_cli('tick')
+        self.assertIn('request-restart', tick.stdout, tick.stderr)
+        made = self.calls('orca', 'worktree', 'create')
+        self.assertEqual(len(made), 1)
+        self.assertEqual(made[0][made[0].index('--branch') + 1], 'me/req-1')
+        self.assertEqual(made[0][made[0].index('--base-branch') + 1], 'origin/me/req-1')
+        second = self.starts()[1]
+        self.assertEqual(second[second.index('--retry-of') + 1], got['dispatchId'])
+        brief = self.sent_brief()
+        self.assertIn('You continue draft PR #31', brief)
+        self.assertIn('git push origin HEAD:me/req-1', brief)
+
+    def sent_brief(self):
+        send = [c for c in self.calls('orca', 'orchestration', 'send') if '--body-file' in c][-1]
+        return Path(send[send.index('--body-file') + 1]).read_text()
+
+    def test_a_lost_request_worker_is_retried_in_its_own_workspace(self):
+        # owner, 9 Dec 2026: one worker per task, in one workspace; Orca's retry keeps the Task (its lock) and the folder
+        self.seed()
+        self.state_file.write_text(json.dumps({**self.db(), 'orca': {'bound': {}, 'screens': {}, 'workers': {}}}))
+        got = json.loads(self.run_cli('request', 'fix the thing', '--repo', REPO).stdout.strip().splitlines()[-1])
+        self.worker(got['dispatchId'], liveness='exited', state='ready', progressUpdatedAt='2026-12-08T07:03:53.063Z')
         tick = self.run_cli('tick')
         self.assertIn('request-restart', tick.stdout, tick.stderr)
         second = self.starts()[1]
-        self.assertEqual(second[second.index('--base-branch') + 1], 'origin/me/req-1')
-        brief = Path(second[second.index('--spec-file') + 1]).read_text()
-        self.assertIn('You continue draft PR #31', brief)
-        self.assertIn('git push origin HEAD:me/req-1', brief)
+        self.assertEqual(second[second.index('--retry-of') + 1], got['dispatchId'])
+        self.assertNotIn('--name', second)
+        self.assertEqual(self.calls('orca', 'worktree', 'create'), [])
+        self.assertIn(['orca', 'orchestration', 'worker-stop', '--dispatch', got['dispatchId']],
+                      [c[:5] for c in self.calls('orca', 'orchestration', 'worker-stop')])     # the open Dispatch settled first
+        self.assertIn('fix the thing', self.sent_brief())
 
     @mock.patch.dict(os.environ, {'ORCA_AGENT_SESSION_ID': 'loop-terminal', 'ORCA_TERMINAL_HANDLE': 'term_loop'})
     def test_from_inside_an_orca_terminal_the_bind_and_the_restart_act_as_one_caller(self):
@@ -179,6 +221,27 @@ class GodWork(Dispatch):
         self.assertTrue(binds)
         for call in [*binds, *self.starts()]:
             self.assertNotIn('--from', call)
+
+
+class Tell(Dispatch):
+    """A request worker that reported with its issue open is told through its own Run, on its own machine."""
+
+    def test_a_reported_worker_on_another_machine_is_told_through_its_run_never_send_environment(self):
+        # 9 Dec 2026, loop.log: 'orca orchestration send --environment my-pc --to dispatch:ctx_ae8e378e2d29 ... consumer_fenced' every tick
+        self.seed()
+        self.state_file.write_text(json.dumps({**self.db(), 'orca': {'bound': {}, 'screens': {}, 'workers': {}}}))
+        got = json.loads(self.run_cli('request', 'proof run', '--repo', REPO).stdout.strip().splitlines()[-1])
+        db = self.db()
+        db['issues'][0]['comments'][-1]['body'] = requests.marker(got['dispatchId'], 'my-pc') + ' Worker is on it.'
+        db['orca']['workers'][got['dispatchId']].update(state='succeeded', runId='run_mypcworker1')
+        self.state_file.write_text(json.dumps(db))
+        tick = self.run_cli('tick')
+        self.assertIn('request-tell', tick.stdout, tick.stderr)
+        self.assertNotIn('owner requests:', tick.stderr)
+        send = [c for c in self.calls('orca') if c[2] == 'send' and f'dispatch:{got["dispatchId"]}' in c][-1]
+        self.assertNotIn('--environment', send)
+        self.assertEqual((send[send.index('--on') + 1], send[send.index('--run') + 1]), ('my-pc', 'run_mypcworker1'))
+        self.assertIn(requests.TOLD, self.db()['issues'][0]['comments'][-1]['body'])
 
 
 if __name__ == '__main__':

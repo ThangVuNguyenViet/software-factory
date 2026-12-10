@@ -107,6 +107,7 @@ from dispatcher import resume  # noqa: E402
 from dispatcher import designbuild  # noqa: E402
 from dispatcher import requests as ownerreq  # noqa: E402
 from dispatcher import selfrun  # noqa: E402
+from dispatcher import replacement  # noqa: E402
 from dispatcher import itemthread  # noqa: E402
 from dispatcher import signals  # noqa: E402
 
@@ -437,8 +438,8 @@ def intake(tasks, state: Path, config, skip=frozenset()) -> set:
 
 
 def request_start(config, repo: str, words: str, req=None, why: str = '', file_only: bool = False, machine: str = 'local',
-                  pr: dict = None) -> dict:
-    """dispatcher/requests.py: the owner's request as an owner-request issue (unless it is one already), then its Opus worker, reporting
+                  pr: dict = None, where: str = None, retry_of: tuple = None) -> dict:
+    """dispatcher/requests.py: the owner's request as an owner-request issue (unless it is one already), then its worker (roles.request), reporting
     to GOD's chat, then the worker's marker on the issue (a crash between the two leaves an issue no tick starts twice). A restart
     (machine, pr) runs on that machine from the request's draft PR branch."""
     if req is None:
@@ -450,12 +451,15 @@ def request_start(config, repo: str, words: str, req=None, why: str = '', file_o
         return {'ok': True, 'request': req.id, 'number': req.number, 'close': f'gh issue close {req.number} -R {repo} --comment "<report>"'}
     brief = Path(tempfile.mkstemp(prefix='request-', suffix='.md')[1])
     brief.write_text(ownerreq.brief(req, why, pr))
-    worker = config.worker_for('session')
-    cmd = ['orchestration', 'worker-start', '--spec-file', str(brief), '--agent', worker.agent,
-           '--worktree', 'new-child' if machine == 'local' else 'new-top-level',
-           '--repo', f'name:{repo.split("/")[-1]}', '--task-title', f'#{req.number} {req.words}'[:80], '--json',
-           *(['--base-branch', f'origin/{pr["branch"]}'] if pr else []), *([] if machine == 'local' else ['--on', machine]),
-           *(['--model', worker.model] + (['--effort', worker.effort] if worker.effort else []) if worker.model else [])]
+    worker = config.worker_for('request')
+    model = ['--model', worker.model] + (['--effort', worker.effort] if worker.effort else []) if worker.model else []
+    on = [] if machine == 'local' else ['--on', machine]
+    # a replacement (dispatcher/replacement.py): Orca's retry of the lost worker's Task, in its folder or `where` after a move
+    place_ = ['--worktree', f'path:{where}'] if where else ['--worktree', 'new-child' if machine == 'local' else 'new-top-level',
+              '--repo', f'name:{repo.split("/")[-1]}', *(['--base-branch', f'origin/{pr["branch"]}'] if pr else [])]
+    cmd = ['orchestration', 'worker-start', '--agent', worker.agent, '--json', *on, *model, *(place_ if where or not retry_of else []),
+           *(['--task', retry_of[0], '--retry-of', retry_of[1]] if retry_of else
+             ['--spec-file', str(brief), '--task-title', f'#{req.number} {req.words}'[:80]])]
     # no --from of its own: workers._caller gives bot:GOD outside Orca and the session itself inside one (GOD's chat, the loop's terminal),
     # so the run-use below and the start act as one caller; a --from bot:GOD from the loop's terminal was fenced on every restart (9 Dec)
     try:
@@ -467,6 +471,12 @@ def request_start(config, repo: str, words: str, req=None, why: str = '', file_o
         workers._bind(run)
         out = workers._fenced_retry(cmd + ['--run', run], run)
     ctx = re.search(r'ctx_[0-9a-f]+', out).group(0)
+    if retry_of:        # a retry runs the Task's first spec: the brief follows; a lost brief is said, never a failed start
+        try:
+            workers._send(machine, (re.search(r'run_[0-9a-f]+', out) or [None])[0], ['--to', f'dispatch:{ctx}', '--type', 'handoff',
+                          '--subject', f'{req.id}: you replace {retry_of[1]}'[:140], '--body-file', str(brief)])
+        except workers.OrcaError as err:
+            print(f'dispatch: the brief for {ctx} was not sent: {err}', file=sys.stderr, flush=True)
     if why == '':
         ledger.gh('issue', 'comment', str(req.number), '-R', repo, '--body', f'{ownerreq.marker(ctx, machine)} Worker {ctx} is on it.')
     return {'ok': True, 'request': req.id, 'dispatchId': ctx, 'machine': machine}
@@ -484,14 +494,29 @@ def request_pr(req) -> dict:
 
 
 def request_restart(config, state: Path, req, why: str):
-    """A lost request worker's successor: on the machine with the most room (dispatcher/place.py), from the request's draft PR branch
-    when it has one. None when no machine has room: the next tick tries again."""
-    machine = place.place(SimpleNamespace(pinned=False, machine=None), place.read(config, [], state))
-    if machine == place.HOLD:
+    """A lost request worker's successor (dispatcher/replacement.py, as for a task): None when no machine has room, a worker of its Task
+    is active, or its work could not be saved (said on the issue); the next tick tries again."""
+    def move_to():
+        got = place.place(SimpleNamespace(pinned=False, machine=None), place.read(config, [], state))
+        return None if got == place.HOLD else got
+
+    def start(machine, where=None, retry_of=None, note=''):
+        got = request_start(config, req.repo, req.words, req, f'{why}\n{note}', machine=machine, pr=pr, where=where, retry_of=retry_of)
+        place.note_start(state, machine)
+        return ledger.WorkerRef(got['dispatchId'], None, machine, 'request', 'request')
+
+    pr = request_pr(req)
+    try:
+        done = replacement.replace(ledger.WorkerRef(req.worker, None, req.machine or 'local', 'request', 'request'), req.repo,
+                                   f'{req.repo.split("/")[-1]}-request-{req.number}', len(req.workers) - 1, start, move_to,
+                                   branch_hint=pr and pr['branch'])
+    except (replacement.NoRoom, replacement.Busy):
         return None
-    got = request_start(config, req.repo, req.words, req, why, machine=machine, pr=request_pr(req))
-    place.note_start(state, machine)
-    return got['dispatchId'], machine
+    except replacement.SaveFailed as err:
+        ledger.gh('issue', 'comment', str(req.number), '-R', req.repo, '--body', f'dispatch: worker {req.worker} ended with no report, '
+                  f'and saving its workspace failed, so nothing was removed. Waiting for the owner.\n\n{fmt.scrub(str(err))[:600]}')
+        return None
+    return done.ref.dispatch, done.ref.machine
 
 
 def request_pass(asked, config, state: Path = None) -> None:
@@ -506,7 +531,10 @@ def request_pass(asked, config, state: Path = None) -> None:
             return None
 
     def tell(req):
-        workers._orca(['orchestration', 'send', *workers._env(req.machine), '--to', f'dispatch:{req.worker}', '--type', 'handoff', '--subject', f'{req.id} is still open',
+        # its Run bound and --on, as every worker message (workers._send): a bare send --environment was fenced every tick (sf#970, 9 Dec)
+        rec = workers.mac_record(req.worker)
+        workers._send(req.machine, (rec and rec.run) or workers.dispatcher_run(config, req.machine),
+                      ['--to', f'dispatch:{req.worker}', '--type', 'handoff', '--subject', f'{req.id} is still open',
                        '--body', f'You reported, but {req.id} is still open. Close it with your report (gh issue close {req.number} -R '
                        f'{req.repo} --comment "<report>"), or comment what is left.'])
 
@@ -640,9 +668,9 @@ def stack_upkeep(task, tasks, state: Path):
                  'takes main through it.', state, 'stack-base-main')
         say(task, 'stack-base-behind', update=up.artifacts.get('stack-base-update'), base=task.artifacts.get('stack-base-pr'))
         return ledger.record_artifacts(task, up.artifacts)
+    # owner, 10 Dec 2026: a moved base never wakes the worker above it (each review round on the base cost it a cold turn). The
+    # stacked PR takes its base when the base merges (GitHub retargets it) or before its own review page, as its own last step.
     ref = task.implementor
-    if ref is not None:
-        tell(task, ref, f'{task.id}: the stack base changed', up.text, state, 'stack')
     say(task, f'stack-{up.kind}', dispatch=ref.dispatch if ref else None)
     return ledger.record_artifacts(task, up.artifacts)
 
@@ -1062,12 +1090,13 @@ def failed(task, failure, log: str, ref, config, state: Path, quiet=False) -> No
         print(json.dumps({'action': 'fix-failed', 'why': str(err)[:300]}), flush=True)
 
 
-def start_pending(task, role, step, machine, config, state, patch_id=None, cold=False, why=''):
+def start_pending(task, role, step, machine, config, state, patch_id=None, cold=False, why='', where=None, retry_of=None):
     """Pending first (it carries the chosen machine): a crash or a failed gh write after worker-start leaves "pending", never a
-    second start."""
+    second start. `where` and `retry_of`: a replacement's folder and (Orca Task, lost Dispatch) (dispatcher/replacement.py)."""
     task = ledger.record_worker(task, ledger.WorkerRef(ledger.PENDING, None, machine, role, step))
     try:
-        ref = workers.start(task, role, step, config.worker_for(role), machine, config.runs.get(machine), state, cold, why)
+        ref = workers.start(task, role, step, config.worker_for(role), machine, config.runs.get(machine), state, cold, why,
+                            where=where, retry_of=retry_of)
     except workers.OrcaError:
         ledger.drop_pending(task, role, step)
         raise
@@ -1420,7 +1449,7 @@ def tidy_pages(state: Path, tasks) -> None:
         elif got.get('session'):
             keep.add(str(got['session']))
     keep |= {str(askgrill.session_dir(state, a)) for a in askpage.open_asks(state)}
-    for session in reviewsession.reap(state, keep):
+    for session in reviewsession.reap(state, keep, linked=reviewsession.linked_ports()):   # a page an open item links is never stopped
         print(json.dumps({'action': 'page-stop', 'session': session}), file=sys.stderr, flush=True)
 
 
@@ -1693,19 +1722,74 @@ def home_machine(task, old, config) -> str:
     return machine if machine in config.machines else place.LOCAL
 
 
+def replace_worker(task, old, step, config, state, why: str, cold: bool = True):
+    """dispatcher/replacement.py: `old` retried in its own workspace under its Orca Task, after RETRIES retries (counted from the
+    issue's resumed: lines since the last move) saved, removed and started once on its branch. Returns (task, Done)."""
+    holder, retries = {'task': task}, 0
+    for line in task.returns:
+        if line.startswith(f'resumed: the {old.role} worker'):
+            retries = retries + 1 if 'same workspace' in line else 0
+
+    def start(machine, where=None, retry_of=None, note=''):
+        holder['task'], ref = start_pending(holder['task'], old.role, step, machine, config, state, cold=cold,
+                                            why=f'{why}\n{note}\n', where=where, retry_of=retry_of)
+        return ref
+
+    def move_to():          # a design session stays where its grill folder and page are
+        got = place.HOLD if old.role in ledger.DESIGN_ROLES else place.place(SimpleNamespace(pinned=False, machine=None), place.read(config, [], state))
+        return home_machine(task, old, config) if got == place.HOLD else got
+    try:
+        branch = task.artifacts.get('pr') and json.loads(ledger.gh('pr', 'view', str(task.artifacts['pr']), '-R', task.repo, '--json', 'headRefName')).get('headRefName')
+    except (ledger.GhError, ValueError):
+        branch = None
+    done = replacement.replace(old, task.repo, workers.worktree_name(task, old.role), retries, start, move_to, branch_hint=branch or None)
+    return holder['task'], done
+
+
+def live_twin(task, role: str, step: str):
+    """The lock for a start that makes a new Orca Task: a recorded live worker of this role and step (a retry is locked by Orca itself).
+    A verifier is one per PR head (ADR 0005): not locked. Orca cannot say: treated as live."""
+    for ref in task.workers if role != 'verifier' else ():
+        if ref.dispatch != ledger.PENDING and (ref.role, ref.step) == (role, step) and not ref.done:
+            try:
+                if workers.status_or_gone(ref).live:
+                    return ref
+            except workers.OrcaError:
+                return ref
+    return None
+
+
+def replace_lost(task, old, step, config, state, why: str, cold: bool = True):
+    """replace_worker, with its two stops said: a failed save (nothing removed; the task waits for the owner, with the error) and
+    Orca's lock (a Dispatch of the Task is active). Returns (task, Done or None)."""
+    try:
+        return replace_worker(task, old, step, config, state, why, cold)
+    except replacement.Busy as err:
+        say(task, 'wait', why=f'lock: a worker of this Orca Task is active ({err})'[:300])
+    except replacement.SaveFailed as err:
+        ledger.ensure_label(task.repo, ledger.STOPPED)
+        ledger.gh('issue', 'edit', str(task.number), '-R', task.repo, '--add-label', ledger.STOPPED)
+        ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'dispatch: the lost {old.role} worker {old.dispatch} '
+                  f'could not be replaced: saving its workspace failed, so nothing was removed. Waiting for the owner.\n\n{fmt.scrub(str(err))[:600]}')
+        say(task, 'stop', why=f'save failed: {err}'[:300])
+    return task, None
+
+
 def resume_lost(task, kind, config, state, old=None) -> int:
-    """sf#702 (ADR 0030): the worker the task waits on is lost. One fresh worker of its role starts on its machine (where the grill
-    session folder is), briefed from the issue and told to drain the page's unread answers first; it replaces the lost one in the block,
-    so the next tick finds it and starts nothing. The issue gets one line, which counts toward the rework cap."""
+    """sf#702 (ADR 0030): the worker the task waits on is lost. Its replacement (replace_worker) is briefed from the issue and told to
+    drain the page's unread answers first; it replaces the lost one in the block, so the next tick starts nothing. The issue gets one
+    line, which counts toward the rework cap."""
     old = old or resume.active(task, config)
-    machine = home_machine(task, old, config)
-    if not reach.probe(machine)[0]:
-        say(task, 'wait', why=f'held: the {old.role} worker is lost and {machine} does not answer; resumed when it does')
+    if not reach.probe(old.machine if old.machine in config.machines else home_machine(task, old, config))[0]:
+        say(task, 'wait', why=f'held: the {old.role} worker is lost and {old.machine} does not answer; resumed when it does')
         return 0
-    task, ref = start_pending(task, old.role, task.step, machine, config, state, cold=True, why=resume.why(task, old, kind))
-    task = ledger.promote(task, ref, old)
-    ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', resume.line(old, ref, kind))
-    say(task, 'resume-lost', role=old.role, machine=machine, dispatch=ref.dispatch, replaces=old.dispatch, why=kind)
+    task, done = replace_lost(task, old, task.step, config, state, resume.why(task, old, kind))
+    if done is None:
+        return 0
+    task = ledger.promote(task, done.ref, old)
+    ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', resume.line(old, done.ref, kind, done))
+    say(task, 'resume-lost', role=old.role, machine=done.ref.machine, dispatch=done.ref.dispatch, replaces=old.dispatch, why=kind,
+        how=done.how, branch=done.branch, wip=done.wip)
     return 0
 
 
@@ -1914,6 +1998,10 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
                 WAITING.append(gate_line(task, act.gate, url, reachable))
             return 0
         elif isinstance(act, steps.StartWorker):
+            twin = live_twin(task, act.role, act.step)
+            if twin is not None:        # one worker per task and step (owner, 9 Dec 2026): never a second next to a live one
+                say(task, 'wait', why=f'lock: {twin.dispatch} on {twin.machine} is the live {act.role} worker of {act.step}')
+                return 0
             if act.role == 'build' and not task.artifacts.get('pr') and not dryrun.active():
                 task = link_prose(task, tasks, config, state, starting=True)   # ADR 0030: moved to build this tick, linked before it starts
                 plan = stack.plan(task, tasks, ledger.gh)      # ADR 0028: a blocked ticket starts when its blocker is ready, stacked on it
@@ -1945,12 +2033,14 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
         elif isinstance(act, steps.ResumeWorker):
             st = primary_status if act.ref == primary else workers.status_or_gone(act.ref)
             if workers.choose(task, act.ref, st, time.time(), config.warm_minutes, config.small_context_tokens) == 'fresh':
+                # the old session's replacement, in its workspace under its Orca Task (dispatcher/replacement.py), never a second one
                 is_primary = act.ref == primary
-                where = home_machine(task, act.ref, config)
-                task, ref = start_pending(task, act.role, act.step, where, config, state, cold=is_primary)
-                if is_primary:      # ADR 0023: the fresh session is the task's primary thread now
-                    task = ledger.promote(task, ref, act.ref)
-                say(task, 'start-worker', role=act.role, machine=where, dispatch=ref.dispatch, why='cold')
+                task, done = replace_lost(task, act.ref, act.step, config, state, '', cold=is_primary)
+                if done is None:
+                    return 0
+                ref = done.ref
+                task = ledger.promote(task, ref, act.ref)     # ADR 0023: it takes the old one's place in the block
+                say(task, 'start-worker', role=act.role, machine=ref.machine, dispatch=ref.dispatch, why='cold', how=done.how)
             else:
                 try:
                     healed = workers.resume(task, act.ref, act.step, act.role, st, state)

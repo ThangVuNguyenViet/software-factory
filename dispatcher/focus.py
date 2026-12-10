@@ -46,7 +46,8 @@ def tunnel(state: Path, task, url: str, host: str = VM_HOST) -> bool:
     cmd = ['ssh', '-f', '-N', '-M', '-S', str(sock), '-o', 'ExitOnForwardFailure=yes', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10',
     # The far end is 127.0.0.1, never `localhost`: grill-with-ui listens on 127.0.0.1 only, and on my-pc sshd runs on Windows, where
     # `localhost` resolves to ::1, which WSL does not forward, so every page there answered "This page isn't working" (9 Dec 2026).
-           '-o', 'ServerAliveInterval=30', '-L', f'{port.group(1)}:127.0.0.1:{port.group(1)}', host]
+           '-o', 'ServerAliveInterval=30', '-L', f'127.0.0.1:{port.group(1)}:127.0.0.1:{port.group(1)}', host]
+    # bound to 127.0.0.1 only: on ::1 (the default) it sat next to the Mac's own page server on 8765 and took Chrome's localhost (9 Dec 2026)
     # ssh -f keeps running in the background with whatever stdout/stderr it was given: captured pipes never reach EOF and the tick
     # hangs (19 minutes on 4 Dec 2026, acceptance test). So no pipes: stderr goes to a file read after ssh's foreground part exits.
     import tempfile

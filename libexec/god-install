@@ -2,7 +2,7 @@
 """god-install: put the front desk into GOD's real Pi config (tickets #524, #594, the cut-over).
 
 Pi loads GOD from <home>/.pi/: SYSTEM.md (the prompt), settings.json (model, defaultTools), extensions/*.ts and what they
-import. This copies god/SYSTEM.md, god/settings.json, god/extensions/god-router.ts, god/router/core.mjs, god/router/tools.mjs and god/router/wait-rule.md
+import. This copies god/SYSTEM.md, god/settings.json, god/extensions/god-router.ts, god/router/core.mjs, god/router/tools.mjs, god/router/code-first.mjs, god/router/start-work.mjs and god/router/wait-rule.md
 there, and god/SOUL.md into <home>. A file that was there is first saved as <file>.pre-cutover, once: a second run never
 overwrites the first backup. A file that was not there is listed in <home>/.pi/.cutover-created.json. Other files in .pi/
 (skill-passthrough.ts, mcp.json, npm/) are left as they are.
@@ -30,6 +30,8 @@ FILES = {                          # repo file under god/ -> place in GOD's home
     'extensions/god-router.ts': '.pi/extensions/god-router.ts',
     'router/core.mjs': '.pi/router/core.mjs',
     'router/tools.mjs': '.pi/router/tools.mjs',
+    'router/code-first.mjs': '.pi/router/code-first.mjs',     # notices, noise mail, worker_done, retries, release (ADR 0046 group 1)
+    'router/start-work.mjs': '.pi/router/start-work.mjs',     # the start_work tool
     'router/wait-rule.md': '.pi/router/wait-rule.md',     # read by tools.mjs (sf#877)
 }
 SUFFIX = '.pre-cutover'
