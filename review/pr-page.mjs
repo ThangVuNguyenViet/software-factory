@@ -287,12 +287,16 @@ const SLIDER_SCRIPT = `document.addEventListener('input',function(e){var r=e.tar
 
 /**
  * The Screens part: before/after screenshots per scenario and viewport with a draggable slider, then the screen-flow graph.
- * `screens` is { pairs: [{ scenario, viewport, before, after }], flow }, or null. Returns '' when there is nothing to show.
+ * `screens` is { pairs: [{ scenario, viewport, before, after }], flow, atlas }, or null. Returns '' when there is nothing to show.
+ * `atlas` (optional) is the UI atlas diff the repo's own deterministic command made (baron: `pnpm ui:review`, a Projections
+ * comparison): a self-contained .html (embedded as an iframe) or a picture, relative to the folder.
  */
 function screensPart(screens, uiHunks, draw, dir, warnings) {
   const pairs = (screens?.pairs ?? []).filter((p) => p?.before && p?.after)
-  const flow = typeof screens?.flow === 'string' ? screens.flow.trim() : ''
-  if (!pairs.length && !flow) return ''
+  const atlasHtml = atlasPart(screens?.atlas, dir, warnings)
+  // The atlas diff is the deterministic screen graph of the change, so it replaces the hand-made screen flow when there is one.
+  const flow = !atlasHtml && typeof screens?.flow === 'string' ? screens.flow.trim() : ''
+  if (!pairs.length && !flow && !atlasHtml) return ''
   const figures = pairs.map((p) => {
     const name = [p.scenario, p.viewport].filter(Boolean).join(' · ')
     return `<figure class="rp-compare" data-scenario="${escape(p.scenario ?? '')}" data-viewport="${escape(p.viewport ?? '')}"><figcaption>${escape(name)}</figcaption>` +
@@ -305,13 +309,25 @@ function screensPart(screens, uiHunks, draw, dir, warnings) {
     if (!drawn) warnings.push('the screen-flow graph could not be drawn by archify, so it keeps its Mermaid box (drawn from a CDN, so not offline)')
     flowHtml = `<figure class="nd-graph" data-screen-flow>${drawn ? `<iframe title="Screen flow" srcdoc="${escape(drawn.html)}"></iframe>` : `<pre class="mermaid">${escape(flow)}</pre>`}</figure>`
   }
-  let body = `${figures}\n${flowHtml}`
+  let body = `${figures}\n${flowHtml}\n${atlasHtml}`
   if (dir) {
     const missing = []
     body = inlinePictures(body, dir, missing)
     for (const src of missing) warnings.push(`picture ${src} is not an image file in ${dir}; the page keeps its address`)
   }
   return `<section class="rp-part" data-part="screens"><h2>Screens</h2>\n<p class="nd-coverage small">${uiHunks} UI hunks, see the screens</p>\n${body}\n</section>\n<script data-slider>${SLIDER_SCRIPT}</script>`
+}
+
+/** The UI atlas diff figure: an .html file embedded whole (it is self-contained), else a picture; '' when there is none. */
+export function atlasPart(atlas, dir, warnings = []) {
+  if (typeof atlas !== 'string' || !atlas.trim()) return ''
+  const src = atlas.trim()
+  if (/\.html?$/i.test(src)) {
+    const file = dir ? resolve(dir, src) : src
+    if (!existsSync(file)) { warnings.push(`atlas ${src} is not in ${dir}; the page has no atlas diff`); return '' }
+    return `<figure class="nd-graph" data-ui-atlas><figcaption>UI atlas: what changed</figcaption><iframe title="UI atlas" srcdoc="${escape(readFileSync(file, 'utf8'))}"></iframe></figure>`
+  }
+  return `<figure class="nd-graph" data-ui-atlas><figcaption>UI atlas: what changed</figcaption><img src="${escape(src)}" alt="UI atlas: what changed"></figure>`
 }
 
 /** The graph a change gets when system.md draws none: one node for every non-UI file, so the System part is never empty. */
