@@ -417,24 +417,17 @@ REVIEWER_BRIEF = ('You are the Opus reviewer of PR #{pr} in {repo} (ADR 0046), a
                   '`Verdict: approve`), then end your turn. On approve, or on your third request changes, first record the review page: `bin/dispatch worker-done '
                   '{task} --role review --pr {pr} --review-page ~/review-staging/{name}-pr-{pr}`.\n')
 
-REVIEW_AGAIN = ('PR #{pr} has a new head {head} after your request changes. Review it again the way your first message says: what '
-                'changed since your last review and whether each Must-Fix is fixed. This is round {round} of at most 3.\n')
+REVIEW_AGAIN = ('PR #{pr} has a new head {head} after your request changes. Review what changed and whether each Must-Fix is fixed, as '
+                'your first message says. This is round {round} of at most 3.\n')
 
-REVIEW_SENT_BACK = ('The reviewer requested changes on PR #{pr}. Read its review (`gh pr view {pr} -R {repo} '
-                    '--comments`, or `gh api repos/{repo}/pulls/{pr}/reviews`), fix every Must-Fix on the same PR, push, run `bin/dispatch '
-                    'test-evidence` for the new head, then run `bin/dispatch worker-done {task} --role build --pr {pr}`. The reviewer gets '
-                    'the new head from the dispatcher.\n')
-
-
-def review_round(task: Task) -> int:
-    from . import steps as stepmod
-    return stepmod.rounds(task) + 1
+REVIEW_SENT_BACK = ('The reviewer requested changes on PR #{pr} (`gh api repos/{repo}/pulls/{pr}/reviews`). Fix every Must-Fix on the same '
+                    'PR, push, run `bin/dispatch test-evidence` for the new head, then `bin/dispatch worker-done {task} --role build --pr {pr}`.\n')
 
 
 def reviewer_brief(task: Task, step: str) -> str:
     pr = task.artifacts.get('pr', '<n>')
     text = REVIEWER_BRIEF.format(pr=pr, repo=task.repo, task=task.id, n=task.number, name=task.repo.split('/')[1])
-    return with_skill_paths(with_task_id(task, text + f'This is round {review_round(task)} of at most 3.\n'
+    return with_skill_paths(with_task_id(task, text + f'This is round {_rounds(task) + 1} of at most 3.\n'
                                          f'Task {task.id}: {task.title}\nStep: {step}. Role: review.\n', 'review'))
 
 
@@ -506,7 +499,7 @@ def _message(task: Task, step: str, role: str) -> str:
     if step == 'build' and conflict_message(task):
         return head + conflict_message(task)
     if step.startswith('review:'):
-        return with_skill_paths(head + REVIEW_AGAIN.format(pr=task.artifacts.get('pr', '<n>'), head=step[7:15], round=review_round(task)))
+        return with_skill_paths(head + REVIEW_AGAIN.format(pr=task.artifacts.get('pr', '<n>'), head=step[7:15], round=_rounds(task) + 1))
     if step == 'build' and _review_return(task):
         return head + REVIEW_SENT_BACK.format(pr=task.artifacts.get('pr', '<n>'), repo=task.repo, task=task.id)
     if step == 'prototype':
@@ -515,6 +508,11 @@ def _message(task: Task, step: str, role: str) -> str:
         return with_skill_paths(head + selfrun.GRILL_BRIEF)
     todo = STEP_TODO.get(step) or f'Do the {role} step; the owner\'s answers are on the issue (gh issue view {task.number} -R {task.repo}).'
     return head + todo + '\n' + signal_line(task, role) + (selfrun.brief(task, role) + EVIDENCE_BRIEF + bench_line(task, role) + DESIGN_BRIEF + metrics_line(task, role) if role == 'build' and 'build' not in _told(task) else '')
+
+
+def _rounds(task: Task) -> int:
+    from . import steps as stepmod
+    return stepmod.rounds(task)
 
 
 def _review_return(task: Task) -> bool:

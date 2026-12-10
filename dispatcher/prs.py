@@ -91,9 +91,8 @@ VERDICT_LINE = re.compile(r'^\W*verdict:\s*(approve|request changes)\b', re.I)
 
 
 def verdicts(repo: str, number) -> tuple:
-    """The PR's review verdicts, oldest first: (commit it was made at, 'approve' | 'changes') (ADR 0046, owner 9 Dec 2026: Opus reviews
-    every PR in GitHub's own reviews). GitHub refuses approve and request changes on a PR by the same account, so a COMMENTED review whose
-    first line is "Verdict: approve" or "Verdict: request changes" counts the same. () when GitHub cannot say: the next tick reads again."""
+    """(commit, 'approve' | 'changes') per review, oldest first (ADR 0046); a COMMENTED review starting "Verdict: ..." counts the same
+    (GitHub refuses approve and request changes on a PR of the same account). () when GitHub cannot say: the next tick reads again."""
     try:
         got = json.loads(gh('api', f'repos/{repo}/pulls/{number}/reviews', '--paginate') or '[]')
     except Exception:       # noqa: BLE001

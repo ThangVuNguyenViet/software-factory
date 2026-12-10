@@ -451,6 +451,6 @@ class Rework(Dispatch):
         self.assertIsInstance(steps.next_action(task, steps.load_config(self.config)), steps.ResumeWorker)
 
     def test_a_forward_move_keeps_what_was_sent(self):
-        ref = {**worker('verifier', 'verify', done=True), 'sent': ['verify']}
+        ref = {**worker('review', 'verify', done=True), 'sent': ['verify']}
         task = self.moved('verify', 'merge-gate', ref)
         self.assertEqual(task.workers[0].sent, ('verify',))

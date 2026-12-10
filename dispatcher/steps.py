@@ -331,8 +331,7 @@ REVIEW_NOTE = 'the reviewer requested changes'     # verify -> build for a revie
 
 
 def verdict(task) -> Optional[str]:
-    """The review verdict for the PR's head: 'approve', 'changes' or None. A head with none takes the verdict recorded for the same patch
-    (a rebase or a merge of main leaves the patch alone, ADR 0005)."""
+    """'approve', 'changes' or None at the PR head; else the verdict recorded for the same patch (a rebase, ADR 0005)."""
     at = [v for c, v in task.reviews if task.head and c == task.head]
     if at:
         return at[-1]
@@ -353,10 +352,8 @@ def reviewed(task, config: Optional[Config] = None) -> bool:
 
 
 def _verify(task, config: Config, step: Step):
-    """ADR 0046 (owner, 9 Dec 2026): Sonnet builds, a fresh Opus reviewer worker reviews every PR in a normal GitHub PR review, at most
-    max_rounds rounds. The reviewer is a worker of its own, never the implementor's child; the same one reviews each new head. Request
-    changes goes back to build; approve, or request changes at the last round, opens the merge gate with the review page the reviewer
-    built. A conflict fix of a reviewed PR is no change (owner, 7 Dec 2026, sf#736) and gets no new review."""
+    """ADR 0046 (owner, 9 Dec 2026): one fresh Opus reviewer worker per PR (never the implementor's child) posts GitHub reviews; request
+    changes goes back to build, approve or the max_rounds-th request changes opens the merge gate. A conflict fix gets no new review."""
     if task.artifacts.get('conflict-fix'):     # owner, 7 Dec 2026: a merge-conflict fix is no change; it was reviewed before the Merge
         return Move(resolve_next(config, step, task.ui), 'conflict fix: nothing changed, no new review')
     if not task.head:
@@ -365,14 +362,12 @@ def _verify(task, config: Config, step: Step):
     if said == 'approve':
         return Move(resolve_next(config, step, task.ui), f'the reviewer approved head {task.head[:8]}')
     if said == 'changes' and done >= (step.max_rounds or 3):
-        return Move(step.escalate_to or resolve_next(config, step, task.ui),
-                    f'{done} review rounds; the merge gate opens with the open findings on the review page')
+        return Move(step.escalate_to, f'{done} review rounds; the merge gate opens with the open findings on the review page')
     if said == 'changes':
         return Move(step.on_fail, f'{REVIEW_NOTE} at head {task.head[:8]} (round {done} of {step.max_rounds or 3})')
-    reviewer = task.reviewer
+    reviewer, told = task.reviewer, f'review:{task.head[:12]}'
     if reviewer is None:
         return StartWorker('review', step.name)
-    told = f'review:{task.head[:12]}'
     if reviewer.patch_id == task.head or told in reviewer.sent:
         return Wait(f'verify waits on the reviewer\'s GitHub review of head {task.head[:8]}')
     return ResumeWorker(reviewer, told, 'review')

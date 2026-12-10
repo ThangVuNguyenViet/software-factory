@@ -46,7 +46,7 @@ class Animation(unittest.TestCase):
             command = f'worker-start --agent pi --model {model}'
             for role, step in (('grill', 'grill'), ('prototype', 'prototype'), ('build', 'build')):
                 self.assertIn(command, workers.brief(self.task, role, step), role)
-            self.assertNotIn(command, workers.brief(self.task, 'verifier', 'verify'))
+            self.assertNotIn(command, workers.brief(self.task, 'review', 'verify'))
             self.assertNotIn(command, workers.brief(self.task, 'retro', 'retro'))
 
     def test_without_roles_animation_the_line_falls_back_to_the_fable_model(self):

@@ -119,8 +119,7 @@ class Task:
             or next((w for w in self.workers if w.role in DESIGN_ROLES and ('build' in w.sent or 'build' in w.finished)), None)
 
     @property
-    def reviewer(self) -> Optional[WorkerRef]:
-        """The PR's one Opus reviewer (ADR 0046, owner 9 Dec 2026), a worker of its own, never the implementor's child; the newest one."""
+    def reviewer(self) -> Optional[WorkerRef]:     # the PR's one Opus reviewer worker (ADR 0046), never the implementor's child
         return next((w for w in reversed(self.workers) if w.role == 'review'), None)
 
     @property

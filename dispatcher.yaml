@@ -31,7 +31,6 @@ worker:
   model: anthropic/claude-opus-5-5
   effort: medium
   roles:
-    build: { agent: pi, model: anthropic/claude-sonnet-5-5, effort: high }     # owner, 9 Dec 2026: "implementor is Sonnet"; "Sonnet at high please"
     review: { agent: pi, model: anthropic/claude-opus-5-5, effort: medium }    # "Opus review is a must, max 3 rounds"; never Sonnet
     # research and scouting (owner, 6 Dec 2026): Antigravity sessions the design session starts; agy is on the Mac only
     research: { agent: antigravity, model: gemini-4-hydrogen-high, effort: null, machine: local }

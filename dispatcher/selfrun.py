@@ -22,8 +22,8 @@ def factory(repo: str) -> bool:
 
 def verified(task) -> bool:
     """The PR head passed review (approved, or the last round reached; ADR 0046), or it is a conflict fix of a reviewed PR."""
-    from . import steps as stepmod
-    return stepmod.reviewed(task) or bool(task.artifacts.get('conflict-fix') and task.artifacts.get('review-verdict'))
+    from .steps import reviewed
+    return reviewed(task) or bool(task.artifacts.get('conflict-fix') and task.artifacts.get('review-verdict'))
 
 
 def merge_blocker(task, checks_green: bool) -> Optional[str]:

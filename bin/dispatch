@@ -1226,8 +1226,7 @@ def bench_cmd(config, state: Path, args) -> int:
 
 
 def read_pr(task):
-    """At verify and merge-gate, read the PR the worker reported: head, files, patch-id and its review verdicts (ADR 0046). A verdict at
-    the head is kept on the task with its patch, so a rebase or a merge of main that leaves the patch alone is not reviewed again."""
+    """At verify and merge-gate: the PR's head, files, patch-id and review verdicts (ADR 0046); the head's verdict is kept with its patch."""
     if task.step not in ('verify', 'merge-gate') or not task.artifacts.get('pr'):
         return task
     # the fast tick runs every minute: a task that only waits (the owner's merge, a verifier) reads its PR again at most every PR_TTL
@@ -1243,11 +1242,9 @@ def read_pr(task):
                 reviews=prs.verdicts(task.repo, task.artifacts['pr']))
     if task.step == 'merge-gate':     # verify waits on the reviewer's verdict: never cache that wait
         PR_CACHE[task.id] = (key, time.time(), read)
-    task = replace(task, **read)
-    said = next((v for c, v in reversed(task.reviews) if c == head), None)
-    if said and read['patch'] and task.artifacts.get('review-verdict') != f'{read["patch"]} {said}' and not dryrun.active():
-        task = ledger.record_artifacts(task, {'review-verdict': f'{read["patch"]} {said}'})
-    return task
+    task, said = replace(task, **read), f'{read["patch"]} {next((v for c, v in reversed(read["reviews"]) if c == head), "")}'
+    keep = not said.endswith(' ') and read['patch'] and task.artifacts.get('review-verdict') != said and not dryrun.active()
+    return ledger.record_artifacts(task, {'review-verdict': said}) if keep else task
 
 
 PR_CACHE = {}       # task id -> (what was read for, when, the fields read from the PR)
@@ -1748,8 +1745,8 @@ def replace_worker(task, old, step, config, state, why: str, cold: bool = True):
 
 def live_twin(task, role: str, step: str):
     """The lock for a start that makes a new Orca Task: a recorded live worker of this role and step (a retry is locked by Orca itself).
-    A verifier is one per PR head (ADR 0005): not locked. Orca cannot say: treated as live."""
-    for ref in task.workers if role != 'verifier' else ():
+    The PR's reviewer is one per PR too (ADR 0046). Orca cannot say: treated as live."""
+    for ref in task.workers:
         if ref.dispatch != ledger.PENDING and (ref.role, ref.step) == (role, step) and not ref.done:
             try:
                 if workers.status_or_gone(ref).live:
