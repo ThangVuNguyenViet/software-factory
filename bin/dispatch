@@ -668,9 +668,9 @@ def stack_upkeep(task, tasks, state: Path):
                  'takes main through it.', state, 'stack-base-main')
         say(task, 'stack-base-behind', update=up.artifacts.get('stack-base-update'), base=task.artifacts.get('stack-base-pr'))
         return ledger.record_artifacts(task, up.artifacts)
+    # owner, 10 Dec 2026: a moved base never wakes the worker above it (each review round on the base cost it a cold turn). The
+    # stacked PR takes its base when the base merges (GitHub retargets it) or before its own review page, as its own last step.
     ref = task.implementor
-    if ref is not None:
-        tell(task, ref, f'{task.id}: the stack base changed', up.text, state, 'stack')
     say(task, f'stack-{up.kind}', dispatch=ref.dispatch if ref else None)
     return ledger.record_artifacts(task, up.artifacts)
 
