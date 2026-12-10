@@ -90,7 +90,7 @@ class ThroughTheTick(Dispatch):
 
         second = self.run_cli('tick')
         self.assertEqual(len(self.starts()), 1, second.stdout + second.stderr)      # the old code ran it again here, every tick
-        self.assertIn('held: its worker start failed 1 time', second.stdout + second.stderr)
+        self.assertIn("held: its worker start failed 1 time(s)", second.stdout + second.stderr)
 
         self.age_the_failure(starthold.HOLDS[0] + 1)
         third = self.run_cli('tick')
