@@ -1,16 +1,16 @@
 ---
 name: review-artifact
-description: "Create the visual review page for a pull request so the owner can decide Merge / Send back / Hold in seconds by looking, not reading. The page has two parts and nothing else (owner, 2026-12-04): Screens (the UI diff, before/after with a slider and the screen-flow graph, only when the PR changes UI) and System (the workflow / dataflow / architecture graph, a click on a node shows that node's diff). It is built by one script (bin/ship review-page review) from system.md and screens.json, and lives in ~/review-staging/<repo>-pr-<n>/, never in the repo or on GitHub. The PR's implementor builds it as the last step of its job and names its path in worker_done. Use this skill whenever the user asks for a \"review artifact\", \"review page\", \"PR review page\", \"visual PR summary\", \"ship review\", a handoff page, or a structured summary to review a PR before merging, and whenever a PR needs its review page, even if the user only says \"open the PR\"."
+description: "Create the visual review page for a pull request so the owner can decide Merge / Send back / Hold in seconds by looking, not reading. The page has two parts and nothing else (owner, 2026-12-04): Screens (the UI atlas: real screenshots as graph nodes, coloured by what the PR changed, only when the PR changes UI) and System (the workflow / dataflow / architecture graph, a click on a node shows that node's diff). It is built by one script (bin/ship review-page review) from system.md and ui-atlas.json, and lives in ~/review-staging/<repo>-pr-<n>/, never in the repo or on GitHub. The PR's implementor builds it as the last step of its job and names its path in worker_done. Use this skill whenever the user asks for a \"review artifact\", \"review page\", \"PR review page\", \"visual PR summary\", \"ship review\", a handoff page, or a structured summary to review a PR before merging, and whenever a PR needs its review page, even if the user only says \"open the PR\"."
 ---
 
 # Review Artifact
 
 The owner reviews by looking, and the page has exactly two parts (owner, 2026-12-04: "the review artifact should only have 2 parts: UI diff and the system / workflow / dataflow diff graph. That's all."):
 
-1. **Screens**, only when the PR changes UI: before/after screenshots per scenario and viewport with a draggable slider, then the screen-flow graph (entry, navigation, states, exits). The caption "N UI hunks, see the screens" stays. UI code is never on the page: UI is reviewed in the UI itself.
+1. **Screens**, only when the PR changes UI: the UI atlas, a graph whose nodes are real screenshots joined by the links between them. Green added, red removed (the base's picture), yellow changed (its structure or its pixels), plain unchanged, so the whole app flow is on the page and the change sits in it. A click on a screen opens its states or components as screenshot nodes, joined like a statechart; a click on a changed node shows its before picture beside its after picture. No slider. The caption "N UI hunks, see the screens" stays. UI code is never on the page: UI is reviewed in the UI itself.
 2. **System**: the Archify graph(s) of the change (workflow, dataflow, architecture, sequence, lifecycle), a click on a node shows its diff on the right, the Other changes node, and one coverage caption (non-UI hunks, claimed, in Other changes, UI hunks).
 
-Both parts show the change **in place, against how it works today** (owner, 5 Dec 2026: current screens, flows and graphs as context on every page): the screen-flow graph covers the whole flow of the area the PR touches, with the changed screens marked, not only the changed screens; each System graph draws enough of today's workflow or data flow as `:::context` nodes (callers, inputs, where the output goes) that a changed node is read where it sits.
+Both parts show the change **in place, against how it works today** (owner, 5 Dec 2026: current screens, flows and graphs as context on every page): the atlas draws the whole app flow with the changed screens marked, not only the changed screens; each System graph draws enough of today's workflow or data flow as `:::context` nodes (callers, inputs, where the output goes) that a changed node is read where it sits.
 
 A part with nothing to show is not drawn. A docs-only or tiny PR still shows System: when system.md draws no graph the builder draws one node, "N files changed", claiming every non-UI file.
 
@@ -32,12 +32,12 @@ The PR's implementor builds the page as the last step of its job, for the PR's h
 
 A PR may get one fresh independent reviewer at a frozen head; the implementor decides with `bin/critic-decide`, and a PR it judges small gets none (`sdlc/WORKFLOW.md`, step 7). When one ran, the page reuses its captures and graphs and does not redo them: the author of the page must not decide what the evidence is, and two captures of the same screen disagree.
 
-- For UI changes the reviewer captures before (base) and after (head) screenshots per scenario and named viewport, and the affected screen flow. Where the repo has a saved screen map (`docs/ui/journeys.json`) with a generator (baron: `pnpm ui:graph`), the screen-flow graph is that script's output.
+- For UI changes the atlas comes from the repo's own deterministic command (baron: `pnpm ui:review <base>..<head> --out <folder>`), which reads the baselines at the base and the head from git. Do not hand-draw a screen flow.
 - For a change to services, APIs, data models, queues, workflows or dataflow the reviewer also draws the before and after graphs; you reuse them in system.md.
 - When a reviewer ran, never take screenshots to fill a gap. With none, the implementor captures before and after itself. Existing screenshots in the PR are claims, not evidence.
 - The reviewer's verdict, its checks and its stale-evidence warnings go in `worker_done`, never on the page.
 
-## What you write: system.md and screens.json
+## What you write: system.md, and ui-atlas.json from the repo's command
 
 Both go in `~/review-staging/<repo>-pr-<n>/`, with `base.txt` (the reviewed base SHA) and `request.json` (`{"commit": "<head sha>", "pr": "<n>"}`), or pass `--base`, `--head` and `--pr`.
 
@@ -65,16 +65,16 @@ One line per node: `<node id>: <path or glob>[:from-to], ...`. No range claims e
 
 You do not count coverage and you do not list leftovers: every non-UI hunk no node claims goes into the automatic **Other changes** node. If Other changes holds something the owner should see in a graph, add a node or a line to a `nodes` block and build again.
 
-**screens.json**, only when the PR changes UI (omit it otherwise, and the Screens part is not drawn):
+**ui-atlas.json** (and the pictures it names), only when the PR changes UI; written by the repo's own command, never by hand (omit it otherwise, and the Screens part is not drawn). One generic shape, so any repo can write it (a Flutter app from its golden tests):
 
 ```json
-{
-  "pairs": [{ "scenario": "Checkout", "viewport": "mobile", "before": "shots/checkout.mobile.before.png", "after": "shots/checkout.mobile.after.png" }],
-  "flow": "flowchart LR\n  cart[\"Cart\"] --> pay[\"Payment\"]\n  pay --> done[\"Receipt\"]"
-}
+{ "nodes": [
+    { "id": "screen:/", "parent": null, "kind": "screen", "label": "home", "status": "changed", "before": "atlas/home.before.png", "after": "atlas/home.after.png" },
+    { "id": "state:/#booking", "parent": "screen:/", "kind": "state", "label": "booking", "status": "added", "after": "atlas/home-booking.png" } ],
+  "edges": [ { "from": "screen:/", "to": "screen:/pairing", "label": "Pairing guide", "status": "same", "kind": "link" } ] }
 ```
 
-`pairs` is one entry per scenario and viewport (paths relative to the folder, embedded in the page); `flow` is the Mermaid source of the screen-flow graph. Either may be missing.
+A node is a screen, component or state; `parent` is the screen or component it belongs to (null = on the app flow); `status` is added, removed, changed (structure or pixels) or same; `before` and `after` are the base's and the head's picture (paths relative to the folder; added has `after` only, removed `before` only). Edges join two top-level nodes (the app flow, `label` the link's text) or two nodes of one parent (that screen's deep dive: a declared `transition`, else the order the tests `visit` them). The builder lays the graph out, downscales the pictures (under 10 MB a page) and draws it offline; an old screens.json (`pairs`, `flow`, `atlas`) is still read but draws nothing.
 
 **UI code stays off the page.** Files that the project's ship.json `ui` globs mark as UI (`ui/references.mjs` `uiGlob`, tests exempt) are left out of the panel, and the page only says "N UI hunks, see the screens".
 

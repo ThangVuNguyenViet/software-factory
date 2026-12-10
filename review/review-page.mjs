@@ -2,8 +2,8 @@
 // Builds review pages that follow the reader's light or dark theme, and fails any page or template that writes colours down.
 //
 //   node review/review-page.mjs review --dir DIR [--git CHECKOUT] [--base REF] [--head REF] [--out PAGE.html] [--pr N ...]
-//       THE review page of a PR (review/pr-page.mjs): two parts, Screens (before/after slider and the screen flow, only with
-//       captures) and System (graphs, and on a click on a node the hunks it covers; every non-UI hunk of base..head is reachable
+//       THE review page of a PR (review/pr-page.mjs): two parts, Screens (the UI atlas, screenshots as graph nodes, only with
+//       DIR/ui-atlas.json) and System (graphs, and on a click on a node the hunks it covers; every non-UI hunk of base..head is reachable
 //       from a node or "Other changes"; UI hunks are only counted).
 //   node review/review-page.mjs markdown --in note.md --out page.html [--title T]
 //       The same page from Markdown and pictures (review/markdown-page.mjs): ```mermaid fences become zoomable diagrams.
