@@ -120,8 +120,9 @@ def why(task: Task, old: WorkerRef, kind: str) -> str:
              f'({gone}) while the task is open. Start from what it pushed: `git fetch origin` and check out '
              + (f'the PR branch (PR #{task.artifacts["pr"]})' if task.artifacts.get('pr') else
                 f'its branch if it pushed one (`git ls-remote --heads origin "*{name}"`), else start from main')
-             + ('. Its workspace may hold work it never pushed (`orca orchestration worker-show --dispatch ' + old.dispatch + ' --json`): carry it over first.\n'
-                if kind == 'idle' else '. Work it left unpushed is gone; redo it from the issue.\n')]
+             + ('. Its work never leaves with it: you work in its own workspace, or its uncommitted work was committed and pushed first '
+                f'(`orca orchestration worker-show --dispatch {old.dispatch} --json` names its workspace; the line below says which).\n'
+                if kind != 'workspace' else '. Its workspace folder was removed before it pushed; redo what is missing from the issue.\n')]
     session, page = grill_session(task), task.artifacts.get('grill-page')
     if old.role in DESIGN_ROLES and (session or page):
         lines.append('The owner may have answered on the grill page while no session listened. Before anything else, resume the grill '
@@ -133,7 +134,14 @@ def why(task: Task, old: WorkerRef, kind: str) -> str:
     return ''.join(lines)
 
 
-def line(old: WorkerRef, new: WorkerRef, kind: str) -> str:
+def line(old: WorkerRef, new: WorkerRef, kind: str, done=None) -> str:
     """The one line on the issue. It starts with LOST_MARK, so it counts toward the rework cap (ledger.returns_of)."""
     gone = {'worker': 'its session ended', 'idle': 'its session sat idle, its process gone'}.get(kind, 'its workspace was removed')
-    return f'{LOST_MARK} the {old.role} worker {old.dispatch} on {old.machine} was lost ({gone}); {new.dispatch} starts from the pushed branch.'
+    if done is not None and done.how == 'retry':
+        how = f'{new.dispatch} retries it in the same workspace on {new.machine} (the same Orca Task).'
+    elif done is not None:
+        how = (f'its work was saved{" to " + done.wip if done.wip else ""} and its workspace removed; {new.dispatch} continues on '
+               f'branch {done.branch or "(new)"} on {new.machine}.')
+    else:
+        how = f'{new.dispatch} starts from the pushed branch.'
+    return f'{LOST_MARK} the {old.role} worker {old.dispatch} on {old.machine} was lost ({gone}); {how}'
