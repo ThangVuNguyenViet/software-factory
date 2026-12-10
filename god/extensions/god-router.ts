@@ -5,14 +5,18 @@
 // 3. The minute check (ADR 0046, dispatcher/minute.py): a watch of the waiting list and a one-minute timer run `dispatch needs-you --plan`
 //    (everything waiting on the owner is in Needs you with its page linked; merged, closed or answered items move on), the orca item
 //    writes and `--applied`, from this process, which holds GOD's bot token: no chat message, no model turn.
-// 2. The tools the front desk needs (../router/tools.mjs): orca, gh, dispatch, relay_report, wiki, router_log. None starts a
-//    worker: workers start only through the dispatcher. The active tool list is pinned to exactly these.
+// 2. The tools the front desk needs (../router/tools.mjs): orca, gh, dispatch, relay_report, wiki, router_log, and start_work, GOD's one way
+//    to start work. The active tool list is pinned to read, bash, wiki and start_work.
+// 4. Code before Haiku (owner, 10 Dec 2026: "If we use a feature of Orca that waste token unnecessarily while we can use deterministic code, we USE
+//    CODE"; ../router/code-first.mjs): Orca's known notices are stripped, noise mail is dropped, a successful worker_done closes its item, a worker
+//    that stopped is retried in place, a top-level worker is released. Only what needs judgement reaches the dispatcher's path and the model.
 // Plain JSON Schema parameters (Pi validates any JSON Schema), so the file imports nothing outside node: and ../router.
 import { spawn, spawnSync } from "node:child_process"
-import { appendFileSync, existsSync, mkdirSync, watch } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, readFileSync, watch } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { createCodeFirst, fileStore } from "../router/code-first.mjs"
 import { postReplies, route, syncNeedsYou } from "../router/core.mjs"
 import { FRONT_DESK_TOOLS, createTools } from "../router/tools.mjs"
 
@@ -72,32 +76,13 @@ export function watchNeedsYou(log: (line: string) => void, sync = () => syncNeed
   return () => { clearInterval(safety); if (timer) clearTimeout(timer); for (const w of watchers) w.close() }
 }
 
-// A worker_done that succeeded closes every In-progress item of GOD's linked to that worker (god work opens one item per owner
-// request). Plain code, no model turn, so a finished request never sits open (owner, 9 Dec 2026: requests were started and forgotten).
-export function closeItemsOnDone(text: string, log: (line: string) => void, orca = orcaAsync) {
-  // one input can carry Orca's notes first and several mails: look at every "──── From: ... (worker_done) ────" block (sf, 9 Dec 2026:
-  // the first version read only the first 600 characters and missed a done that came after two Orca notes)
-  for (const block of text.split("──── From:").slice(1)) {
-    if (!/^[^\n]*\(worker_done\) ────/.test(block)) continue
-    const pay = block.match(/\[Payload: (\{.*?\})\]/s)
-    let p: any = {}
-    try { p = pay ? JSON.parse(pay[1]) : {} } catch { continue }
-    if (!p.dispatchId || p.outcome !== "succeeded") continue
-    const subject = (block.match(/\nSubject: ([^\n]*)/)?.[1] ?? "Worker reported done").slice(0, 200)
-    closeLinked(p, subject, log, orca)
-  }
-}
-
-function closeLinked(p: any, subject: string, log: (line: string) => void, orca: typeof orcaAsync) {
-  void (async () => {
-    const listed = await orca(["bot", "item", "list", "--bot", "GOD", "--link", `dispatch:${p.dispatchId}`, "--json"])
-    let items: any[] = []
-    try { items = JSON.parse(listed.stdout)?.result?.items ?? [] } catch {}
-    for (const it of items.filter((i) => i.status === "in_progress")) {
-      const r = await orca(["bot", "item", "done", String(it.number), "--note", `${subject} (${p.dispatchId})`])
-      log(JSON.stringify({ action: "item-done-on-worker-done", item: it.number, dispatch: p.dispatchId, ok: r.code === 0 }) + "\n")
-    }
-  })().catch((e) => log(JSON.stringify({ action: "item-done-failed", why: String(e).slice(0, 200) }) + "\n"))
+// The dispatches the old dispatcher's tasks own (task-links.json): their mail stays on the dispatcher's path (bin/dispatch event), never
+// taken over by code-first.mjs, until the dispatcher is deleted (ADR 0046 group 4).
+export function dispatcherOwns(id: string): boolean {
+  try {
+    const links = JSON.parse(readFileSync(join(HOME, "task-links.json"), "utf8"))
+    return Object.values(links).some((refs: any) => Array.isArray(refs) && refs.includes(`dispatch:${id}`))
+  } catch { return false }
 }
 
 // Pi loads this file for every session whose cwd is GOD's home (<home>/.pi/extensions), so a worker started there (god work's
@@ -113,7 +98,8 @@ export function workReason(tool: string, input: any, n: number): string {
   if (tool === "edit" || tool === "write") return "Changing files is doing the work."
   if (tool !== "bash") return n > 12 ? "That is a lot of looking for one message." : ""       // read, wiki
   const c = String(input.command ?? "")
-  if (/(^|[\s;&|(\/])god\s+(work|idea|sweep|status)\b/.test(c)) return ""
+  if (/(^|[\s;&|(\/])god\s+(work|sweep)\b/.test(c)) return "`god work` and `god sweep` are retired: start every job, many-project sweeps included, with the start_work tool."
+  if (/(^|[\s;&|(\/])god\s+(idea|status)\b/.test(c)) return ""
   const acts = /^\s*orca\s+(orchestration\s+(send|reply|worker-start|worker-stop|worker-release)|bot\s+item\s+(add|set|done|comment|link|cancel|reassign))\b/.test(c)
   if (n > 12 && !acts) return "That is a lot of looking for one message."
   if (/\bgit\s+(commit|push|merge|rebase|reset|checkout|switch|cherry-pick|am|apply|stash|revert|clean|worktree\s+add)\b/.test(c)) return "Changing a repo is doing the work."
@@ -141,15 +127,17 @@ const obj = (properties: Record<string, unknown>, required: string[] = []) => ({
 const args = (what: string) => ({ type: "array", items: { type: "string" }, description: what })
 
 const SCHEMAS: Record<string, [string, unknown]> = {
-  orca: ["Run the Orca CLI with an argument list: bot items, orchestration (send, check, worker-show, worker-read; workers start only through `god work` or `god idea`), terminal read/send, agent read, worktree ps, repo and host list... Multiline text: pass files [{flag:'--text-file', content}]. Not available: computer, worktree create (a worker's --worktree new-child makes one), automations create/run/edit.",
+  start_work: ["Start work, the only way you start any: one worker doing a whole job (a sweep over many projects, PRs or machines is one worker doing all of it). Pass `words` = his request exactly as he wrote it, `repo` = owner/repo (default the factory), `machine` = local, brother-vm or my-pc only when the job needs that machine (this Mac for his pages, UI, Chrome or a Mac path; the machine that holds a session he names; else leave it out and the least-loaded machine is picked). Code opens one item for the request, places a Sonnet worker, links it and records it; when the worker stops code retries it in place, and the item closes when it reports done.",
+    obj({ words: str("His request, his exact words"), repo: str("owner/repo, default ThangVuNguyenViet/software-factory"), machine: { type: "string", enum: ["local", "brother-vm", "my-pc"], description: "Only when the job needs that machine" }, title: str("Optional short title for the item") }, ["words"])],
+  orca: ["Run the Orca CLI with an argument list: bot items, orchestration (send, check, worker-show, worker-read; workers start only through start_work), terminal read/send, agent read, worktree ps, repo and host list... Multiline text: pass files [{flag:'--text-file', content}]. Not available: computer, worktree create (a worker's --worktree new-child makes one), automations create/run/edit.",
     obj({ args: args("Arguments after `orca`"), files: { type: "array", items: obj({ flag: { type: "string" }, content: { type: "string" } }, ["flag", "content"]) } }, ["args"])],
-  gh: ["Run the GitHub CLI with an argument list (no shell): issue, pr, run verbs, to read. A product idea is `god idea` (shell), never an issue you file here. gh api is not available.",
+  gh: ["Run the GitHub CLI with an argument list (no shell): issue, pr, run verbs, to read. A product idea is `god idea`, never an issue you file here. gh api is not available.",
     obj({ args: args("Arguments after `gh`") }, ["args"])],
   dispatch: ["Run the dispatcher (bin/dispatch, plain code) on GOD's state: status, sessions --open, route, file-change, state, doctor, pages, adopt, event (text in stdin) and the rest. Not available: approve, review-answer, tick, loop, launchd; --state and --config are fixed.",
     obj({ args: args("Verb and its arguments, e.g. [\"status\"]"), stdin: str("Text for `event` (one mail)") }, ["args"])],
-  shell: ["Run `~/.orca/bots/god/bin/god work|idea|status ...` (SOUL.md). Anything that needs looking into (logs, code, PRs, pages) is `god work`, not your own commands. Not available: merges, git push, the owner's gates, the dispatcher's tick or loop, rm -r.",
+  shell: ["Run `~/.orca/bots/god/bin/god idea|status ...` (SOUL.md). Anything that needs looking into (logs, code, PRs, pages) is start_work, not your own commands. Not available: merges, git push, the owner's gates, the dispatcher's tick or loop, rm -r.",
     obj({ command: str("The bash command") }, ["command"])],
-  relay_report: ["Post a worker's last report or question to the owner BYTE FOR BYTE (never re-type, summarise or shorten it). You choose only the dispatch and where it goes: item:<n> (item comment) or reply (the thread or chat that woke you). A question for the owner is never posted as options on an item: it goes to `god work` as 'build a one-question page for the owner: <question>' (owner, 4 Dec 2026; ADR 0046 round 2.4).",
+  relay_report: ["Post a worker's last report or question to the owner BYTE FOR BYTE (never re-type, summarise or shorten it). You choose only the dispatch and where it goes: item:<n> (item comment) or reply (the thread or chat that woke you). A question for the owner is never posted as options on an item: it goes to start_work as 'build a one-question page for the owner: <question>' (owner, 4 Dec 2026; ADR 0046 round 2.4).",
     obj({ dispatch: str("ctx_... of the worker that reported"), target: str("item:<n> or reply"), message_id: str("msg_... of the exact mail, if you have it") }, ["dispatch", "target"])],
   wiki: ["GOD's memory, a dated wiki (~/.orca/bots/god/wiki). read: index.md (default) or a page by name; read index first. add: one dated claim to a page (supersedes eNN when it replaces an older claim). Never write MEMORY.md.",
     obj({ action: { type: "string", enum: ["read", "add"] }, page: str("Page name without .md, default index"), text: str("add: the claim"), supersedes: str("add: the id it replaces, e.g. e012") })],
@@ -201,7 +189,7 @@ export default function (pi: any) {
   pi.on("tool_call", async (event: any) => {
     if (role === "worker") return
     const why = workReason(event.toolName, event.input ?? {}, ++calls)
-    if (why) return { block: true, reason: `${why} That is a worker's job: hand it over with \`god work "<his words>"\` (one job) or \`god sweep "<his words>"\` (many projects or machines).` }
+    if (why) return { block: true, reason: `${why} That is a worker's job: hand it over with the start_work tool (one worker, one job, a whole sweep included).` }
     if (event.toolName === "read" && !(event.input?.limit > 0 && event.input.limit <= 200)) event.input.limit = 200
   })
   pi.on("tool_result", async (event: any) => {
@@ -210,11 +198,18 @@ export default function (pi: any) {
     if (text.length > 6000) return { content: [{ type: "text", text: text.slice(0, 6000) + `\n[... ${text.length - 6000} more characters cut: a deeper look is a worker's job]` }] }
   })
 
+  const exec = (cmd: string, argv: string[], o: { stdin?: string } = {}) => withStdin(cmd, argv, HOME, o.stdin ?? "")
+  const codeFirst = createCodeFirst({ exec, store: fileStore(join(HOME, "code-state.json")), log: (o: unknown) => logLine(JSON.stringify(o) + "\n"), dispatcherOwns })
+  let resumed = false
   pi.on("input", async (event: { text: string }) => {
     if (role === "unknown") isWorkerBrief(event.text ?? "") ? becomeWorker() : (role = "god")
     if (role === "worker") return { action: "continue" }     // a worker's own mail is its own, never routed as GOD's
-    closeItemsOnDone(event.text ?? "", logLine)       // owner, 9 Dec 2026: a request's item closes when its worker reports done, in code
-    const result = route(event.text ?? "", dispatchSync)
+    if (!resumed) { resumed = true; codeFirst.resumePending() }
+    // owner, 10 Dec 2026, ADR 0046 group 1: what needs no judgement is decided in code here, before the dispatcher's path and the model
+    const first = await codeFirst.process(event.text ?? "")
+    if (first.handled) return { action: "handled" }
+    const text = first.text
+    const result = route(text, dispatchSync)
     if (result.replies?.length) await postReplies(result.replies, orcaAsync)    // sf#818: a task with no live worker hears which step holds it
     if (!result.handled && result.text) {
       // sf#655: the model gets only the mails the dispatcher left; the whole delivery's lines stay in router.log for "what happened"
@@ -222,7 +217,7 @@ export default function (pi: any) {
       appendFileSync(join(HOME, "router.log"), `${new Date().toISOString()} ${result.log}`)
       return { action: "transform", text: result.text }
     }
-    if (!result.handled) return { action: "continue" }
+    if (!result.handled) return first.changed ? { action: "transform", text } : { action: "continue" }
     // a handled mail leaves no model note: GOD answers "what happened" from this file (router_log)
     mkdirSync(HOME, { recursive: true })
     appendFileSync(join(HOME, "router.log"), `${new Date().toISOString()} ${result.log}`)
