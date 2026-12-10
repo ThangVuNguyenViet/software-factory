@@ -174,3 +174,6 @@ The minute check runs as its own launchd job, not inside GOD's chat processes, a
 - No Orca automations for routine work. Each run starts an agent.
 - Anything that reaches GOD's model and needs no judgement is handled in code in GOD's extension before the model sees it: a worker_done closes its item, a stopped or failed worker is restarted in place with --retry-of, and Orca notices that ask for no action are dropped.
 - A model runs only for the owner's words and for a worker's question that needs a decision.
+
+## Factory off (owner, 10 Dec 2026: "remove all")
+The owner paused GOD and switched the factory off: the token cost was too high ("we burn 43% of token in just 1 day"). Planning and review now happen in his own Mac session, and heavy work goes to VM workers. Nothing wakes workers. grill-with-ui is sunset; review pages and prototypes stay. Everything removed is saved in `~/Archive/factory-off-20261210/` (turn-on.sh puts it back), and the code as it was is tag `factory-on-20261210`.

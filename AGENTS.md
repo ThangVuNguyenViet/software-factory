@@ -1,22 +1,8 @@
 # AGENTS.md
 
-<!-- sdlc:begin (managed by software-factory bin/sdlc-sync; edit sdlc/merge-checks.json there, never here) -->
-## software-factory: how work runs here, and a green test pass to merge (owner, 2026-11-26, 2026-12-04)
+## How work runs here
 
-The flow, in order (owner, 2026-11-29; it is here because no agent reads `sdlc/WORKFLOW.md` in software-factory (`~/Workspace/software-factory/sdlc/WORKFLOW.md`) on its own; open that file only for detail):
-
-1. Research before inventing: reuse a fresh file in `docs/research/`, else a research worker (`research`, `peer-survey`, `ui-research` for big UI only); the grill page shows it in a research panel (sources with links, UI reference screens beside their questions) and each question cites its research.
-2. `/batch-grill-me` runs one design session on a grill-with-ui page: grill rounds, then Visualize (for screens a prototype built as if real inside the real app with `DESIGN.md`, `impeccable`, `design-os` and the design skills, passing design-os's ui gate and a three-width look; else a system or dataflow diagram), then a last round that shows the design doc. The task's primary thread runs it; the one Mac page server (localhost:8765, launchd `com.software-factory.pages`) serves the page and it opens in Google Chrome; Orca's own Needs-you item for the task links it (ADR 0046). At every gate and at worker_done the primary thread writes the issue's state comment with `bin/dispatch state` (decided in the owner's words, done, next; ADR 0023); a fresh session after a lost thread is briefed from the issue, those comments, the PR and git.
-3. The design doc is the spec (no separate `/to-spec`). Owner gate 2: Approve spec / Change / Hold in the last round; large work shows its `/to-tickets` breakdown there.
-4. Build with `/implement` (`/diagnosing-bugs` for a bug), `/tdd` where it can. Screen work loads `impeccable` and the repo's `DESIGN.md`. Code-heavy animation (rigs, procedural motion, canvas, CustomPainter, Rive, three.js) goes to a Fable worker (`roles.animation` in software-factory's `dispatcher.yaml`) with a goal brief written with `be-ambitious` (owner, 2026-12-06). The implementor does not review its own work.
-5. Every PR gets one review by a fresh Opus reviewer worker (owner, 2026-12-09, ADR 0046: "Opus review is a must, max 3 rounds"): the dispatcher starts it on the PR head once the implementor (Sonnet) reports the PR; it is never the implementor or its child, and the implementor does not review its own work.
-   The reviewer reads the spec and the diff, runs the tests and checks every flow the change touches (UI: drives the screens and the user flow with screenshots; else the workflow and data flow), with `sdlc/roles/review.md` in software-factory as its rubric, and posts a normal GitHub PR review: request changes listing the Must-Fix (back to the implementor, who fixes and pushes; the same reviewer reviews the new head) or approve. At most 3 rounds; after the third the merge gate opens with what is still open. A conflict fix gets no new review (owner, 2026-12-07).
-6. The reviewer's last step, after its approve or its third request changes: the review page for the PR's head with `/review-artifact`, in `~/review-staging/<repo>-pr-<n>/`, never in the repo or on GitHub. It has two parts (owner, 2026-12-04): Screens (the UI diff, only when the PR changes UI) and System (the workflow / dataflow graph, a click on a node shows its diff), plus the Must-Fix still open after a third round.
-   The reviewer records it with `bin/dispatch worker-done <owner/repo>#<n> --role review --pr <n> --review-page <path>` before it posts its review; the implementor names the PR in its own `bin/dispatch worker-done <owner/repo>#<n> --role build --pr <n>`.
-7. software-factory has no Merge gate: merge with `gh pr merge <n> --merge` after a green test pass (`python3 tests/run_all.py`, naming any failure that also fails on main), never a push to main. The merge never waits on the page.
-
-The merge checks only print what a PR lacks (a ticket for each `Not done` bullet and `STUB(...)`, and the test pass); nothing blocks a merge (owner, 2026-12-03). How this repository merges is in its own rules below.
-<!-- sdlc:end -->
+The factory is off (owner, 10 Dec 2026; turn-on: `~/Archive/factory-off-20261210/turn-on.sh`). Grill the plan in chat, implement, open a PR, and give the owner a review page made with `/review-artifact`. The owner decides the merge. The global `~/AGENTS.md` holds the rest.
 
 ## Work runs in Orca (owner, 2026-11-29)
 
@@ -24,7 +10,7 @@ The merge checks only print what a PR lacks (a ticket for each `Not done` bullet
 
 ## software-factory work never waits on the owner (owner, 2026-12-08)
 
-"Software factory work are the kind of low critical work, that should be auto do & done & merge ... As long as they SAVE ME TOKENS." For a dispatcher task in this repo (`dispatcher/selfrun.py`): the design session answers its own grill in one round, with no grill page and no `grill-ready`, writes the spec into the issue and runs `bin/dispatch approve <task> grill --by agent`; the prototype gate passes with the grill; the Opus reviewer still reviews every PR (ADR 0046, at most 3 rounds); the build records no review page; the dispatcher records `approved:merge` itself and merges once the head is verified and no check is red or pending. A moved, unverified head or a red check still stops the merge. Every other repo keeps the owner's gates. Tested in `tests/test_dispatch_selfrun.py`.
+"Software factory work are the kind of low critical work, that should be auto do & done & merge ... As long as they SAVE ME TOKENS." For a dispatcher task in this repo (`dispatcher/selfrun.py`): the design session answers its own grill in one round, with no grill page and no `grill-ready`, writes the spec into the issue and runs `bin/dispatch approve <task> grill --by agent`; the prototype gate passes with the grill; critic-decide still runs once per head; the build records no review page; the dispatcher records `approved:merge` itself and merges once the head is verified and no check is red or pending. A moved, unverified head or a red check still stops the merge. Every other repo keeps the owner's gates. Tested in `tests/test_dispatch_selfrun.py`.
 
 ## software-factory merges with `gh pr merge`, never a push to main (owner, 2026-12-03; was local merge, 2026-11-26)
 
