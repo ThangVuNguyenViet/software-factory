@@ -1,22 +1,8 @@
 # AGENTS.md
 
-<!-- sdlc:begin (managed by software-factory bin/sdlc-sync; edit sdlc/merge-checks.json there, never here) -->
-## software-factory: how work runs here, and a green test pass to merge (owner, 2026-11-26, 2026-12-04)
+## How work runs here
 
-The flow, in order (owner, 2026-11-29; it is here because no agent reads `sdlc/WORKFLOW.md` in software-factory (`~/Workspace/software-factory/sdlc/WORKFLOW.md`) on its own; open that file only for detail):
-
-1. Research before inventing: reuse a fresh file in `docs/research/`, else a research worker (`research`, `peer-survey`, `ui-research` for big UI only); the grill page shows it in a research panel (sources with links, UI reference screens beside their questions) and each question cites its research.
-2. `/batch-grill-me` runs one design session on a grill-with-ui page: grill rounds, then Visualize (for screens a prototype built as if real inside the real app with `DESIGN.md`, `impeccable`, `design-os` and the design skills, passing design-os's ui gate and a three-width look; else a system or dataflow diagram), then a last round that shows the design doc. The task's primary thread runs it; the one Mac page server (localhost:8765, launchd `com.software-factory.pages`) serves the page and it opens in Google Chrome; Orca's own Needs-you item for the task links it (ADR 0046). At every gate and at worker_done the primary thread writes the issue's state comment with `bin/dispatch state` (decided in the owner's words, done, next; ADR 0023); a fresh session after a lost thread is briefed from the issue, those comments, the PR and git.
-3. The design doc is the spec (no separate `/to-spec`). Owner gate 2: Approve spec / Change / Hold in the last round; large work shows its `/to-tickets` breakdown there.
-4. Build with `/implement` (`/diagnosing-bugs` for a bug), `/tdd` where it can. Screen work loads `impeccable` and the repo's `DESIGN.md`. Code-heavy animation (rigs, procedural motion, canvas, CustomPainter, Rive, three.js) goes to a Fable worker (`roles.animation` in software-factory's `dispatcher.yaml`) with a goal brief written with `be-ambitious` (owner, 2026-12-06). The implementor does not review its own work.
-5. Critic or not, the implementor decides (owner, 2026-12-04): once the PR is pushed, judge your own diff by size and risk and run `~/Workspace/software-factory/bin/critic-decide --pr <owner/repo>#<n> --decision big|small --why "<size and risk>" --implementor-dispatch <your ctx>` (`--ui` when screens change).
-   Big starts one fresh `code-reviewer` for that PR head, in its own worktree from the PR branch, reporting to you; small starts none. One critic per PR whatever its heads (a conflict fix gets none; owner, 2026-12-07), one round: when it reports, run `node ~/.orca/bots/god/bin/review-gate.mjs verify --manifest <its review-manifest.json>`, fix its Must-Fix yourself and push, then run `critic-decide --pr <owner/repo>#<n> --fix-of <the head it read>`: when the fix touches a screen, tenant access or money it starts one second and last critic that reads only the fix diff (owner, 2026-12-06); any other fix gets none.
-6. The implementor's last step: the review page for the PR's head with `/review-artifact`, in `~/review-staging/<repo>-pr-<n>/`, never in the repo or on GitHub. It has two parts and nothing else (owner, 2026-12-04): Screens (the UI diff, only when the PR changes UI) and System (the workflow / dataflow graph, a click on a node shows its diff).
-   The verdict, the head SHA and the review state go in `worker_done`, not on the page. Name the page's path in `worker_done` and in the PR description's Review page line, with the head commit, and record both with `bin/dispatch worker-done <owner/repo>#<n> --role build --pr <n> --review-page <path>`.
-7. software-factory has no Merge gate: merge with `gh pr merge <n> --merge` after a green test pass (`python3 tests/run_all.py`, naming any failure that also fails on main), never a push to main. The merge never waits on the page.
-
-The merge checks only print what a PR lacks (a ticket for each `Not done` bullet and `STUB(...)`, and the test pass); nothing blocks a merge (owner, 2026-12-03). How this repository merges is in its own rules below.
-<!-- sdlc:end -->
+The factory is off (owner, 10 Dec 2026; turn-on: `~/Archive/factory-off-20261210/turn-on.sh`). Grill the plan in chat, implement, open a PR, and give the owner a review page made with `/review-artifact`. The owner decides the merge. The global `~/AGENTS.md` holds the rest.
 
 ## Work runs in Orca (owner, 2026-11-29)
 
