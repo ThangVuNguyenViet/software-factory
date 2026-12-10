@@ -22,8 +22,8 @@ function setup(messages = [], { out = 'ok' } = {}) {
 const fileArg = (args, flag) => readFileSync(args[args.indexOf(flag) + 1], 'utf8')
 const REPORT = 'Done.\n  - kept   two spaces\n\t- tab, `ticks`, "quotes", ünïcødé ✓\n\n> not my quote\n'
 
-test('seven front desk tools, with a shell for checks (owner, 7 Dec 2026)', () => {
-  assert.deepEqual(FRONT_DESK_TOOLS, ['orca', 'gh', 'dispatch', 'shell', 'relay_report', 'wiki', 'router_log'])
+test('GOD is given its wiki and start_work, its one way to start work (owner, 9 and 10 Dec 2026)', () => {
+  assert.deepEqual(FRONT_DESK_TOOLS, ['wiki', 'start_work'])
 })
 
 test('nothing GOD is asked to do is refused (owner, 7 Dec 2026): only dispatch stays on GOD\'s own state and config', () => {

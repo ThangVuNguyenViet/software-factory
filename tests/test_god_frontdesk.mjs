@@ -47,6 +47,7 @@ function fakePi() {
   return pi
 }
 
+fakeOrca({})      // no test talks to this machine's real Orca
 let n = 0
 async function load(home, env = {}) {
   Object.assign(process.env, env)
@@ -65,26 +66,26 @@ async function input(pi, text) {
   return 'continue'
 }
 
-test('every tool named in the installed settings.json is registered, and no old router tool is', async () => {
+// What Pi is given (ADR 0046): its own read and bash, GOD's wiki and start_work. The old front-desk tools (orca, gh, dispatch, shell, relay_report,
+// router_log) stay in tools.mjs, tested in test_god_tools.mjs, but are not registered.
+const ACTIVE = ['read', 'bash', 'wiki', 'start_work']
+
+test('the front desk registers wiki and start_work, pins the active tools, and no old router tool is back', async () => {
   const home = install()
   const settings = JSON.parse(readFileSync(join(home, '.pi/settings.json'), 'utf8'))
   const pi = await load(home, { DISPATCH_STATE: home })
-  for (const name of settings.defaultTools) {
-    const t = pi.tools.get(name)
-    assert.ok(t, `${name} is in defaultTools but not registered`)
-    assert.equal(t.parameters.type, 'object', `${name} parameters are a JSON Schema object`)
+  assert.deepEqual([...pi.tools.keys()].sort(), ['start_work', 'wiki'])
+  for (const t of pi.tools.values()) {
+    assert.equal(t.parameters.type, 'object', `${t.name} parameters are a JSON Schema object`)
     assert.ok(t.description.length > 20)
     assert.equal(typeof t.execute, 'function')
   }
-  assert.deepEqual([...pi.tools.keys()].sort(), [...settings.defaultTools].sort())
-  for (const old of OLD_TOOLS) {
-    assert.ok(!pi.tools.has(old), `${old} must be gone`)
-    assert.ok(!settings.defaultTools.includes(old))
-  }
+  assert.deepEqual(pi.tools.get('start_work').parameters.required, ['words'])
+  for (const old of OLD_TOOLS) assert.ok(!pi.tools.has(old), `${old} must be gone`)
   assert.equal(settings.defaultModel, 'claude-haiku-5-5')
   assert.equal(settings.defaultThinkingLevel, 'medium')   // owner, 7 Dec 2026: Haiku at medium
   for (const fn of pi.handlers.session_start ?? []) await fn({}, {})
-  assert.deepEqual(pi.active, settings.defaultTools)
+  assert.deepEqual(pi.active, ACTIVE)
 })
 
 test('a worker_done mail is handled by bin/dispatch event with no model turn', async () => {
@@ -119,37 +120,6 @@ test("the owner's own words reach the model and run nothing", async () => {
   assert.equal(f.read().length, 0)
 })
 
-test('the dispatch tool runs only the front-desk verbs, with the bot home as state', async () => {
-  const home = install()
-  const f = fakeFactory('{"tasks": []}')
-  const pi = await load(home, { SOFTWARE_FACTORY: f.sf, DISPATCH_STATE: home, DISPATCH_PYTHON: 'python3' })
-  const run = (params) => pi.tools.get('dispatch').execute('id', params).then((r) => JSON.parse(r.content[0].text))
-  const ok = await run({ args: ['status'] })
-  assert.equal(ok.code, 0)
-  assert.match(ok.stdout, /tasks/)
-  assert.deepEqual(f.read()[0].argv, ['--state', home, 'status'])
-  for (const bad of [['tick'], ['approve', 'o/r#1', 'merge', '--answer', 'x'], ['review-answer', 'o/r#1'], ['status', '--state', '/tmp'], ['--config', 'x', 'status'], []]) {
-    const r = await run({ args: bad })
-    assert.equal(r.status, 'denied', `${bad.join(' ')} must be denied`)
-  }
-  assert.equal(f.read().length, 1)
-  const ev = await run({ args: ['event'], stdin: 'From: w (worker_done)' })
-  assert.equal(ev.code, 0)
-  assert.equal(f.read()[1].stdin, 'From: w (worker_done)')
-})
-
-test('the orca and gh tools keep their deny-lists: GUI control, bare worktrees and gh api', async () => {
-  const home = install()
-  const pi = await load(home, { DISPATCH_STATE: home })
-  const call = (name, args) => pi.tools.get(name).execute('id', { args }).then((r) => JSON.parse(r.content[0].text))
-  for (const bad of [['computer', 'click'], ['worktree', 'create']]) {
-    const r = await call('orca', bad)
-    assert.equal(r.status, 'denied')
-  }
-  assert.equal((await call('gh', ['api', 'repos/x'])).status, 'denied')
-  assert.equal(pi.execs.length, 0)
-})
-
 test('the wiki tool reads index.md and pages inside the wiki only', async () => {
   const home = install()
   mkdirSync(join(home, 'wiki'))
@@ -162,12 +132,91 @@ test('the wiki tool reads index.md and pages inside the wiki only', async () => 
   assert.equal((await call({ action: 'read', page: '../MEMORY' })).status, 'denied')
 })
 
-test('router_log shows the last lines the router wrote', async () => {
+// ADR 0046 group 1, through the installed extension: a fake `orca` on PATH answers like Orca and logs its argv; the real code runs the rest.
+function fakeOrca(items = {}) {
+  const bin = mkdtempSync(join(tmpdir(), 'bin-'))
+  const log = join(bin, 'orca.log')
+  writeFileSync(join(bin, 'orca'), `#!/usr/bin/env python3
+import json, sys
+a = sys.argv[1:]
+open(${JSON.stringify(log)}, 'a').write(json.dumps(a) + '\\n')
+items = ${JSON.stringify(items)}
+if a[:3] == ['bot', 'item', 'list']:
+    print(json.dumps({'result': {'items': items.get(a[a.index('--link') + 1], [])}}))
+else:
+    print('{}')
+`)
+  chmodSync(join(bin, 'orca'), 0o755)
+  Object.assign(process.env, { PATH: `${bin}:${process.env.PATH}` })
+  return { calls: () => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []) }
+}
+const RULE = '─'.repeat(60)
+const NOTICE = "[Orca: Item 498 is In progress but nothing is running for it: start the work, set Waiting with what wakes you, or set Needs you. If an agent already running in a terminal is doing it, hand it over with `worker-start --terminal <handle> --item 498 --spec '...'` so it counts.]"
+const DONE = `──── From: STRUCTWORKER_C825 (structworker_c825) (worker_done) ────\nSubject: probe done\nRan it.\n[Payload: {"taskId":"task_1","dispatchId":"ctx_c9","outcome":"succeeded"}]\n${RULE}\n\n[Agent mail. Status never wakes: x]`
+
+async function run(pi, text) {
+  for (const fn of pi.handlers.input ?? []) {
+    const r = await fn({ text, source: 'rpc' }, {})
+    if (r) return r
+  }
+  return { action: 'continue' }
+}
+
+test('an input of Orca notices only is handled: no dispatcher call, no model turn', async () => {
   const home = install()
-  writeFileSync(join(home, 'router.log'), Array.from({ length: 50 }, (_, i) => `line ${i}`).join('\n') + '\n')
+  const f = fakeFactory()
+  const pi = await load(home, { SOFTWARE_FACTORY: f.sf, DISPATCH_STATE: home, DISPATCH_PYTHON: 'python3' })
+  assert.deepEqual(await run(pi, NOTICE), { action: 'handled' })
+  assert.equal(f.read().length, 0)
+  assert.match(readFileSync(join(home, 'router.log'), 'utf8'), /notices-stripped.*in-progress-nothing-running/)
+})
+
+test("the owner's words reach the model without the notice in front of them", async () => {
+  const home = install()
   const pi = await load(home, { DISPATCH_STATE: home })
-  const r = JSON.parse((await pi.tools.get('router_log').execute('id', { lines: 3 })).content[0].text)
-  assert.deepEqual(r.text.trim().split('\n'), ['line 47', 'line 48', 'line 49'])
+  assert.deepEqual(await run(pi, `${NOTICE}\n\nmerge #12`), { action: 'transform', text: 'merge #12' })
+  assert.deepEqual(await run(pi, 'merge #12'), { action: 'continue' })
+})
+
+test('a successful worker_done of a worker linked to an In-progress item closes the item and never reaches the dispatcher or the model', async () => {
+  const home = install()
+  const o = fakeOrca({ 'dispatch:ctx_c9': [{ number: 493, status: 'in_progress' }] })
+  const f = fakeFactory()
+  const pi = await load(home, { SOFTWARE_FACTORY: f.sf, DISPATCH_STATE: home, DISPATCH_PYTHON: 'python3' })
+  assert.deepEqual(await run(pi, DONE), { action: 'handled' })
+  assert.deepEqual(o.calls().map((c) => c.slice(0, 3).join(' ')).slice(0, 2), ['bot item list', 'bot item done'])
+  assert.deepEqual(o.calls()[1].slice(0, 4), ['bot', 'item', 'done', '493'])
+  assert.equal(f.read().length, 0, 'bin/dispatch event was not run')
+  assert.match(readFileSync(join(home, 'router.log'), 'utf8'), /item-done-on-worker-done.*493.*"ok":true/)
+})
+
+test('a worker_done that is not linked to an item of GOD\'s still goes the old way, to bin/dispatch event', async () => {
+  const home = install()
+  fakeOrca({})
+  const f = fakeFactory()
+  const pi = await load(home, { SOFTWARE_FACTORY: f.sf, DISPATCH_STATE: home, DISPATCH_PYTHON: 'python3' })
+  assert.deepEqual(await run(pi, DONE), { action: 'handled' })     // handled by the dispatcher's event, as before
+  assert.deepEqual(f.read().map((c) => c.argv.at(-1)), ['event'])
+})
+
+test('a worker started by the dispatcher is not taken over: its worker_done reaches the dispatcher even with an item linked', async () => {
+  const home = install()
+  writeFileSync(join(home, 'task-links.json'), JSON.stringify({ 'o/r#1': ['dispatch:ctx_c9'] }))
+  const o = fakeOrca({ 'dispatch:ctx_c9': [{ number: 493, status: 'in_progress' }] })
+  const f = fakeFactory()
+  const pi = await load(home, { SOFTWARE_FACTORY: f.sf, DISPATCH_STATE: home, DISPATCH_PYTHON: 'python3' })
+  await run(pi, DONE)
+  assert.equal(o.calls().filter((c) => c[2] === 'done').length, 0)
+  assert.deepEqual(f.read().map((c) => c.argv.at(-1)), ['event'])
+})
+
+test('the work guard refuses god work and god sweep and points at start_work, and still allows god idea and status', async () => {
+  const home = install()
+  const pi = await load(home, { DISPATCH_STATE: home })
+  await run(pi, 'hello')
+  const call = async (command) => { for (const fn of pi.handlers.tool_call ?? []) { const r = await fn({ toolName: 'bash', input: { command } }, {}); if (r?.block) return r } return null }
+  for (const c of ['~/.orca/bots/god/bin/god work "fix it"', 'god sweep "all"']) assert.match((await call(c)).reason, /start_work/)
+  for (const c of ['~/.orca/bots/god/bin/god idea "x" --repo a/b', 'god status']) assert.equal(await call(c), null)
 })
 
 // The same check through Pi itself, when its SDK is installed (the Mac): Pi reads <home>/.pi/settings.json and loads
@@ -188,7 +237,7 @@ test('real Pi loads the installed front desk and handles worker_done with no mod
   try {
     await session.bindExtensions({})   // session_start, as the CLI fires it
     const settings = JSON.parse(readFileSync(join(home, '.pi/settings.json'), 'utf8'))
-    assert.deepEqual(session.getActiveToolNames(), settings.defaultTools)
+    assert.deepEqual(session.getActiveToolNames(), ACTIVE)
     await session.prompt('──── From: w (worker_done) ────\nctx_abcdef123456\nDone')
     assert.equal(session.messages.length, 0, 'no user message and no model turn')
     assert.deepEqual(f.read().map((c) => c.argv.at(-1)), ['event'])

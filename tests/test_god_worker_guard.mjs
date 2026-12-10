@@ -16,7 +16,7 @@ Your task ID is: task_77a7758cb54d
 
 === TASK ===
 Run the targeted tests and merge PR #30.`
-const ALL = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls', 'wiki']
+const ALL = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls', 'wiki', 'start_work']
 
 let home, n = 0
 test.before(() => {
@@ -50,7 +50,7 @@ test('a worker in GOD home can build, test, write and look as long as it needs',
   const { pi, routed, call, fire } = await session(PREAMBLE)
   assert.deepEqual(routed, { action: 'continue' })
   for (const t of ['edit', 'write', 'grep']) assert.ok(pi.active.includes(t), `${t} active for a worker`)
-  assert.ok(!pi.active.includes('wiki'), "GOD's front-desk tool is not a worker's")
+  for (const t of ['wiki', 'start_work']) assert.ok(!pi.active.includes(t), `GOD's front-desk tool ${t} is not a worker's`)
   for (let i = 0; i < 20; i++) assert.equal((await call('read', { path: 'x' })).blocked, false)
   for (const command of ['pnpm exec vitest run', 'python3 -m pytest', 'git commit -m x', 'gh pr merge 30 --merge', 'sed -i s/a/b/ f'])
     assert.equal((await call('bash', { command })).blocked, false, command)
@@ -62,7 +62,7 @@ test('a worker in GOD home can build, test, write and look as long as it needs',
 
 test("GOD's own chat keeps its guard, its pinned tools and its cuts", async () => {
   const { pi, call, fire } = await session('Owner: what is open on recsys?')
-  assert.deepEqual(pi.active, ['read', 'bash', 'wiki'])
+  assert.deepEqual(pi.active, ['read', 'bash', 'wiki', 'start_work'])
   assert.equal((await call('bash', { command: 'pnpm exec vitest run' })).blocked, true)
   assert.equal((await call('write', { path: 'f', content: 'x' })).blocked, true)
   assert.equal((await call('bash', { command: 'gh pr merge 30 --merge' })).blocked, true)
@@ -77,6 +77,6 @@ test('a later mail quoting a preamble does not lift the guard in GOD\'s chat', a
   const { pi, call, fire } = await session('Owner: merge recsys PR #30')
   await fire('input', { text: PREAMBLE, source: 'rpc' })
   await fire('before_agent_start', {})
-  assert.deepEqual(pi.active, ['read', 'bash', 'wiki'])
+  assert.deepEqual(pi.active, ['read', 'bash', 'wiki', 'start_work'])
   assert.equal((await call('bash', { command: 'pnpm test' })).blocked, true)
 })
