@@ -69,6 +69,7 @@ class ReviewLoop(Dispatch):
         self.assertIn(('move', 'build'), [(a['action'], a.get('to')) for a in self.actions(back)], back.stdout + back.stderr)
         [told] = self.sends_to(BUILD)
         self.assertIn('requested changes on PR #12', told)
+        self.worker(reviewer, state='succeeded', stage='settled', liveness='exited', finishedAt=1)    # its round-1 turn ended long ago
         done = self.push(HEAD2, OTHER)
         self.assertEqual(done.returncode, 0, done.stderr)
         tick = self.run_cli('tick')

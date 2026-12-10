@@ -855,7 +855,7 @@ def choose(task: Task, ref: WorkerRef, st: Status, now: float, warm_minutes: int
     """'resume' or 'fresh'. The primary thread is always resumed, warm or cold, and replaced only when Orca says it is gone (ADR 0019;
     owner, 5 Dec 2026: "a bunch of sessions" per task came from the old 1 h / 50k rule still applied to it). The fresh session is briefed
     from the issue, its state comments, the PR and git (ADR 0023). Other workers keep the warm rule of ADR 0014."""
-    if ref in (task.primary, task.design, task.implementor):
+    if ref in (task.primary, task.design, task.implementor, task.reviewer):     # ADR 0046: the same reviewer reviews each new head
         return 'fresh' if st.stage == 'gone' else 'resume'
     if warm(st, now, warm_minutes, small_tokens):
         return 'resume'
