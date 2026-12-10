@@ -242,7 +242,7 @@ class Answer(Dispatch):
         tick = self.run_cli('tick')
         self.assertEqual([a['action'] for a in self.actions(tick)], ['wait'], tick.stderr)   # the note was this round's message
         self.assertEqual(len(self.calls('orca', 'orchestration', 'send')), 1)
-        self.critic_decided()
+        self.reviewed()
         self.evidenced()
         self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', self.built_page())
         again = self.run_cli('tick')

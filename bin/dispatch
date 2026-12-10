@@ -19,12 +19,12 @@
   dispatch approve <owner/repo#n> <gate> --answer TEXT [--by W] record the owner's answer: label approved:<gate> plus the answer comment
   dispatch grill-ready <owner/repo#n> --url URL --session DIR  the grill page is up: refused unless DIR/state.json has a final "Approve spec" round (every task is grilled,
                                                                a small one in one round, ADR 0013); then a tick runs at once and opens the grill page
-  dispatch verify-failed <owner/repo#n> --why TEXT            the verifier found a problem: the task goes back to build (the on_fail edge); after max_rework
-                                                               returns (failed verifies and Send backs, dispatcher.yaml) it stops with needs:owner and one ask page
+  dispatch verify-failed <owner/repo#n> --why TEXT            verify found a problem outside the review (test evidence): the task goes back to build (the on_fail
+                                                               edge); after max_rework returns (these and Send backs) it stops with needs:owner and one ask page
   dispatch worker-done <owner/repo#n> --role R [--pr N] [--review-page PATH] [--machine <name from dispatcher.yaml>]
-                                                               record a worker's worker_done: the role is done, its PR and review page are kept; refused for a build
-                                                               with a non-docs PR whose page is not index.html built by bin/ship review-page ("Review: none" means
-                                                               no critic, never no page); then a tick runs at once (so do grill-ready and approve; poll stays the truth)
+                                                               record a worker's worker_done: the role is done, its PR and review page are kept; refused for the
+                                                               reviewer (--role review) of a non-docs PR whose page is not index.html built by bin/ship review-page;
+                                                               then a tick runs at once (so do grill-ready and approve; poll stays the truth)
   dispatch state <owner/repo#n> --at GATE --decided T --done T --next T [--notes T]
                                                                the primary thread's state comment on the issue (ADR 0023): at every gate and at worker_done;
                                                                a fresh session after a lost primary thread is briefed from it, the PR and git
@@ -41,7 +41,7 @@
   dispatch doctor [--config F]                                 validate dispatcher.yaml; report `sync:` paths, sf-install drift and, per machine, reachable / tools / auth / repos (exit 1)
   dispatch worker-done <task> --role prototype --preview URL  the prototype step's page; the owner gets it in Chrome with Go / Change
   dispatch test-evidence <task> [--repo-dir D] [--base REF]    the PR's declared evidence checked from git: each Red test failed at its own commit for the behaviour and
-                                                               passes at the head, assertion-free tests, static flags and mutation facts for the critic; writes red.json for the page
+                                                               passes at the head, assertion-free tests, static flags and mutation facts for the reviewer; writes red.json for the page
   dispatch design-check <task> --evidence DIR [--repo-dir D]   a UI PR's design check: design-os-designer's evidence folder (manifest, look-sheet.png
                                                                at three widths), validate.mjs (the ui gate) run now; worker-done refuses a UI PR without it
   dispatch session "<owner request>" [--repo R] [--machine M]   GOD's walkthroughs, deep dives and research: one worker in the caller's (GOD's chat) Run,
@@ -54,7 +54,7 @@
   dispatch dream [--pending|--brief|--done]                    the nightly "GOD dream" automation: --pending is its precheck (exit 0 only on new owner
                                                                feedback), --brief its prompt, --done stamps the run (dispatcher/feedback.py)
   dispatch should-fix <task> [--pr N] (--manifest F | --item "P2 | what | where" ...)
-                                                               the critic's Should-Fix list goes on the issue (#664; filing them after the merge
+                                                               the reviewer's Should-Fix list goes on the issue (#664; filing them after the merge
                                                                is frozen by ADR 0046)
   dispatch bench freeze|run|compare [--base REF] [--head REF] [--at REF] [--task T]
                                                                replay benchmarks (#661): the fixed past decisions in benchmarks/replay.jsonl asked
@@ -281,7 +281,7 @@ def tick(config, state: Path) -> int:
         try:
             code |= tick_task(task, config, state, tasks, rows)
             said = TASK_ACTIONS.get(task.id, [])
-            # a wait on something outside the task (a machine to free up, a critic decision in a file) is never quiet
+            # a wait on something outside the task (a machine to free up, a review on the PR) is never quiet
             quiet = bool(said) and all(a in gate.QUIET and not w.startswith(('held', 'verify waits', UNKNOWN_WAIT, merge.TURN_WAIT)) for a, w in said)
             kept[task.id] = {'fp': fp, 'quiet': quiet, 'waiting': WAITING[waiting_before:]}
         except (ledger.GhError, workers.OrcaError, ledger.GateRefused, merge.MergeError, pages.PageError, focus.FocusError) as err:
@@ -1165,20 +1165,19 @@ def self_merge(task, config):
     return task
 
 def change_kind(task) -> str:
-    """The PR's kind of change for earned autonomy (dispatcher/trust.py), from its files; risky = the critic size guide's risky paths."""
+    """The PR's kind of change for earned autonomy (dispatcher/trust.py), from its files; risky = dispatcher.yaml's risky paths."""
     files = [f.get('path', f) if isinstance(f, dict) else f for f in (prs.facts(task.repo, task.artifacts['pr']).get('files', []) if task.artifacts.get('pr') else [])]
-    globs = (_raw_config().get('critic') or {}).get('risky') or []
+    globs = _raw_config().get('risky') or []
     risky = any(ui.matches(f, globs) for f in files)
     return trust.kind_of(files, [f for f in (task.artifacts.get('ui-files') or '').split(',') if f], risky), files
 
 
 def trusted_merge(task, config, state: Path):
-    """Earned autonomy: a PR of a kind the owner said to skip merges after CI and a passing critic decision, without the review page.
+    """Earned autonomy: a PR of a kind the owner said to skip merges after CI and the reviewer's approval, without the review page.
     Returns the task with approved:merge recorded, or unchanged."""
     if task.step != 'merge-gate' or 'merge' in task.approvals or not task.artifacts.get('pr') or dryrun.active():
         return task
-    passed = task.critic == 'small' or (task.patch and task.artifacts.get('verified-patch') == task.patch)
-    if not passed:
+    if steps.verdict(task) != 'approve':
         return task
     kind, _ = change_kind(task)
     if not trust.skips(state, task.repo, kind) or not ci_green(task):
@@ -1187,7 +1186,7 @@ def trusted_merge(task, config, state: Path):
                                   'trust', config)
     askpage.create(state, f'unreviewed:{task.id}', 'unreviewed', f'Merged without review: {fmt.clip(task.title, 90)}',
                    askpage.options_of(['Keep | it stays merged', 'Revert | opens a revert PR (gh pr revert)']),
-                   f'A {kind} PR in {task.repo}, merged after CI and a passing critic decision because you said to skip the review page for '
+                   f'A {kind} PR in {task.repo}, merged after CI and the reviewer approving it because you said to skip the review page for '
                    f'this kind. It is listed here for a day.', task.id, task.title, issue_links(task), 0, True,
                    extra={'pr': str(task.artifacts['pr']), 'repo': task.repo, 'until': time.time() + 24 * 3600})
     say(task, 'trusted-merge', kind=kind)
@@ -1227,12 +1226,12 @@ def bench_cmd(config, state: Path, args) -> int:
 
 
 def read_pr(task):
-    """At verify and merge-gate, read the PR the worker reported: head, files, patch-id and the critic-decide record."""
+    """At verify and merge-gate: the PR's head, files, patch-id and review verdicts (ADR 0046); the head's verdict is kept with its patch."""
     if task.step not in ('verify', 'merge-gate') or not task.artifacts.get('pr'):
         return task
     # the fast tick runs every minute: a task that only waits (the owner's merge, a verifier) reads its PR again at most every PR_TTL
     # seconds (GitHub use stays under about 1,500 calls an hour, #605); an approved merge and a new page are read at once
-    key = (task.repo, task.artifacts['pr'], task.step, task.artifacts.get('review-page'), 'merge' in task.approvals, task.critic)
+    key = (task.repo, task.artifacts['pr'], task.step, task.artifacts.get('review-page'), 'merge' in task.approvals)
     hit = PR_CACHE.get(task.id)
     if hit and hit[0] == key and time.time() - hit[1] < PR_TTL and 'merge' not in task.approvals:
         return replace(task, **hit[2])
@@ -1240,10 +1239,12 @@ def read_pr(task):
     head = got.get('headRefOid')
     task = note_ui_files(task, got.get('files', []))
     read = dict(head=head, docs_only=prs.docs_only(got.get('files', [])), sdlc=sdlcsync.changed(got.get('files', [])), patch=prs.patch_id(task.repo, task.artifacts['pr']),
-                critic=prs.decision(f'{task.repo}#{task.artifacts["pr"]}', head, task.machine))
-    if read['critic'] is not None or task.step == 'merge-gate':     # verify waits for critic-decide: never cache that wait
+                reviews=prs.verdicts(task.repo, task.artifacts['pr']))
+    if task.step == 'merge-gate':     # verify waits on the reviewer's verdict: never cache that wait
         PR_CACHE[task.id] = (key, time.time(), read)
-    return replace(task, **read)
+    task, said = replace(task, **read), f'{read["patch"]} {next((v for c, v in reversed(read["reviews"]) if c == head), "")}'
+    keep = not said.endswith(' ') and read['patch'] and task.artifacts.get('review-verdict') != said and not dryrun.active()
+    return ledger.record_artifacts(task, {'review-verdict': said}) if keep else task
 
 
 PR_CACHE = {}       # task id -> (what was read for, when, the fields read from the PR)
@@ -1521,8 +1522,8 @@ def send_back(config, state: Path, task, note: str):
     step = config.step('merge-gate' if updating_with_main(task) else task.step)     # from the held page: the merge gate's rework edge
     body = state / 'bounced' / f'{task.repo.replace("/", "__")}-{task.number}-sendback.md'
     body.parent.mkdir(parents=True, exist_ok=True)
-    body.write_text(note.strip() + '\n\n' + workers.with_task_id(task, 'Fix it on the same PR, rebuild the review page for the new head, '
-                                                                    'then run worker-done again.\n'))
+    body.write_text(note.strip() + '\n\n' + workers.with_task_id(task, 'Fix it on the same PR and push, then run worker-done again; '
+                                                                    'the reviewer reviews the new head and rebuilds the review page.\n'))
     task, god = deliver(primary_ref(task), task, f'Sent back: {task.title}', body)
     ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'Owner answered "Send back":\n\n> {note.strip()}')
     sent = thread_file(state, task)     # the comments went with this note; the next head's page starts a fresh thread
@@ -1744,8 +1745,8 @@ def replace_worker(task, old, step, config, state, why: str, cold: bool = True):
 
 def live_twin(task, role: str, step: str):
     """The lock for a start that makes a new Orca Task: a recorded live worker of this role and step (a retry is locked by Orca itself).
-    A verifier is one per PR head (ADR 0005): not locked. Orca cannot say: treated as live."""
-    for ref in task.workers if role != 'verifier' else ():
+    The PR's reviewer is one per PR too (ADR 0046). Orca cannot say: treated as live."""
+    for ref in task.workers:
         if ref.dispatch != ledger.PENDING and (ref.role, ref.step) == (role, step) and not ref.done:
             try:
                 if workers.status_or_gone(ref).live:
@@ -2016,7 +2017,7 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
             if where == place.HOLD:
                 say(task, 'wait', why='held: no machine open (spawn gate: RAM, CPU or disk, or unreachable); starts on the next tick with room')
                 return 0
-            task, ref = start_pending(task, act.role, act.step, where, config, state, task.patch if act.role == 'verifier' else None)
+            task, ref = start_pending(task, act.role, act.step, where, config, state, task.head if act.role == 'review' else None)
             if not task.machine:                # the first worker start fixes the task's machine (the primary thread lives there)
                 task = ledger.set_machine(task, where)
             for i, t in enumerate(tasks):
@@ -2322,7 +2323,7 @@ def test_evidence(config, task, args) -> int:
 
 
 def should_fix(task, args) -> int:
-    """#664: the critic's Should-Fix list goes on the issue now; the dispatcher files each as an issue after the merge."""
+    """#664: the reviewer's Should-Fix list goes on the issue now; the dispatcher files each as an issue after the merge."""
     try:
         items = shouldfix.from_manifest(args.manifest) if args.manifest else []
         items += [shouldfix.parse_item(x) for x in args.item]
@@ -2346,9 +2347,9 @@ def should_fix(task, args) -> int:
 
 
 def verify_failed(config, task, why: str) -> int:
-    """The verifier found a problem: back to build along the on_fail edge. The move comment is the count's record."""
+    """Verify found a problem outside the review: back to build along the on_fail edge. The move comment is the count's record."""
     step = config.step(task.step)
-    if step is None or step.role != 'verifier' or not step.on_fail:
+    if step is None or step.role != 'review' or not step.on_fail:
         print(f'dispatch: {task.id} is at {task.step}, not at a verify step', file=sys.stderr)
         return 2
     task = ledger.move(task, step.on_fail, f'verify failed: {why.strip().splitlines()[0] if why.strip() else "no reason given"}', config)
@@ -2403,10 +2404,10 @@ def main(argv=None) -> int:
     ap_done.add_argument('--machine', default=None)
     ap_done.add_argument('--preview', help='prototype step: the url of the page that shows the prototype')
     ap_done.add_argument('--repo-dir', default='.', help='the PR branch checkout: the scope-bleed check (build) and a conflict fix\'s joins and tests (default: here)')
-    ap_sf = sub.add_parser('should-fix', help="the critic's Should-Fix list, kept on the issue (#664)")
+    ap_sf = sub.add_parser('should-fix', help="the reviewer's Should-Fix list, kept on the issue (#664)")
     ap_sf.add_argument('task')
     ap_sf.add_argument('--pr', help='the PR number (default: the one recorded for the task)')
-    ap_sf.add_argument('--manifest', help="the critic's review-manifest.json (its shouldFix list: where, what, priority)")
+    ap_sf.add_argument('--manifest', help="the reviewer's review-manifest.json (its shouldFix list: where, what, priority)")
     ap_sf.add_argument('--item', action='append', default=[], help='one finding, "<P0-P3> | <what> | <where>"; repeat for more')
     ap_stats = sub.add_parser('stats')
     ap_stats.add_argument('--since', default='24h', help='how far back: 30m, 24h, 7d')
@@ -2773,7 +2774,7 @@ def main(argv=None) -> int:
             return worker_ask(config, Path(args.state), task, args.question, options, args.worker, args.context, args.visual)
         if args.cmd == 'worker-done':
             pr = args.pr or task.artifacts.get('pr')
-            pr_files = prs.facts(task.repo, pr).get('files', []) if pr and args.role in ('build', 'verifier') else []
+            pr_files = prs.facts(task.repo, pr).get('files', []) if pr and args.role in ('build', 'review') else []
             if pr_files:
                 task = note_ui_files(task, pr_files)
             if args.role == 'prototype' and not (args.preview or task.artifacts.get('preview-link')):
@@ -2802,15 +2803,10 @@ def main(argv=None) -> int:
                           f'Verification run, Formal check or No test), then run `bin/dispatch test-evidence {task.id} --repo-dir <the PR branch checkout>`; '
                           'it checks each Red test from git and writes red.json for the review page', file=sys.stderr)
                     return 2
-                problem = None if selfrun.factory(task.repo) else checks.review_page_problem(args.review_page or task.artifacts.get('review-page'))
-                if problem:     # #597: a README that said "Review: none" once reached the Merge card
+            if args.role == 'review' and pr and not prs.docs_only(pr_files) and not selfrun.factory(task.repo):
+                problem = checks.review_page_problem(args.review_page or task.artifacts.get('review-page'))
+                if problem:     # #597: a README that said "Review: none" once reached the Merge card; ADR 0046: the reviewer builds it
                     print(f'dispatch: worker-done refused: {problem}', file=sys.stderr)
-                    return 2
-                machine_ = args.machine or task.machine or 'local'
-                if prs.decision(f'{task.repo}#{pr}', prs.facts(task.repo, pr).get('headRefOid'), machine_) is None:
-                    # acceptance, 4 Dec 2026: three PRs sat at verify for ever because no implementor had run critic-decide
-                    print(f'dispatch: worker-done refused: run ~/Workspace/software-factory/bin/critic-decide --pr {task.repo}#{pr} '
-                          '--decision big|small --why "<size and risk>" first; verify waits on it', file=sys.stderr)
                     return 2
             if args.role == 'build' and pr and task.repo == config.home_repo:
                 hit = bench.watched([f.get('path', '') if isinstance(f, dict) else f for f in pr_files])
@@ -2822,8 +2818,6 @@ def main(argv=None) -> int:
             machine = args.machine or task.machine or 'local'
             found = {'pr': args.pr, 'review-page': args.review_page,
                      'review-page-on': machine if args.review_page and machine != 'local' else None, 'preview-link': args.preview}
-            if args.role == 'verifier' and pr:      # ADR 0019: the primary thread verified this patch; a new patch is verified again
-                found['verified-patch'] = prs.patch_id(task.repo, pr)
             ledger.record_artifacts(task, {k: v for k, v in found.items() if v}, done_role=args.role)
             print(json.dumps({'task': task.id, 'action': 'worker-done', 'role': args.role}))
             tick_now(config, Path(args.state))

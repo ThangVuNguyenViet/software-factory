@@ -26,11 +26,11 @@ The owner refused all of these (28 Nov). Do not produce them, even as a fallback
 
 ## Who builds it, and when
 
-The PR's implementor builds the page as the last step of its job, for the PR's head, after any Must-Fix round, and names the page's path in its `worker_done` (owner, 2026-12-04, item 192). No one else picks it up later. It is built once per head and rebuilt only when the owner asks for a change.
+On a dispatcher task the PR's Opus reviewer builds the page (ADR 0046, owner 2026-12-09), after its approve or its third request changes, for that head, and records it with `bin/dispatch worker-done <task> --role review --pr <n> --review-page <path>`. Outside the dispatcher, the worker that opened the PR builds it as the last step of its job and names its path in `worker_done`. It is built once per head and rebuilt only when the owner asks for a change. After a third request changes, the Must-Fix still open go on the page (a short list in system.md), so the owner sees what he merges.
 
-## Evidence comes from the independent reviewer, when one ran
+## Evidence comes from the reviewer
 
-A PR may get one fresh independent reviewer at a frozen head; the implementor decides with `bin/critic-decide`, and a PR it judges small gets none (`sdlc/WORKFLOW.md`, step 7). When one ran, the page reuses its captures and graphs and does not redo them: the author of the page must not decide what the evidence is, and two captures of the same screen disagree.
+Every PR gets one fresh Opus reviewer, at most 3 rounds (`sdlc/WORKFLOW.md`, step 7). When one ran, the page reuses its captures and graphs and does not redo them: the author of the page must not decide what the evidence is, and two captures of the same screen disagree.
 
 - For UI changes the reviewer captures before (base) and after (head) screenshots per scenario and named viewport, and the affected screen flow. Where the repo has a saved screen map (`docs/ui/journeys.json`) with a generator (baron: `pnpm ui:graph`), the screen-flow graph is that script's output.
 - For a change to services, APIs, data models, queues, workflows or dataflow the reviewer also draws the before and after graphs; you reuse them in system.md.

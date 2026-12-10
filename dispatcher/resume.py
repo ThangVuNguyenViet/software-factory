@@ -35,7 +35,7 @@ def active(task: Task, config) -> Optional[WorkerRef]:
             return None
         ref = task.design
     else:
-        ref = task.design if step.role in DESIGN_ROLES else task.implementor
+        ref = task.design if step.role in DESIGN_ROLES else task.reviewer if step.role == 'review' else task.implementor
     if ref is None:
         return None
     # a resume whose last write failed leaves the lost session first in the block and its replacement (or the pending start) after it:
@@ -46,7 +46,7 @@ def active(task: Task, config) -> Optional[WorkerRef]:
     ref = same[-1] if same else ref
     if ref.dispatch == PENDING or ref.done or (step.role and step.role in ref.finished):
         return None
-    told = step.name in ref.sent or (step.role == 'verifier' and any(s == 'critic-decide' or s.startswith('verify:') for s in ref.sent))
+    told = step.name in ref.sent or (step.role == 'review' and any(s.startswith('review:') for s in ref.sent))
     return ref if told else None
 
 

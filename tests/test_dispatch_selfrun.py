@@ -48,10 +48,13 @@ class Factory(Dispatch):
         self.config.write_text(yaml.safe_dump(data))
 
     def decided(self, decision='small'):
-        d = self.root / 'godstate'
-        d.mkdir(exist_ok=True)
-        (d / 'critic-decisions.json').write_text(json.dumps({f'{self.repo}#12@{HEAD}': {
-            'pr': f'{self.repo}#12', 'head': HEAD, 'decision': decision, 'decidedAt': '2026-12-08T10:00:00'}}))
+        """'small': the reviewer approved the head (ADR 0046); 'big': no review at the head yet."""
+        self.verdict = 'APPROVED' if decision == 'small' else None
+
+    def seed(self, *issues, prs=None):
+        super().seed(*issues, prs=prs)
+        if getattr(self, 'verdict', None):
+            self.reviewed('12', verdict=self.verdict)
 
     def gate_issue(self, artifacts=None):
         return issue(step='merge-gate', labels=['approved:grill', 'approved:prototype'], comments=[block([], {'pr': '12', **(artifacts or {})})])
@@ -82,7 +85,7 @@ class SoftwareFactoryWork(Factory):
         self.assertEqual(self.opened(done), [])
         self.assertNotIn('approved:merge', self.labels())
 
-    def test_a_head_nobody_verified_waits_for_its_critic_and_opens_no_page(self):
+    def test_a_head_nobody_reviewed_waits_for_its_review_and_opens_no_page(self):
         self.decided('big')
         self.seed(self.gate_issue(), prs={'12': {'head': HEAD, 'files': ['a.py'], 'diff': DIFF}})
         done = self.run_cli('tick')
@@ -129,7 +132,7 @@ class SoftwareFactoryWork(Factory):
         self.assertEqual(ev.returncode, 0, ev.stderr)
         done = self.run_cli('worker-done', f'{SF}#7', '--role', 'build', '--pr', '12')
         self.assertEqual(done.returncode, 0, done.stderr)
-        tick = self.run_cli('tick')         # build -> verify (critic-decide small) -> merge-gate -> merged, no page in between
+        tick = self.run_cli('tick')         # build -> verify (the reviewer approved) -> merge-gate -> merged, no page in between
         self.assertEqual(self.opened(tick), [], tick.stderr)
         self.assertEqual(self.calls('gh', 'pr', 'merge'), [['gh', 'pr', 'merge', '12', '-R', SF, '--merge']], tick.stdout + tick.stderr)
 

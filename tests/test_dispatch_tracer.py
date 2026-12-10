@@ -81,6 +81,9 @@ elif args[:2] == ['pr', 'merge']:
         json.dump(db, open(state, 'w'))
         sys.stderr.write(db['merge_error']); sys.exit(1)
     db.setdefault('merged_heads', []).append(db['prs'][args[2].rsplit('/', 1)[-1]]['head'])
+elif args[:1] == ['api'] and args[1].endswith('/reviews'):
+    # GitHub's PR reviews (ADR 0046): a test's 'reviews' on the PR, oldest first ({'state', 'commit_id', 'body'})
+    out = json.dumps(db['prs'].get(args[1].split('/')[-2], {}).get('reviews', []))
 elif args[:3] == ['api', '-X', 'PUT'] and args[3].endswith('/update-branch'):
     # GitHub's branch update (ADR 0035): a PR's 'update' says what GitHub answers; by default the merge conflicts (a real overlap)
     pr = db['prs'][args[3].split('/')[-2]]
@@ -374,15 +377,14 @@ class Dispatch(unittest.TestCase):
     def db(self):
         return json.loads(self.state_file.read_text())
 
-    def critic_decided(self, *numbers, decision='small'):
-        """The implementor ran bin/critic-decide for these PRs (worker-done for a build needs it)."""
-        d = self.root / 'godstate'
-        d.mkdir(exist_ok=True)
-        path = d / 'critic-decisions.json'
-        data = json.loads(path.read_text()) if path.exists() else {}
+    def reviewed(self, *numbers, verdict='APPROVED', body=''):
+        """The PR's reviewer posted a GitHub review at each PR's current head (ADR 0046): APPROVED, CHANGES_REQUESTED or COMMENTED."""
+        db = self.db()
         for n in numbers or ('2', '12'):
-            data[f'{REPO}#{n}@any'] = {'pr': f'{REPO}#{n}', 'head': 'any', 'decision': decision, 'decidedAt': '2026-12-04T09:00:00'}
-        path.write_text(json.dumps(data))
+            if str(n) in db['prs']:
+                pr = db['prs'][str(n)]
+                pr.setdefault('reviews', []).append({'state': verdict, 'commit_id': pr['head'], 'body': body})
+        self.state_file.write_text(json.dumps(db))
 
     def evidenced(self, pr_number='12', number=7):
         """The implementor declared a named exception and ran `dispatch test-evidence` for this PR (worker-done for a build needs it)."""
@@ -734,7 +736,7 @@ class Resume(Dispatch):
                   prs={'2': {'head': 'a' * 40, 'files': ['a.py'], 'diff': ''}})
         old = ledger.parse_task(REPO, self.db()['issues'][0])
         page = self.built_page()
-        self.critic_decided()
+        self.reviewed()
         self.evidenced('2')
         done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '2', '--review-page', page)
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -756,7 +758,7 @@ class Resume(Dispatch):
         self.seed(issue(step='build', labels=['approved:grill', 'on:brother-vm'],
                         extra=[worker_block((self.PRIMARY, 'build', 'build'), machine='brother-vm')]),
                   prs={'2': {'head': 'a' * 40, 'files': ['a.py'], 'diff': ''}})
-        self.critic_decided()
+        self.reviewed()
         self.evidenced('2')
         self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '2', '--review-page', self.built_page())
         self.assertEqual(ledger.parse_task(REPO, self.db()['issues'][0]).artifacts.get('review-page-on'), 'brother-vm')

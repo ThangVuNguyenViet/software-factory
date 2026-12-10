@@ -269,7 +269,7 @@ class UpdatingWithMain(Dispatch):
 
     def worker_pushes(self, page, diff):
         self.set_pr(head=HEAD2, diff=diff, mergeable='MERGEABLE')
-        self.critic_decided()
+        self.reviewed()
         self.evidenced()
         done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', page)
         self.assertEqual(done.returncode, 0, done.stderr)

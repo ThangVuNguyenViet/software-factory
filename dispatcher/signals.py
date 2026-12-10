@@ -25,7 +25,7 @@ TIER = re.compile(r'^Tier: (\w+)', re.M)
 # closed ticket (carehub services/night-watch/src/tickets.mjs, reopenSignalTicket): both mean the fix did not stop the error
 MISS = re.compile(r'^\s*(still firing\b|the error came back after this ticket was closed)', re.I)
 MISSED_TWICE = 'the fix missed twice; the error is still firing on production'     # signals.stop's reason, read back by misses()
-PER_PR = ('pr', 'review-page', 'review-page-on', 'verified-patch', 'reviewed-patch', 'conflict-fix', 'ui-files', 'test-evidence',
+PER_PR = ('pr', 'review-page', 'review-page-on', 'verified-patch', 'reviewed-patch', 'review-verdict', 'conflict-fix', 'ui-files', 'test-evidence',
           'design-check', 'bench', 'bench-head')       # one PR's facts: a new fix on the same ticket starts without them
 
 
@@ -129,7 +129,7 @@ def retry(task, why: str, config) -> 'ledger.Task':
     if 'merge' in task.approvals:
         ledger.gh('issue', 'edit', str(task.number), '-R', task.repo, '--remove-label', 'approved:merge')
     task = ledger.revert(task, 'build', why, config)
-    return replace(task, approvals=task.approvals - {'merge'}, docs_only=False, head=None, patch=None, critic=None)
+    return replace(task, approvals=task.approvals - {'merge'}, docs_only=False, head=None, patch=None, reviews=())
 
 
 # ---- a merged fix that stalls before production (carehub#1238 Q5, carehub#1268, sf#898) --------------------------------------------

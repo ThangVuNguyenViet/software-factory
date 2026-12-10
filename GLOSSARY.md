@@ -73,7 +73,7 @@ A sentence in an issue's body or a person's or session's comment that names anot
 _Avoid_: hint, implied dependency
 
 **Ready** (of a PR):
-Pushed, verified (or judged small by critic-decide) and with its review page built, so the task is at the merge gate. A ticket blocked by it starts then, without waiting for the owner's Merge (ADR 0028).
+Pushed, reviewed (approved, or the last review round reached) and with its review page built, so the task is at the merge gate. A ticket blocked by it starts then, without waiting for the owner's Merge (ADR 0028).
 _Avoid_: done, merged
 
 **Warm session**:
