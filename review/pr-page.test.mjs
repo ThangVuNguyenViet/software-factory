@@ -12,6 +12,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { chromePath, withBrowser } from './page-browser.mjs'
 import { drawGraph, main, reviewPage, splitSystem } from './pr-page.mjs'
+import { prepareAtlas } from './ui-atlas.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const MERMAID_CDN = 'https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/'
@@ -242,21 +243,28 @@ test('without archify, a participant of the Mermaid sequence clicks the same way
 })
 
 // The two parts and nothing else (owner, 2026-12-04).
-const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64')
 const diffOf = () => execFileSync('git', ['-C', repo, 'diff', '-M', '-U3', `${base}..${head}`], { encoding: 'utf8' })
 const REMOVED = /ship from a terminal|data-copy|class="shipcmd"|Review: none|data-ship-facts|verdict|Approve|Must-Fix|<table|nd-stat/i
-const withScreens = () => {
-  const shots = join(dir, 'review', 'shots')
-  mkdirSync(shots, { recursive: true })
-  writeFileSync(join(shots, 'home.before.png'), PNG)
-  writeFileSync(join(shots, 'home.after.png'), PNG)
-  return { pairs: [{ scenario: 'Home', viewport: 'desktop', before: 'shots/home.before.png', after: 'shots/home.after.png' }], flow: 'flowchart LR\n  home["Home"] --> cart["Cart"]' }
+// An atlas in DIR/atlas-dir: a home screen with two states (one added, one changed), a cart screen, a link between them.
+const atlasDir = async () => {
+  const sharp = (await import('sharp')).default
+  const folder = join(dir, 'atlas-dir')
+  mkdirSync(join(folder, 'atlas'), { recursive: true })
+  const colours = { a: { r: 200, g: 60, b: 60 }, b: { r: 60, g: 160, b: 80 }, c: { r: 60, g: 80, b: 200 } }
+  for (const [name, background] of Object.entries(colours)) await sharp({ create: { width: 300, height: 900, channels: 3, background } }).png().toFile(join(folder, 'atlas', `${name}.png`))
+  const node = (id, parent, label, status, before, after, kind) => ({ id, parent, kind, label, status, ...(before ? { before: `atlas/${before}.png` } : {}), ...(after ? { after: `atlas/${after}.png` } : {}) })
+  writeFileSync(join(folder, 'ui-atlas.json'), JSON.stringify({
+    nodes: [node('s:home', null, 'home', 'same', null, 'a', 'screen'), node('s:cart', null, 'cart', 'same', null, 'b', 'screen'),
+      node('t:home#in', 's:home', 'entered', 'same', null, 'a', 'state'), node('t:home#ask', 's:home', 'ask-open', 'added', null, 'c', 'state'), node('t:home#book', 's:home', 'booking', 'changed', 'b', 'a', 'state')],
+    edges: [{ from: 's:home', to: 's:cart', label: 'Cart', kind: 'link' }, { from: 't:home#in', to: 't:home#ask', label: 'Ask Baron', kind: 'transition' }, { from: 't:home#in', to: 't:home#book', kind: 'visit' }],
+  }))
+  return folder
 }
 // What a reader sees: the page without its stylesheet, theme script and data.
 const visible = (html) => html.replace(/<(style|script)\b[\s\S]*?<\/\1>/g, '').replace(/<meta[^>]*>/g, '')
 const parts = (html) => [...html.matchAll(/data-part="(\w+)"/g)].map((m) => m[1])
 
-test('no screen captures: the page has the System part only, a title line and the invisible head stamp', () => {
+test('no atlas: the page has the System part only, a title line and the invisible head stamp', () => {
   const { html } = reviewPage({ title: 'Pin the module', pr: '12', head: head, system: SYSTEM, diff: diffOf(), isUi: (p) => p.startsWith('web/'), draw: () => null })
   assert.deepEqual(parts(html), ['system'])
   assert.match(html, new RegExp(`<h1 class="rp-title">#12 Pin the module <code class="sha">${head.slice(0, 9)}</code></h1>`))
@@ -266,21 +274,33 @@ test('no screen captures: the page has the System part only, a title line and th
   assert.match(html, /3 non-UI hunks, 2 claimed by a node, 1 in Other changes, 1 UI hunks, see the screens/)
 })
 
-test('with screen captures: Screens comes first, with a slider per scenario and viewport, the UI caption and the flow graph', () => {
-  const { html, warnings } = reviewPage({ title: 'T', pr: '12', head, system: SYSTEM, screens: withScreens(), diff: diffOf(), isUi: (p) => p.startsWith('web/'), draw: () => null, dir: join(dir, 'review') })
+test('with an atlas: Screens comes first with the atlas, the UI caption and no slider or Archify flow', async () => {
+  const warnings = []
+  const atlas = await prepareAtlas(await atlasDir(), warnings)
+  const page = reviewPage({ title: 'T', pr: '12', head, system: SYSTEM, atlas, diff: diffOf(), isUi: (p) => p.startsWith('web/'), draw: () => null })
+  const html = page.html
+  assert.deepEqual(warnings, [])
   assert.deepEqual(parts(html), ['screens', 'system'])
-  assert.match(html, /<figure class="rp-compare" data-scenario="Home" data-viewport="desktop">/)
-  assert.match(html, /<input type="range"[^>]*aria-label="Drag to compare before and after: Home · desktop"/)
-  assert.equal((html.match(/<img src="data:image\/png;base64,[^"]*" class="rp-(?:before|after)"/g) ?? []).length, 2, 'both pictures are inlined')
+  assert.match(html, /data-ui-atlas/)
   assert.match(html, /<p class="nd-coverage small">1 UI hunks, see the screens<\/p>/)
-  assert.match(html, /data-screen-flow/)
+  assert.doesNotMatch(html, /rp-slider|rp-compare|data-screen-flow|type="range"/)
   assert.doesNotMatch(visible(html), REMOVED)
-  assert.deepEqual(warnings.filter((w) => /picture/.test(w)), [])
+  assert.equal((html.match(/data-ua-node="/g) ?? []).length, 5, 'two screens and the home screen\'s three states')
+  assert.match(html, /ua-node ua-added/)
 })
 
-test('a screens.json with no pairs and no flow draws no Screens part', () => {
-  const { html } = reviewPage({ title: 'T', system: SYSTEM, screens: { pairs: [], flow: '' }, diff: diffOf(), draw: () => null })
+test('an old screens.json (pairs, flow, atlas) draws nothing new: no Screens part, one warning', () => {
+  const old = { pairs: [{ scenario: 'Home', viewport: 'desktop', before: 'a.png', after: 'b.png' }], flow: 'flowchart LR\n  a --> b', atlas: 'atlas.html' }
+  const { html, warnings } = reviewPage({ title: 'T', system: SYSTEM, screens: old, diff: diffOf(), draw: () => null })
   assert.deepEqual(parts(html), ['system'])
+  assert.doesNotMatch(html, /rp-slider|data-screen-flow|data-ui-atlas/)
+  assert.equal(warnings.filter((w) => /ui-atlas\.json/.test(w)).length, 1)
+})
+
+test('a screens.json with nothing in it draws no Screens part', () => {
+  const { html, warnings } = reviewPage({ title: 'T', system: SYSTEM, screens: { pairs: [], flow: '' }, diff: diffOf(), draw: () => null })
+  assert.deepEqual(parts(html), ['system'])
+  assert.deepEqual(warnings.filter((w) => /screens\.json/.test(w)), [])
 })
 
 test('a change with no graph in system.md still shows a one-node System graph that claims every non-UI file', () => {
@@ -291,18 +311,54 @@ test('a change with no graph in system.md still shows a one-node System graph th
   assert.match(html, /data-nd-node="g0:all"/)
 })
 
-test('the System part has a clickable node and the slider moves, in the browser', { skip: !chrome ? 'no Chrome' : false }, async () => {
-  const { html } = reviewPage({ title: 'T', head, system: SYSTEM, screens: withScreens(), diff: diffOf(), isUi: (p) => p.startsWith('web/'), draw: () => null, dir: join(dir, 'review') })
+test('the System part has a clickable node, and the atlas opens a deep dive and shows before beside after, in the browser', { skip: !chrome ? 'no Chrome' : false }, async () => {
+  const atlas = await prepareAtlas(await atlasDir(), [])
+  const { html } = reviewPage({ title: 'T', head, system: SYSTEM, atlas, diff: diffOf(), isUi: (p) => p.startsWith('web/'), draw: () => null })
   const file = join(dir, 'two-parts.html')
   writeFileSync(file, html)
   await withBrowser(async (browser) => {
-    const tab = await (await browser.newContext()).newPage()
+    const context = await browser.newContext({ viewport: { width: 1400, height: 900 } })
+    const refused = []
+    await context.route(/^https?:/, (route) => {
+      const url = route.request().url()
+      // the System graph is Mermaid's box here (no archify): its library is the one thing served, from review/node_modules
+      if (url.startsWith(MERMAID_CDN)) return route.fulfill({ status: 200, contentType: 'text/javascript', body: readFileSync(join(MERMAID_LOCAL, url.slice(MERMAID_CDN.length))) })
+      refused.push(url)
+      return route.abort()
+    })
+    const tab = await context.newPage()
+    const errors = []
+    tab.on('pageerror', (error) => errors.push(error.message))
     await tab.goto(pathToFileURL(file).href)
     await tab.locator('[data-nd-node="g0:pin"]').click()
     assert.match(await tab.locator('#nd-panel').innerText(), /recsys\.json/)
-    await tab.locator('.rp-slider input[type=range]').evaluate((el) => { el.value = '20'; el.dispatchEvent(new Event('input', { bubbles: true })) })
-    assert.equal(await tab.locator('.rp-slider').evaluate((el) => el.style.getPropertyValue('--rp-pos')), '20%')
+    // the app flow: home (changed by what is inside it) and cart, joined by the labelled link
+    const top = tab.locator('[data-ua-level="app"] [data-ua-node]')
+    assert.equal(await top.count(), 2)
+    assert.match(await tab.locator('[data-ua-node="s:home"]').getAttribute('class'), /ua-changed/)
+    assert.match(await tab.locator('[data-ua-level="app"] .ua-edge-label').textContent(), /Cart/)
+    // a click on the screen opens its states, coloured by what happened to them
+    await tab.locator('[data-ua-node="s:home"]').click()
+    assert.equal(await tab.locator('[data-ua-level="s:home"]').isVisible(), true)
+    assert.equal(await tab.locator('[data-ua-level="app"]').isVisible(), false)
+    assert.match(await tab.locator('[data-ua-node="t:home#ask"]').getAttribute('class'), /ua-added/)
+    // a changed state shows before beside after
+    await tab.locator('[data-ua-node="t:home#book"]').click()
+    const figures = tab.locator('#ua-panel .ua-compare figure')
+    assert.deepEqual(await figures.locator('figcaption').allInnerTexts(), ['Before', 'After'])
+    assert.equal(await figures.locator('img').count(), 2)
+    const [left, right] = await figures.evaluateAll((els) => els.map((e) => e.getBoundingClientRect().left))
+    assert.ok(left < right, 'before is left of after')
+    // an added state shows one picture
+    await tab.locator('[data-ua-node="t:home#ask"]').click()
+    assert.equal(await tab.locator('#ua-panel img').count(), 1)
+    // Escape goes back to the app flow
+    await tab.keyboard.press('Escape')
+    assert.equal(await tab.locator('[data-ua-level="app"]').isVisible(), true)
     assert.doesNotMatch(await tab.locator('body').innerText(), /ship from a terminal|Copy/)
+    assert.deepEqual(errors, [])
+    assert.deepEqual(refused, [], 'the atlas asks the network for nothing')
+    await context.close()
   })
 })
 

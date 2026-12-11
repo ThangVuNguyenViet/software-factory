@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The review page of a PR from system.md (and screens.json for a change with screens) and the PR's real diff: the one review-page builder.
+// The review page of a PR from system.md (and ui-atlas.json for a change with screens) and the PR's real diff: the one review-page builder.
 //
 //   node review/review-page.mjs review --dir DIR [--git CHECKOUT] [--base REF] [--head REF] [--out PAGE.html] [--title T]
 //        [--pr N] [--commit SHA] [--no-archify]
@@ -10,8 +10,8 @@
 // DIR/index.html, and nothing else is written.
 //
 // The page has two parts and nothing else (owner, 2026-12-04): a title line (PR number, title, short head SHA), then
-//   Screens (only with DIR/screens.json: {"pairs":[{"scenario","viewport","before","after"}],"flow":"<mermaid>"}): before/after pictures
-//   with a draggable slider, and the screen-flow graph; and System: the graphs on the left and a diff panel on the right (stacked on a
+//   Screens (only with DIR/ui-atlas.json, review/ui-atlas.mjs): the UI atlas, a graph whose nodes are real screenshots, green added, red
+//   removed, yellow changed, a click on a screen opens its states, a click on a changed node shows before beside after; and System: the graphs on the left and a diff panel on the right (stacked on a
 //   narrow screen), with one coverage caption. A change with no graph in system.md gets a one-node graph claiming every non-UI file.
 // The head SHA also goes into <meta name="pr-head">, which the review page reads; it is not shown.
 // Clicking a node, or its chip under the graph, shows the hunks it claims, file by file with their line ranges; clicking it again clears
@@ -31,6 +31,7 @@ import { uiConfigOf, uiGlob } from '../ui/references.mjs'
 import { renderMarkdown } from './markdown-page.mjs'
 import { claim, claims, parseDiff, parseNodeMap, prDiff, unitsOf } from './node-diff.mjs'
 import { GRILL_CSS, build } from './review-page.mjs'
+import { atlasPart, prepareAtlas } from './ui-atlas.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 export const DRAWER = join(HERE, '..', 'libexec', 'archify_graph.py')
@@ -283,37 +284,6 @@ export function redPanel(red) {
   return `<div class="rp-red" data-red><h3>Tests that do not pass</h3><ul>${items.join('')}</ul></div>`
 }
 
-const SLIDER_SCRIPT = `document.addEventListener('input',function(e){var r=e.target;if(!r.matches||!r.matches('.rp-slider input[type=range]'))return;r.parentElement.style.setProperty('--rp-pos',r.value+'%')})`
-
-/**
- * The Screens part: before/after screenshots per scenario and viewport with a draggable slider, then the screen-flow graph.
- * `screens` is { pairs: [{ scenario, viewport, before, after }], flow }, or null. Returns '' when there is nothing to show.
- */
-function screensPart(screens, uiHunks, draw, dir, warnings) {
-  const pairs = (screens?.pairs ?? []).filter((p) => p?.before && p?.after)
-  const flow = typeof screens?.flow === 'string' ? screens.flow.trim() : ''
-  if (!pairs.length && !flow) return ''
-  const figures = pairs.map((p) => {
-    const name = [p.scenario, p.viewport].filter(Boolean).join(' · ')
-    return `<figure class="rp-compare" data-scenario="${escape(p.scenario ?? '')}" data-viewport="${escape(p.viewport ?? '')}"><figcaption>${escape(name)}</figcaption>` +
-      `<div class="rp-slider"><img src="${escape(p.before)}" class="rp-before" alt="Before: ${escape(name)}"><img src="${escape(p.after)}" class="rp-after" alt="After: ${escape(name)}">` +
-      `<input type="range" min="0" max="100" value="50" aria-label="Drag to compare before and after: ${escape(name)}"><span class="rp-end rp-end-before">Before</span><span class="rp-end rp-end-after">After</span></div></figure>`
-  }).join('\n')
-  let flowHtml = ''
-  if (flow) {
-    const drawn = draw('Screen flow', flow)
-    if (!drawn) warnings.push('the screen-flow graph could not be drawn by archify, so it keeps its Mermaid box (drawn from a CDN, so not offline)')
-    flowHtml = `<figure class="nd-graph" data-screen-flow>${drawn ? `<iframe title="Screen flow" srcdoc="${escape(drawn.html)}"></iframe>` : `<pre class="mermaid">${escape(flow)}</pre>`}</figure>`
-  }
-  let body = `${figures}\n${flowHtml}`
-  if (dir) {
-    const missing = []
-    body = inlinePictures(body, dir, missing)
-    for (const src of missing) warnings.push(`picture ${src} is not an image file in ${dir}; the page keeps its address`)
-  }
-  return `<section class="rp-part" data-part="screens"><h2>Screens</h2>\n<p class="nd-coverage small">${uiHunks} UI hunks, see the screens</p>\n${body}\n</section>\n<script data-slider>${SLIDER_SCRIPT}</script>`
-}
-
 /** The graph a change gets when system.md draws none: one node for every non-UI file, so the System part is never empty. */
 function fallbackSystem(units, isUi) {
   const files = [...new Set(units.filter((u) => !isUi(u.path)).map((u) => u.path))]
@@ -323,11 +293,12 @@ function fallbackSystem(units, isUi) {
 }
 
 /**
- * The page's HTML and its coverage: a title line, the Screens part (only with screen captures) and the System part (graphs and the
- * clicked node's diff). `system` is system.md's text, `screens` is screens.json's object, `diff` the PR's diff text (or null for a
+ * The page's HTML and its coverage: a title line, the Screens part (only with an atlas) and the System part (graphs and the
+ * clicked node's diff). `system` is system.md's text, `atlas` is prepareAtlas's model (review/ui-atlas.mjs), `screens` an old screens.json
+ * (read, not drawn), `diff` the PR's diff text (or null for a
  * page without the panel); `draw(title, source)` returns { html, ids } or null; `isUi(path)` marks UI files.
  */
-export function reviewPage({ title, pr = null, head = null, system = '', screens = null, diff = null, isUi = () => false, draw = drawGraph, dir = null, highlight = null, red = null }) {
+export function reviewPage({ title, pr = null, head = null, system = '', screens = null, atlas = null, diff = null, isUi = () => false, draw = drawGraph, dir = null, highlight = null, red = null }) {
   const warnings = []
   const parsed = diff === null ? null : unitsOf(parseDiff(diff))
   if (parsed && !splitSystem(system).graphs.length) system = fallbackSystem(parsed, isUi) || system
@@ -342,7 +313,9 @@ export function reviewPage({ title, pr = null, head = null, system = '', screens
   const parts = [pr ? `#${escape(pr)}` : '', title ? escape(title) : '', shortHead ? `<code class="sha">${escape(shortHead)}</code>` : ''].filter(Boolean)
   const titleLine = parts.length ? `<h1 class="rp-title">${parts.join(' ')}</h1>` : ''
   const pageTitle = [pr ? `#${pr}` : '', title || systemHtml.title || 'Review'].filter(Boolean).join(' ')
-  const wrap = (shown, uiHunks) => `${titleLine}\n${screensPart(screens, uiHunks, draw, dir, warnings)}\n${shown}`
+  // screens.json's pairs, flow and atlas (the slider and the Archify screen flow) are no longer drawn: an old one draws nothing new
+  if (!atlas && (screens?.pairs?.length || screens?.flow || screens?.atlas)) warnings.push('screens.json has pairs, flow or atlas, which the page no longer draws; the Screens part comes from ui-atlas.json')
+  const wrap = (shown, uiHunks) => `${titleLine}\n${atlasPart(atlas, uiHunks)}\n${shown}`
   if (parsed === null) {
     return { html: build({ title: pageTitle, body: wrap(systemHtml.body ? `<section class="rp-part" data-part="system"><h2>System</h2>\n${systemHtml.body}${redPanel(red)}</section>` : '', 0), head }), counts: null, warnings }
   }
@@ -457,8 +430,10 @@ export async function main(args) {
   try {
     screens = JSON.parse(readIf(join(dir, 'screens.json')) || 'null')
   } catch (error) {
-    console.error(`warning (advisory): screens.json is not JSON (${error.message}), so the page has no Screens part`)
+    console.error(`warning (advisory): screens.json is not JSON (${error.message}); it is not used`)
   }
+  const atlasWarnings = []
+  const atlas = await prepareAtlas(dir, atlasWarnings)
   const draw = args.includes('--no-archify') ? () => null : drawGraph
   const highlight = await makeHighlighter(diff)
   const { html, counts, warnings } = reviewPage({
@@ -468,13 +443,14 @@ export async function main(args) {
     system: readIf(join(dir, 'system.md')),
     red: JSON.parse(readIf(join(dir, 'red.json')) || 'null'),
     screens,
+    atlas,
     diff,
     isUi: (path) => Boolean(uiGlob(path, ui)),
     draw,
     dir,
     highlight,
   })
-  for (const w of warnings) console.error(`warning (advisory): ${w}`)
+  for (const w of [...atlasWarnings, ...warnings]) console.error(`warning (advisory): ${w}`)
   mkdirSync(dirname(resolve(out)), { recursive: true })
   writeFileSync(out, html)
   if (counts) console.log(`coverage: ${counts.nonUi} non-UI hunks, ${counts.claimed} claimed by a node, ${counts.other} in Other changes; ${counts.ui} UI hunks, see the screens (${counts.total} in all)`)

@@ -8,6 +8,11 @@
   --rp-good-wash:var(--ok-soft);--rp-bad-wash:var(--careful-soft);--rp-warn-wash:var(--stage-soft);
   --rp-radius:10px;--rp-sans:var(--sans);--rp-mono:var(--mono);
 }
+/* The UI atlas's status colours (review/ui-atlas.mjs): green added, red removed, yellow changed, no colour for unchanged. */
+:root{
+  --ua-added:var(--rp-good);--ua-removed:var(--rp-bad);--ua-changed:var(--rp-warn);--ua-same:var(--rp-rule-strong);
+  --ua-added-wash:var(--rp-good-wash);--ua-removed-wash:var(--rp-bad-wash);--ua-changed-wash:var(--rp-warn-wash);
+}
 *{box-sizing:border-box}
 html{background:var(--rp-bg);color:var(--rp-fg)}
 body{margin:0;background:var(--rp-bg);color:var(--rp-fg);font:15px/1.55 var(--rp-sans);-webkit-font-smoothing:antialiased}
@@ -75,16 +80,6 @@ figure{margin:0}
 figcaption{font-size:13px;color:var(--rp-muted-fg);margin:4px 0}
 .rp-title{font-size:16px;margin:4px 0 10px}
 .rp-part{margin:0 0 22px}
-/* Before/after slider: the after picture is clipped from the left edge to the handle; the range input covers the picture. */
-.rp-compare{margin:10px 0 16px}
-.rp-slider{--rp-pos:50%;position:relative;max-width:100%;border:1px solid var(--rp-rule-strong);border-radius:calc(var(--rp-radius) - 2px);overflow:hidden;line-height:0}
-.rp-slider img{border:0;border-radius:0;width:100%}
-.rp-slider img.rp-after{position:absolute;inset:0;height:100%;object-fit:cover;object-position:top left;clip-path:inset(0 0 0 var(--rp-pos))}
-.rp-slider input[type=range]{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:ew-resize}
-.rp-slider::after{content:"";position:absolute;top:0;bottom:0;left:var(--rp-pos);width:2px;margin-left:-1px;background:var(--rp-fg);pointer-events:none}
-.rp-end{position:absolute;top:6px;font:600 12px/1.4 var(--rp-sans);color:var(--rp-fg);background:var(--rp-card);border:1px solid var(--rp-rule-strong);border-radius:8px;padding:0 6px;pointer-events:none}
-.rp-end-before{left:6px}
-.rp-end-after{right:6px}
 /* The PR page (review/pr-page.mjs): graphs on the left, the clicked node's diff on the right; one column on a narrow screen. */
 .nd-coverage{margin:6px 0 12px}
 .nd-split{display:grid;grid-template-columns:minmax(0,2.2fr) minmax(300px,1fr);gap:16px;align-items:start}   /* graph and text first; the diff panel is the narrow side */
@@ -126,3 +121,53 @@ pre.nd-hunk>span>span{display:inline;padding:0}
 .rp-red-line{color:var(--rp-bad)}
 .rp-green-line{color:var(--rp-good)}
 .rp-run{padding:6px 10px;border:1px solid var(--rp-rule);border-radius:8px}
+
+/* The UI atlas: screenshots as nodes, laid out at build time (dagre); the stage is scaled to the page's width by a few lines of script. */
+.ua-bar{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;margin:0 0 8px}
+.ua-crumbs{display:flex;gap:6px;align-items:center}
+.ua-sep{color:var(--rp-muted-fg)}
+.ua-legend{display:flex;flex-wrap:wrap;gap:4px 14px;list-style:none;margin:0;padding:0;font-size:13px;color:var(--rp-muted-fg)}
+.ua-key{display:flex;align-items:center;gap:6px;margin:0}
+.ua-swatch{width:14px;height:14px;border-radius:4px;border:2px solid var(--ua-same);background:var(--rp-card)}
+.ua-key.ua-added .ua-swatch{border-color:var(--ua-added);background:var(--ua-added-wash)}
+.ua-key.ua-removed .ua-swatch{border-color:var(--ua-removed);background:var(--ua-removed-wash);border-style:dashed}
+.ua-key.ua-changed .ua-swatch{border-color:var(--ua-changed);background:var(--ua-changed-wash)}
+.ua-split{display:grid;grid-template-columns:minmax(0,2.1fr) minmax(320px,1fr);gap:16px;align-items:start}
+@media (max-width:900px){.ua-split{grid-template-columns:minmax(0,1fr)}}
+.ua-levels{min-width:0;border:1px solid var(--rp-rule);border-radius:calc(var(--rp-radius) - 2px);background:var(--rp-card);padding:4px}
+.ua-fit{position:relative;width:100%;overflow:hidden}
+.ua-stage{position:relative;transform-origin:0 0}
+.ua-edges{position:absolute;left:0;top:0;pointer-events:none;overflow:visible}
+.ua-line{fill:none;stroke:var(--rp-muted-fg);stroke-width:1.5}
+.ua-arrow{fill:var(--rp-muted-fg);stroke:none}
+.ua-edge.ua-visit .ua-line{stroke-dasharray:3 4}
+.ua-edge.ua-added .ua-line{stroke:var(--ua-added);stroke-width:2.5}
+.ua-edge.ua-added .ua-arrow{fill:var(--ua-added)}
+.ua-edge.ua-removed .ua-line{stroke:var(--ua-removed);stroke-width:2.5;stroke-dasharray:6 4}
+.ua-edge.ua-removed .ua-arrow{fill:var(--ua-removed)}
+.ua-edge-label{font:13px var(--rp-sans);fill:var(--rp-muted-fg);stroke:var(--rp-card);stroke-width:5px;paint-order:stroke}
+.ua-edge-label.ua-added{fill:var(--ua-added)}
+.ua-edge-label.ua-removed{fill:var(--ua-removed)}
+.ua-node{position:absolute;display:flex;flex-direction:column;padding:0;margin:0;overflow:hidden;text-align:left;cursor:pointer;
+  font:inherit;color:var(--rp-fg);background:var(--rp-card);border:2px solid var(--ua-same);border-radius:var(--rp-radius)}
+.ua-node:hover{background:var(--rp-muted)}
+.ua-node:focus-visible{outline:2px solid var(--rp-link);outline-offset:2px}
+.ua-node[aria-pressed="true"]{box-shadow:0 0 0 3px var(--rp-link)}
+.ua-node.ua-added{border-color:var(--ua-added);background:var(--ua-added-wash)}
+.ua-node.ua-removed{border-color:var(--ua-removed);background:var(--ua-removed-wash);border-style:dashed}
+.ua-node.ua-changed{border-color:var(--ua-changed);background:var(--ua-changed-wash)}
+.ua-node.ua-removed .ua-thumb{opacity:.75}
+.ua-thumb{display:block;width:100%;height:112px;background:var(--rp-muted) center top/cover no-repeat;flex:none}
+.ua-cap{display:flex;gap:6px;align-items:center;justify-content:space-between;padding:0 8px;height:34px;min-width:0}
+.ua-name{font:600 13px var(--rp-sans);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ua-tag{font:600 11px var(--rp-sans);flex:none}
+.ua-added .ua-tag{color:var(--ua-added)}
+.ua-removed .ua-tag{color:var(--ua-removed)}
+.ua-changed .ua-tag{color:var(--ua-changed)}
+.ua-deep{position:absolute;right:6px;top:6px;min-width:22px;padding:0 6px;text-align:center;font:600 12px/20px var(--rp-sans);
+  color:var(--rp-fg);background:var(--rp-card);border:1px solid var(--rp-rule-strong);border-radius:11px}
+.ua-panel-head{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
+.ua-compare{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.ua-figure{margin:6px 0}
+.ua-shot{max-height:min(72vh,760px);overflow:auto;border:1px solid var(--rp-rule);border-radius:calc(var(--rp-radius) - 2px)}
+.ua-shot img{border:0;border-radius:0;width:100%}
