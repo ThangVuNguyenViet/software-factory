@@ -5,6 +5,8 @@
 //       THE review page of a PR (review/pr-page.mjs): two parts, Screens (the UI atlas, screenshots as graph nodes, only with
 //       DIR/ui-atlas.json) and System (graphs, and on a click on a node the hunks it covers; every non-UI hunk of base..head is reachable
 //       from a node or "Other changes"; UI hunks are only counted).
+//   node review/review-page.mjs atlas --dir DIR [--out PAGE.html] [--title T]
+//       The UI atlas alone, from DIR/ui-atlas.json, with no PR diff: a grill round's prototype screens (batch-grill-visual).
 //   node review/review-page.mjs markdown --in note.md --out page.html [--title T]
 //       The same page from Markdown and pictures (review/markdown-page.mjs): ```mermaid fences become zoomable diagrams.
 //   node review/review-page.mjs mermaid [FILE ...]
@@ -198,6 +200,10 @@ async function run(argv) {
   if (command === 'review') {
     const { main: reviewMain } = await import('./pr-page.mjs')
     return reviewMain(args)
+  }
+  if (command === 'atlas') {
+    const { atlasMain } = await import('./pr-page.mjs')
+    return atlasMain(args)
   }
   if (command === 'markdown') {
     const { main: markdownMain } = await import('./markdown-page.mjs')

@@ -11,7 +11,7 @@ import { after, before, test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { chromePath, withBrowser } from './page-browser.mjs'
-import { drawGraph, main, reviewPage, splitSystem } from './pr-page.mjs'
+import { atlasMain, drawGraph, main, reviewPage, splitSystem } from './pr-page.mjs'
 import { prepareAtlas } from './ui-atlas.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -287,6 +287,18 @@ test('with an atlas: Screens comes first with the atlas, the UI caption and no s
   assert.doesNotMatch(visible(html), REMOVED)
   assert.equal((html.match(/data-ua-node="/g) ?? []).length, 5, 'two screens and the home screen\'s three states')
   assert.match(html, /ua-node ua-added/)
+})
+
+test('atlas alone (a grill round): the Screens part only, no UI-hunk caption, offline page from ui-atlas.json', async () => {
+  const folder = await atlasDir()
+  const out = join(dir, 'grill-atlas.html')
+  assert.equal(await atlasMain(['--dir', folder, '--out', out, '--title', 'Round 1']), 0)
+  const html = readFileSync(out, 'utf8')
+  assert.deepEqual(parts(html), ['screens'])
+  assert.match(html, /<h1 class="rp-title">Round 1<\/h1>/)
+  assert.doesNotMatch(html, /UI hunks, see the screens/)
+  assert.equal((html.match(/data-ua-node="/g) ?? []).length, 5)
+  assert.equal(await atlasMain(['--dir', join(dir, 'no-atlas-here')]), 1)
 })
 
 test('an old screens.json (pairs, flow, atlas) draws nothing new: no Screens part, one warning', () => {

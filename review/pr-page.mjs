@@ -317,7 +317,7 @@ export function reviewPage({ title, pr = null, head = null, system = '', screens
   if (!atlas && (screens?.pairs?.length || screens?.flow || screens?.atlas)) warnings.push('screens.json has pairs, flow or atlas, which the page no longer draws; the Screens part comes from ui-atlas.json')
   const wrap = (shown, uiHunks) => `${titleLine}\n${atlasPart(atlas, uiHunks)}\n${shown}`
   if (parsed === null) {
-    return { html: build({ title: pageTitle, body: wrap(systemHtml.body ? `<section class="rp-part" data-part="system"><h2>System</h2>\n${systemHtml.body}${redPanel(red)}</section>` : '', 0), head }), counts: null, warnings }
+    return { html: build({ title: pageTitle, body: wrap(systemHtml.body ? `<section class="rp-part" data-part="system"><h2>System</h2>\n${systemHtml.body}${redPanel(red)}</section>` : '', null), head }), counts: null, warnings }
   }
   const units = parsed
   const maps = []
@@ -397,6 +397,27 @@ export function inlinePictures(body, dir, missing = []) {
 }
 
 const readIf = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : '')
+
+/**
+ * The UI atlas alone, with no PR diff: `atlas --dir DIR [--out PAGE.html] [--title T]`. A grill round draws its prototype screens with it
+ * (batch-grill-visual), in the same look as the review page's Screens part. Exits 1 when DIR has no drawable ui-atlas.json.
+ */
+export async function atlasMain(args) {
+  const dir = resolve(option(args, '--dir') ?? '.')
+  const out = resolve(option(args, '--out') ?? join(dir, 'atlas.html'))
+  const atlasWarnings = []
+  const atlas = await prepareAtlas(dir, atlasWarnings)
+  for (const w of atlasWarnings) console.error(`warning (advisory): ${w}`)
+  if (!atlas) {
+    console.error(`atlas: ${join(dir, 'ui-atlas.json')} is missing or has no node`)
+    return 1
+  }
+  const { html } = reviewPage({ title: option(args, '--title') ?? 'Screens', atlas, diff: null, dir })
+  mkdirSync(dirname(out), { recursive: true })
+  writeFileSync(out, html)
+  console.log(`${out}: ${Math.round(Buffer.byteLength(html) / 1024)} KB`)
+  return 0
+}
 
 export async function main(args) {
   const dir = option(args, '--dir')
