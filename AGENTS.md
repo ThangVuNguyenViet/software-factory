@@ -19,7 +19,7 @@ Home repo for the owner's skills and templates. No orchestrator lives here: Orca
 - `bin/`: shipped project executables only. Never a scratchpad for agent glue.
 
 ## Visual rule
-To explain an architecture, workflow or plan, render a self-contained interactive HTML file with `interactive-explainer` and open it with `orca file open`. For PRs hand off with `go-no-go` (verdict line, desktop and mobile screenshots for UI, one graph for structural changes).
+To explain an architecture, workflow or plan, render a self-contained interactive HTML file with `interactive-explainer` and open it with `orca file open`. For PRs hand off with `visual-review` (verdict line, desktop and mobile screenshots for UI, one graph for structural changes).
 
 ## Working rules
 - Reach other machines through Orca (`--environment my-pc`, `--environment brother-vm`) over Tailscale. Do not use SSH.
