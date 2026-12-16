@@ -23,7 +23,8 @@ mkdir -p "$OUT" "$ATLAS"; OUT="$(cd "$OUT" && pwd)"
 SECTIONS=""
 if [ "$PAGE_ONLY" = 1 ]; then
   [ -f "$OUT/ui/index.html" ] && SECTIONS+="ui "
-  for f in "$OUT"/*.html; do k="$(basename "$f" .html)"; [ "$k" = index ] || SECTIONS+="$k "; done
+  [ -f "$OUT/flow.html" ] && SECTIONS+="flow "
+  for f in "$OUT"/*.inspector.html; do [ -e "$f" ] && SECTIONS+="$(basename "$f" .inspector.html) "; done
 fi
 
 if [ "$PAGE_ONLY" = 0 ]; then
@@ -56,12 +57,12 @@ sys.exit(0 if not pats or any(fnmatch.fnmatch(f.strip(),p) or f.strip()==p for f
         python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); e=d["extraction"]; json.dump({"protocolVersion":0,"schema":e.get("schema","graph/v0"),"entities":e["entities"],"relationships":e.get("relationships",[])},open(sys.argv[1],"w"))' "$OUT/.$id-$side.json"
         python3 ".github/projections/$id/attach_pictures.py" "$OUT/.$id-$side.json" "$OUT/.$id-$side.json" "$ATLAS" ".ui-diff/shots/$shots"
       done
-      projections compare --before-extraction "$OUT/.$id-base.json" --after-extraction "$OUT/.$id-head.json" -p "$id" --trust --html "$OUT/$id.html" > "$OUT/$id.txt"
+      projections compare --before-extraction "$OUT/.$id-base.json" --after-extraction "$OUT/.$id-head.json" -p "$id" --trust --png "$OUT/$id.png" --html "$OUT/$id.inspector.html" > "$OUT/$id.txt"
       rm -f "$OUT/.$id-base.json" "$OUT/.$id-head.json"
     else
-      projections compare "$BASE..$HEAD" -p "$id" --trust --html "$OUT/$id.html" > "$OUT/$id.txt"
+      projections compare "$BASE..$HEAD" -p "$id" --trust --png "$OUT/$id.png" --html "$OUT/$id.inspector.html" > "$OUT/$id.txt"
     fi
-    grep -q "^No changes\|0 changes" "$OUT/$id.txt" && rm -f "$OUT/$id.html" || SECTIONS+="$id "
+    grep -q "^No changes\|0 changes" "$OUT/$id.txt" && rm -f "$OUT/$id.png" "$OUT/$id.inspector.html" || SECTIONS+="$id "
   done
 fi
 
@@ -83,11 +84,17 @@ for n, key in enumerate(sorted(set(sections), key=lambda k: (order.get(k, 3), k)
     title, src, height = titles.get(key, (f"Structure: {key}", f"{key}.html", 700))
     note = (Path(out) / f"{key}.txt")
     lines = [l for l in (note.read_text().splitlines() if note.exists() else []) if re.match(r"^\d+ changes? |^  (Added|Removed|Modified|Renamed) ", l)][:6]
-    parts.append(f'<section><h2>{n}. {html.escape(title)}</h2><p class="why"><!-- WHY:{key} -->{html.escape(" ".join(l.strip() for l in lines))} <a href="{src}" target="_blank">Open full page</a></p><iframe src="{src}" style="height:{height}px" title="{html.escape(title)}"></iframe></section>')
+    words = html.escape(" ".join(l.strip() for l in lines))
+    if key in ("ui", "flow"):
+        body = f'<a href="{src}" target="_blank">Open full page</a></p><iframe src="{src}" style="height:{height}px" title="{html.escape(title)}"></iframe>'
+    else:
+        body = f'</p><img src="{key}.png" alt="{html.escape(title)}" style="width:100%;border:1px solid #dcdcd6;border-radius:8px">'
+    parts.append(f'<section><h2>{n}. {html.escape(title)}</h2><p class="why"><!-- WHY:{key} -->{words} {body}</section>')
 page = Path(template).read_text().replace("{{REPO}}", html.escape(repo)).replace("{{BASE}}", base[:7]).replace("{{HEAD}}", head[:7]).replace("{{SECTIONS}}", "\n".join(parts))
 Path(out, "index.html").write_text(page)
 PY
 
 # 5. What to publish with publish_files, served path = path under <out>.
-( cd "$OUT" && find . -type f \( -name '*.html' -o -name '*.png' -o -name '*.apng' \) ! -path './ui/issues/*' | sed 's#^\./##' | sort ) > "$OUT/publish.txt"
+# Projections' interactive pages (<id>.inspector.html) need a web worker, which an Artifact page blocks: keep them local.
+( cd "$OUT" && find . -type f \( -name '*.html' -o -name '*.png' -o -name '*.apng' \) ! -name '*.inspector.html' ! -path './ui/issues/*' | sed 's#^\./##' | sort ) > "$OUT/publish.txt"
 echo "review.sh: wrote $OUT/index.html ($(wc -l < "$OUT/publish.txt") files in publish.txt). Fill in VERDICT and SUMMARY, then publish."
