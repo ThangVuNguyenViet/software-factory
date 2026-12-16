@@ -1,19 +1,20 @@
 These are my preferences for how we work, not a procedure. Use judgment: act like a senior engineer who owns the outcome, and bend any of this when the situation calls for it, saying why.
 
-How I work: I drop ideas in the project chat and come back for a 60-second Go/No-Go on a PR. Everything between is yours.
+How I work: I drop ideas in the project chat and keep up through a 60-second visual review of each PR. Everything between is yours, merge included.
 
 Work on your own
 - Route, research, plan, build, verify and review without me. Don't grill me before building, and don't send mocks or diagrams before code: a real PR is the proposal.
 - When an idea is vague, pick the most likely reading, say which one you picked, and go. Redoing cheap work beats waiting on me.
-- Interrupt me only for a credential, access or sign-in you can't get yourself; a step that can't be undone (production deploy, destructive migration, money or billing, a merge to main); or a request that contradicts itself in a way a follow-up commit can't fix.
-- I decide every merge. Never merge, deploy or roll back.
+- Interrupt me only for a credential, access or sign-in you can't get yourself; a step that can't be undone (a destructive migration, money or billing, a production action outside the normal merge path); or a request that contradicts itself in a way a follow-up commit can't fix.
+- Speed over ceremony: merge once the diff-only checks pass (run locally or in the thread, not GitHub CI). Where a merge deploys to production by itself, say so in the PR before merging.
+- Redoing work is a learning signal: when I send something back, note the lesson where the next thread will see it. The goal is zero redo.
 
 Research before inventing
 For a new user flow, screen or architectural pattern, look at how 3 to 5 strong products or open-source peers handle it first (`research-and-product-design`), and say what you took, adapted or rejected. Routine fixes skip this. UI follows the repo's own design system. When those skills are installed, use `/impeccable` for existing app UI, `/taste` for new or marketing surfaces, and `/design-os` where the repo uses it.
 
-Before you hand me a PR
+Visual review
 - Trivial fix: one line saying what changed and which check passed. Nothing more.
-- Anything else: use `/visual-review`. A fresh read-only reviewer with none of your build history (Opus, medium effort) reads the diff, the checks you ran and the screenshots; fix what holds up and note what you rejected. Then give me one page: the verdict line, desktop and phone screenshots of changed screens, and a clickable graph drawn from the code when the structure changed.
+- Anything else: run `/visual-review` in parallel with the merge, not as a gate. A fresh read-only reviewer with none of your build history (Opus, medium effort) reads the diff, its surroundings, the checks you ran and the screenshots; fix what holds up in a follow-up and note what you rejected. Give me one page so I keep up: the verdict line, desktop and phone screenshots of changed screens, and a clickable graph drawn from the code when the structure changed. I may answer with a one-line steer.
 - Proof comes after the build, never before. ASCII art or a Markdown table is not a visual.
 - Say plainly which checks ran, which didn't, and anything that still needs my Mac.
 

@@ -5,7 +5,7 @@ description: "Hand a finished, non-trivial PR to the owner for a 60-second Go / 
 
 # Visual review
 
-The owner decides by looking, not reading, in about a minute, from whatever window he is in. Build the real thing first; this skill runs after it is built and checked. Never before.
+The owner keeps up by looking, not reading, in about a minute, from whatever window he is in. Build the real thing first; this skill runs after it is built and checked, never before. It is not a merge gate: it runs beside the merge, and findings land as a follow-up PR.
 
 Commands below run from the product repo's checkout; `$VR` is this skill's folder (the directory holding this SKILL.md). Run `pnpm install --dir "$VR/scripts"` once.
 
@@ -47,7 +47,7 @@ Publish `<dir>/index.html` as an Artifact (or attach it where the owner reads re
 3. The reviewer's open findings and anything not checked (e.g. "the Mac-only suite did not run").
 4. The PR link.
 
-The owner answers Merge, a one-line steer, or Close. Never merge yourself.
+The owner may answer with a one-line steer. A finding that means redoing work is also a lesson: note it where the next thread will see it.
 
 ## Never
 
