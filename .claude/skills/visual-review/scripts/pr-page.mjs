@@ -346,7 +346,7 @@ export function reviewPage({ title, pr = null, head = null, system = '', screens
     const raw = source.replaceAll('&quot;', '"').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&')
     const drawn = draw(heading2 || 'Graph', raw)
     ids[k] = drawn ? drawn.ids : {}
-    if (!drawn) warnings.push(`graph ${k + 1} (${heading2 || 'Graph'}): archify could not draw it, so it keeps its Mermaid box (drawn from a CDN, so not offline)`)
+    if (!drawn) warnings.push(`graph ${k + 1} (${heading2 || 'Graph'}): archify could not draw it, so it keeps its Mermaid box (Mermaid is inlined, so it still draws offline)`)
     if (drawn) for (const node of Object.keys(graph.map ?? {})) if (!Object.values(drawn.ids).includes(node)) warnings.push(`graph ${k + 1}: ${node} is not in archify's drawing; its chip still shows its hunks`)
     const picture = drawn
       ? `<iframe data-nd-frame title="${escape(heading2 || 'Graph')}" srcdoc="${escape(withFrameScript(drawn.html, k))}"></iframe>`
@@ -356,6 +356,7 @@ export function reviewPage({ title, pr = null, head = null, system = '', screens
       .join('')
     return `<figure class="nd-graph" data-nd-graph="${k}">${picture}${chips ? `<div class="nd-chips">${chips}</div>` : ''}</figure>`
   })
+  const fallback = ids.some((drawn) => !Object.keys(drawn).length)
   const uiIds = new Set(result.ui)
   const data = { units: panelUnits(units, uiIds, highlight), byNode: result.byNode, other: result.other, labels, ids, pal: highlight?.palette ?? [] }
   const otherChip = `<div class="nd-chips"><button type="button" class="nd-chip nd-other" data-nd-node="other" aria-pressed="false">Other changes <span class="nd-count">${result.other.length}</span></button></div>`
@@ -370,8 +371,15 @@ ${body}
 ${redPanel(red)}
 </section>
 <script type="application/json" id="nd-data">${JSON.stringify(data).replaceAll('</', '<\\/')}</script>
-<script data-node-diff>${PANEL_SCRIPT}</script>`
+<script data-node-diff>${PANEL_SCRIPT}</script>${fallback ? inlineMermaid() : ''}`
   return { html: build({ title: pageTitle, body: wrap(system2, result.counts.ui), head }), counts: result.counts, warnings }
+}
+
+/** Mermaid's own bundle, inlined for graphs Archify did not draw, so the page needs no CDN (claude.ai artifacts and file:// alike). */
+function inlineMermaid() {
+  const file = join(HERE, 'node_modules', 'mermaid', 'dist', 'mermaid.min.js')
+  if (!existsSync(file)) return ''
+  return `<script data-mermaid-inline>${readFileSync(file, 'utf8').replaceAll('</script', '<\\/script')}</script>`
 }
 
 function option(args, name) {

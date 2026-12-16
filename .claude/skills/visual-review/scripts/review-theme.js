@@ -292,7 +292,8 @@
 
   const start = async () => {
     try {
-      ({ default: mermaid } = await import(MERMAID));
+      // A page built without Archify carries Mermaid inline (window.mermaid), so it draws offline and inside sandboxed viewers.
+      ({ default: mermaid } = window.mermaid ? { default: window.mermaid } : await import(MERMAID));
     } catch {
       // Offline: each diagram stays as its source, in the page's own colours.
       return;
