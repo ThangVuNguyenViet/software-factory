@@ -20,7 +20,7 @@ bash <software-factory>/.claude/skills/visual-review/scripts/review.sh --repo <r
 
 It runs, and writes into `<folder>`:
 - **`ui/`**: ui-diff on the affected screens at desktop (1440) and iPhone 13, base vs head, clock frozen, noise re-checked, axe and layout checks. Config: software-factory `ui-diff/<repo>.json`. Skipped when the repo has none (or `--no-ui`).
-- **`<id>.html` per projection** in software-factory `projections/<repo>/`, skipped when none of its files changed. A projection with `attach_pictures.py` (the screen graph) gets each screen's picture from the atlas and this run's captures, so its page shows the changed screens, before and after, with the screens they link to.
+- **`<id>.png` per projection** in software-factory `projections/<repo>/`, skipped when none of its files changed (its interactive `<id>.inspector.html` stays local: it needs a web worker, which an Artifact page blocks). A projection with `attach_pictures.py` (the screen graph) gets each screen's picture from the atlas and this run's captures, so its page shows the changed screens, before and after, with the screens they link to.
 - **`index.html`** from `templates/review-index.html`: verdict and summary blanks, then a section per page in the owner's order (screens, screen graph, behaviour, structure).
 - **`publish.txt`**: every file to publish.
 
