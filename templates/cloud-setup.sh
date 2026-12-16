@@ -16,7 +16,7 @@ PW_VERSION=$(node -p "require('$(npm root -g)/playwright/package.json').version"
 UI_DIFF_HOME=/root/.cache/ui-diff; mkdir -p "$UI_DIFF_HOME"
 ( cd "$UI_DIFF_HOME"
   [ -f package.json ] || echo '{"name":"ui-diff-tools","private":true}' > package.json
-  npm install --silent --no-audit --no-fund "playwright@$PW_VERSION" pixelmatch@5.3.0 pngjs@7 axe-core@4.10.3
+  npm install --silent --no-audit --no-fund "playwright@$PW_VERSION" pixelmatch@5.3.0 pngjs@7.0.0 axe-core@4.10.3
   echo "playwright@^1 pixelmatch@5.3.0 pngjs@7 axe-core@4.10.3" > node_modules/.ui-diff-ok )
 
 # 3. Projections CLI (githubnext/projections), release v0.7.0, checksum pinned here.

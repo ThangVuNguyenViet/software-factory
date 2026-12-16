@@ -5,7 +5,7 @@
 # ~/.claude-<account>) and `gh auth login` once on the VM.
 set -euo pipefail
 umask 077
-NODE_VER=24.22.3; GH_VER=${GH_VER:-}
+NODE_VER=24.22.3; CLAUDE_VER=${CLAUDE_VER:-2.1.348}; GH_VER=${GH_VER:-2.107.0}
 B="$HOME/.local/bin"; O="$HOME/.local/opt"; mkdir -p "$B" "$O"
 verify() { printf '%s  %s\n' "$1" "$2" | sha256sum -c - >/dev/null; }
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
@@ -21,11 +21,11 @@ for b in node npm npx; do ln -sfn "$O/node/node-v$NODE_VER-linux-x64/bin/$b" "$B
 export PATH="$B:$PATH"
 
 # Claude Code
-[ -x "$B/claude" ] || npm install -g --prefix "$HOME/.local" @anthropic-ai/claude-code
+[ -x "$B/claude" ] || npm install -g --prefix "$HOME/.local" "@anthropic-ai/claude-code@$CLAUDE_VER"
 
-# GitHub CLI (latest unless GH_VER set; checksum from the release's own checksums file)
+# GitHub CLI, pinned (checksum from the release's own checksums file)
 if [ ! -x "$B/gh" ]; then
-  ver=${GH_VER:-$(curl -fsSL https://api.github.com/repos/cli/cli/releases/latest | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p' | head -1)}
+  ver=$GH_VER
   f="gh_${ver}_linux_amd64.tar.gz"; base="https://github.com/cli/cli/releases/download/v$ver"
   curl -fsSL -o "$tmp/$f" "$base/$f"
   sum=$(curl -fsSL "$base/gh_${ver}_checksums.txt" | awk -v f="$f" '$2==f{print $1}')

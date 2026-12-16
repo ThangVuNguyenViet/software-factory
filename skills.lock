@@ -4,5 +4,6 @@ ui-diff           davidamunga/ui-diff           fa0f3624d6fba147da99391babdd5b09
 impeccable        pbakaus/impeccable            637e3adaa1adc72a38bbb80c82e1f200f239ceec  .claude/skills/impeccable         Apache-2.0
 visual-explainer  nicobailon/visual-explainer   916b21212eac7ed002d00ef5dd12695099775521  plugins/visual-explainer          MIT
 floorplan         haydenschmitty/floorplan      94f81b463b7617e06d873ac71323ce71644c8399  skills/floorplan                  MIT
-design-os         jangtrinh/design-os           1ce67a0                                   skills/design-os                  PolyForm-Shield-1.0.0
-humanizer         blader/humanizer              -                                         -                                 MIT
+design-os         jangtrinh/design-os           1ce67a0                                   skills/design-os,docs/cookbook.md,commands/doctor.md,llms.txt,PRIVACY.md  PolyForm-Shield-1.0.0
+humanizer         blader/humanizer              -                                         -                                 MIT (Hermes Agent port, kept by hand)
+projections       githubnext/projections        -                                         -                                 MIT (written by projections 0.7.0 init --claude)

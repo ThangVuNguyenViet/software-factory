@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 # Copy each upstream skill in skills.lock into .claude/skills/<name>/ at its pinned commit, with its LICENSE.
 # Run after changing a commit in skills.lock, then commit the result. A "-" commit is kept by hand (not synced).
+# A path may list extra files after a comma (dir,file,file): they are copied into the skill keeping their repo-relative path.
 #   scripts/sync-skills.sh            # every entry
 #   scripts/sync-skills.sh ui-diff    # one entry
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+for want in "$@"; do
+  grep -qE "^$want[[:space:]]" "$root/skills.lock" || { echo "no entry named $want in skills.lock" >&2; exit 1; }
+done
 grep -v '^#' "$root/skills.lock" | while read -r name repo commit path license; do
   [ -n "${name:-}" ] || continue
   [ $# -eq 0 ] || [[ " $* " == *" $name "* ]] || continue
@@ -15,7 +19,9 @@ grep -v '^#' "$root/skills.lock" | while read -r name repo commit path license; 
   git -C "$src" -c advice.detachedHead=false checkout -q "$commit"
   dest="$root/.claude/skills/$name"
   rm -rf "$dest"; mkdir -p "$dest"
-  cp -R "$src/$path/." "$dest/"
+  IFS=, read -r dir extras <<<"$path"
+  cp -R "$src/$dir/." "$dest/"
+  for extra in ${extras//,/ }; do mkdir -p "$dest/$(dirname "$extra")"; cp "$src/$extra" "$dest/$extra"; done
   for f in LICENSE LICENSE.md LICENSE.txt NOTICE.md; do [ -f "$src/$f" ] && [ ! -f "$dest/$f" ] && cp "$src/$f" "$dest/$f"; done
   printf '%s %s %s\n' "$repo" "$(git -C "$src" rev-parse HEAD)" "$path" > "$dest/UPSTREAM"
   echo "synced $name ($license) from $repo@${commit:0:7}"

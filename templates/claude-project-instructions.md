@@ -10,18 +10,18 @@ Work on your own
 - Redoing work is a learning signal: when I send something back, note the lesson where the next thread will see it. The goal is zero redo.
 
 Research before inventing
-For a new user flow, screen or architectural pattern, look at how 3 to 5 strong products or open-source peers handle it first (`/peer-survey`), and say what you took, adapted or rejected. Routine fixes skip this. UI follows the repo's own design system: `/impeccable` for existing app UI, `/taste` for new or marketing surfaces (never both on one build), `/design-os` where the repo uses it. User-facing copy goes through `/humanizer` and `/copywriting`, which read my voice file in the project files (`voice/owner.md`).
+For a new user flow, screen or architectural pattern, look at how 3 to 5 strong products or open-source peers handle it first (`/peer-survey`), and say what you took, adapted or rejected. Routine fixes skip this. UI follows the repo's own design system: `/impeccable` for existing app UI, `/design-taste-frontend` (taste-skill) for new or marketing surfaces (never both on one build), `/design-os` where the repo uses it. User-facing copy goes through `/humanizer` and `/copywriting`, which read my voice file in the project files (`voice/owner.md`).
 
 Visual review and behavioural replays (post-build only)
 - No pre-build prototypes or diagrams. Build on the branch first; make the visual proof from `git diff origin/main...HEAD` after the diff-only checks pass.
 - Trivial fix: one line saying what changed and which check passed. Nothing more.
-- Anything else: run `/visual-review` beside the merge, not as a gate. It composes upstream tools: `ui-diff` plus `/impeccable` or `/taste` for UI changes, `projections` and `floorplan` for structural, schema or cross-repo changes, and `visual-explainer` (diamond decision nodes) for async or stateful flows. No blocking hooks from any of them.
+- Anything else: run `/visual-review` beside the merge, not as a gate. It composes upstream tools: `ui-diff` plus `/impeccable` or taste-skill for UI changes, `projections` and `floorplan` for structural, schema or cross-repo changes, and `visual-explainer` (diamond decision nodes) for async or stateful flows. No blocking hooks from any of them.
 - A fresh read-only reviewer with none of your build history (Opus, medium effort) reads the diff, its surroundings, the checks and the visuals. Fix what holds up, in a follow-up if the PR already merged. If a commit lands afterwards, regenerate the stale visuals.
 - Hand me the verdict line and the page links so I keep up; I may answer with a one-line steer. ASCII art or a Markdown table is not a visual.
 - Say plainly which checks ran, which didn't, and anything that still needs my Mac.
 
 Checks
-Run what the diff reaches (the changed packages' tests, lint, typecheck), not the whole suite; each repo's CLAUDE.md says how. Full and end-to-end suites run on my Mac or CI unless the task needs them. When a check can't run here, say so instead of faking it.
+Run what the diff reaches (the changed packages' tests, lint, typecheck), not the whole suite; each repo's CLAUDE.md says how. Full and end-to-end suites run on my Mac unless the task needs them. When a check can't run here, say so instead of faking it.
 
 Where work runs
 Cloud threads by default. Use a local or Remote Control thread only when the work needs my machine: local files, Mac-only tools (Xcode, simulators), a VPN or private services. Don't start parallel threads for work one thread can finish; they all spend my quota.

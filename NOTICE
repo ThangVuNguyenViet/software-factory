@@ -51,4 +51,6 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-Upstream skills copied whole into .claude/skills/ (ui-diff, impeccable, visual-explainer, floorplan, design-os, humanizer) keep their own LICENSE file in their folder; skills.lock names each source and commit.
+Upstream skills copied whole into .claude/skills/ (ui-diff, impeccable, visual-explainer, floorplan, design-os) keep their own LICENSE file in their folder; skills.lock names each source and commit. projections/SKILL.md was written by the projections 0.7.0 CLI (MIT, LICENSE in its folder).
+
+.claude/skills/humanizer/ is the Hermes Agent port of blader/humanizer (https://github.com/blader/humanizer, MIT, Copyright (c) 2025 Siqi Chen; LICENSE in its folder), edited for the owner's voice file; scripts/add_pair.py is the owner's own.

@@ -9,18 +9,18 @@ Run **after** the build and the diff-only checks pass, on any non-trivial PR. Sk
 
 **Staleness:** if a commit lands after the review ran, mark the earlier evidence stale and re-run only the affected steps before handing off.
 
-Every tool below is an upstream skill copied into this pack (`skills.lock`), so cloud threads have it. Pick by `git diff --name-only origin/main...HEAD`.
+Every tool below is an upstream skill that cloud threads have: pinned copies in this pack (`skills.lock`), and taste-skill plus the `projections` CLI from the cloud setup script. Pick by `git diff --name-only origin/main...HEAD`.
 
 ## 1. UI files changed
 
 1. **`ui-diff`**: before and after screenshots of the affected routes at desktop and phone width, with frozen clock, pixel diffs and measured style changes. For Flutter, its golden-test mode. In a cloud thread it cannot push its `ui-diff-assets` image branch, so build its local review page (`viewer.cjs`) and publish that page as an Artifact instead of posting images to the PR.
-2. **Fresh independent reviewer**: a read-only subagent (`Agent`, `model: opus`, `effort: medium`) that never saw the build. It gets the goal in the owner's words, the diff, the check output and the ui-diff report. It runs `/impeccable critique` and `/impeccable audit` for existing app UI, or `/taste` in review-only mode for new or marketing surfaces. Never run both on one build. Fix P0 and P1 findings on the same branch, or in a follow-up when the PR already merged.
+2. **Fresh independent reviewer**: a read-only subagent (`Agent`, `model: opus`, `effort: medium`) that never saw the build. It gets the goal in the owner's words, the diff, the check output and the ui-diff report. It runs `/impeccable critique` and `/impeccable audit` for existing app UI, or uses taste-skill (`/design-taste-frontend`) as the critique checklist for new or marketing surfaces, without building. Never both on one build. Fix P0 and P1 findings on the same branch, or in a follow-up when the PR already merged.
 
 ## 2. Backend, API, schema or cross-module structure changed
 
-1. **`projections`**: deterministic before and after views of public APIs, DB schemas or dependencies. A repo without `.github/projections/` runs `projections init --claude` once; the CLI is installed by the cloud setup script.
-2. **`visual-explainer`**, only when async queues, retries, webhooks or multi-step state machines change: one animated replay of 6 to 10 steps, with decision nodes as diamonds, traced strictly from `origin/main...HEAD` (its `diff-review` or `state-machine` command with `references/motion.md`). Never a generic "system flow" chart.
-3. **`floorplan`**, only when the change spans services or repos: refresh the map and mark the touched path.
+1. **`projections`**: deterministic before and after views of public APIs, DB schemas or dependencies. Keep the projection definitions out of the product repo: they live in software-factory under `projections/<repo>/`, passed with `--root` (create one with `projections init <id> --root <that folder>` the first time). Publish the comparison view as an Artifact.
+2. **`visual-explainer`**, only when async queues, retries, webhooks or multi-step state machines change: one animated replay of 6 to 10 steps, with decision nodes as diamonds, traced strictly from `origin/main...HEAD` (its `diff-review` or `state-machine` command with `references/motion.md`). Its own visual check needs `playwright-core` and is skipped in cloud threads; check the published page instead. Never a generic "system flow" chart.
+3. **`floorplan`**, only when the change spans services or repos: refresh the map, mark the touched path, and export one file with `node floorplan/serve.mjs --export --include flows,recent` to publish (its live server is not reachable from a cloud thread). Don't commit its `floorplan/` folder to the product repo.
 
 ## 3. Hand-off
 

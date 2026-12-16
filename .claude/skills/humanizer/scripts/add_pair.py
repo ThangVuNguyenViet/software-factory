@@ -24,8 +24,10 @@ EVERY = 10
 def voice_file(arg):
     if arg or os.environ.get('OWNER_VOICE_FILE'):
         return Path(arg or os.environ['OWNER_VOICE_FILE'])
-    project = Path('/mnt/project-files/voice/owner.md')
-    return project if project.exists() else Path.home() / '.agents' / 'voice' / 'owner.md'
+    # In a Claude project thread the voice file lives in the project files, which outlive the container.
+    if Path('/mnt/project-files').is_dir():
+        return Path('/mnt/project-files/voice/owner.md')
+    return Path.home() / '.agents' / 'voice' / 'owner.md'
 
 
 def text_of(value):
@@ -81,6 +83,7 @@ def status(path):
 def mark_summarised(path):
     content = path.read_text(encoding='utf-8') if path.exists() else ''
     total, _ = counts(content)
+    path.parent.mkdir(parents=True, exist_ok=True)
     with path.open('a', encoding='utf-8') as handle:
         if content and not content.endswith('\n'):
             handle.write('\n')
