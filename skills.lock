@@ -8,3 +8,20 @@ design-os         jangtrinh/design-os           1ce67a0                         
 icm-architect     RinDig/icm-architect          8bc2f5610d3843b3ffa31a142effe6b6337fef3c  .                                 MIT
 humanizer         blader/humanizer              -                                         -                                 MIT (Hermes Agent port, kept by hand)
 projections       githubnext/projections        -                                         -                                 MIT (written by projections 0.7.0 init --claude)
+product-marketing coreyhaines31/marketingskills 913b9028f33948979784d5fe012f604d42eb9b7c  skills/product-marketing          MIT
+marketing-plan    coreyhaines31/marketingskills 913b9028f33948979784d5fe012f604d42eb9b7c  skills/marketing-plan             MIT
+launch            coreyhaines31/marketingskills 913b9028f33948979784d5fe012f604d42eb9b7c  skills/launch                     MIT
+social            coreyhaines31/marketingskills 913b9028f33948979784d5fe012f604d42eb9b7c  skills/social                     MIT
+content-strategy  coreyhaines31/marketingskills 913b9028f33948979784d5fe012f604d42eb9b7c  skills/content-strategy           MIT
+influencer-marketing coreyhaines31/marketingskills 913b9028f33948979784d5fe012f604d42eb9b7c  skills/influencer-marketing       MIT
+video             coreyhaines31/marketingskills 913b9028f33948979784d5fe012f604d42eb9b7c  skills/video                      MIT
+customer-research coreyhaines31/marketingskills 913b9028f33948979784d5fe012f604d42eb9b7c  skills/customer-research          MIT
+pricing           coreyhaines31/marketingskills 913b9028f33948979784d5fe012f604d42eb9b7c  skills/pricing                    MIT
+offers            coreyhaines31/marketingskills 913b9028f33948979784d5fe012f604d42eb9b7c  skills/offers                     MIT
+paywalls          coreyhaines31/marketingskills 913b9028f33948979784d5fe012f604d42eb9b7c  skills/paywalls                   MIT
+aso               coreyhaines31/marketingskills 913b9028f33948979784d5fe012f604d42eb9b7c  skills/aso                        MIT
+onboarding        coreyhaines31/marketingskills 913b9028f33948979784d5fe012f604d42eb9b7c  skills/onboarding                 MIT
+referrals         coreyhaines31/marketingskills 913b9028f33948979784d5fe012f604d42eb9b7c  skills/referrals                  MIT
+marketing-loops   coreyhaines31/marketingskills 913b9028f33948979784d5fe012f604d42eb9b7c  skills/marketing-loops            MIT
+community-marketing coreyhaines31/marketingskills 913b9028f33948979784d5fe012f604d42eb9b7c  skills/community-marketing        MIT
+sales-enablement  coreyhaines31/marketingskills 913b9028f33948979784d5fe012f604d42eb9b7c  skills/sales-enablement           MIT
