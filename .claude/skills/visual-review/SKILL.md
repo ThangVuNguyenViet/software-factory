@@ -31,8 +31,9 @@ Takes about 4 to 5 minutes for CareHub (two harness builds, then a TypeScript AP
 1. Read `ui/measured.md` (Possible problems first) and the zoom images; check any "possible problem" on the live page before calling it a bug. Write `ui/summary.md` (What changed, Worth a look, Not checked) and run `node <ui-diff>/scripts/viewer.cjs --report <folder>/ui`.
 2. Only when async queues, retries, webhooks or a state machine changed: one visual-explainer replay of 6 to 10 steps from `origin/main...HEAD` (its `diff-review` command, `references/motion.md`, decision nodes as diamonds), rendered with `node <visual-explainer>/kit/render.mjs` until it shows no ✗, saved as `<folder>/flow.html`; then `review.sh ... --page-only` to add it to the page.
 3. Fill `index.html`'s VERDICT and SUMMARY comments, and a WHY comment per section where a finding needs saying.
-4. Publish `<folder>` as **one** Artifact with `publish_files` (each line of `publish.txt`, served at that path), and keep a copy under the project files.
-5. **Fresh independent reviewer**: a read-only subagent (`Agent`, `model: opus`, `effort: medium`) that never saw the build gets the goal in the owner's words, the diff, the check output and the page. It runs `/impeccable critique` and `/impeccable audit` for existing app UI, or uses taste-skill (`/design-taste-frontend`) as the checklist for new or marketing surfaces. Never both. Fix P0 and P1 findings on the branch, or in a follow-up when the PR already merged.
+4. **README graphs**: the product repo's README shows its screens, architecture and data flow as Mermaid, so the owner sees the system on GitHub. When the PR changes the screen list, regenerate the Screens blocks with `python3 scripts/readme-screens.py docs/ui/screen-flow.yaml` (overview) and `--group App` (inside the app); when it adds or moves a service, a container or a step of the main data flow, edit those graphs by hand. Same PR, no workflow or skill names in the README.
+5. Publish `<folder>` as **one** Artifact with `publish_files` (each line of `publish.txt`, served at that path), and keep a copy under the project files.
+6. **Fresh independent reviewer**: a read-only subagent (`Agent`, `model: opus`, `effort: medium`) that never saw the build gets the goal in the owner's words, the diff, the check output and the page. It runs `/impeccable critique` and `/impeccable audit` for existing app UI, or uses taste-skill (`/design-taste-frontend`) as the checklist for new or marketing surfaces. Never both. Fix P0 and P1 findings on the branch, or in a follow-up when the PR already merged.
 
 ## 3. Hand-off
 
@@ -44,6 +45,7 @@ One short message: **Go** or **No-Go** and why in one sentence, the page link, t
 
 - `ui-diff/<repo>.json`: dev command (`{port}`), ready path, routes always worth a look, named by the screen ids of the repo's screen graph so pictures land in the atlas under those names.
 - `projections/<repo>/<id>/`: `projections init <id> --extractor <built-in>` (`projections explore --list` names the ones that fit), or a custom extractor; copy `projections/carehub/screens/` for a screen graph over the repo's screen list.
+- README: a Screens graph (from the repo's screen list; `readme-screens.py` reads CareHub's `screen-flow.yaml` shape), an Architecture graph and a Data flow graph, each checked by rendering it once.
 - Flutter: ui-diff's golden-test mode (`--snapshots`) gives the same atlas from goldens.
 
 ## Never
