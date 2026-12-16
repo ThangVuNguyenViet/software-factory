@@ -1,6 +1,0 @@
-events:
-  ship: [housekeep, sweep]
-  merge: [housekeep, sweep]
-run:
-  housekeep: { script: scripts/housekeep.py }
-  sweep: { script: scripts/sweep.py }

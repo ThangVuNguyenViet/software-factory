@@ -1,51 +1,45 @@
 # AGENTS.md
 
-The owner's shared skills, templates and stack defaults. No orchestrator, daemon or hook lives here: Claude Code Projects runs the work (coordinator plus threads). Attach this repo to every Claude project so its `.claude/skills/` load in every thread; then read the target repo's own AGENTS.md.
+The owner's skill pack, templates and stack defaults. No orchestrator, daemon or hook lives here: Claude Code Projects runs the work (coordinator plus threads). Attach this repo to every Claude project so its `.claude/skills/` load in every thread, cloud or local; then read the target repo's own AGENTS.md.
 
 ## Layout
 | Path | What it is |
 | --- | --- |
-| `.claude/skills/<name>/` | Skills every thread loads by description. Helper scripts sit in the skill's own `scripts/`, documented in its `SKILL.md`. |
+| `.claude/skills/<name>/` | The skills. Upstream ones are pinned copies (`skills.lock`, each folder's `UPSTREAM` file); never edit them, re-sync instead. |
+| `skills.lock`, `scripts/sync-skills.sh` | Upstream repo, commit and path of each copied skill; the script re-copies them. |
 | `templates/claude-project-instructions.md` | The text to paste into each claude.ai project's instructions. |
-| `templates/` | Files a new repo starts from: `AGENTS.repo.md`, `justfile`, `.worktreeinclude`, `cloud-setup.sh`. |
+| `templates/cloud-setup.sh` | Cloud environment setup: the tools the skills call (ui-diff's browser kit, projections CLI, taste-skill). |
+| `templates/` | Also `AGENTS.repo.md`, `justfile`, `.worktreeinclude`, `vm-bootstrap.sh` (a Linux VM for Remote Control threads). |
 | `standards/` | Stack defaults (TypeScript, Flutter + Serverpod, deployment). |
 
-The custom factory (dispatcher, god, loop, bin/, libexec/) is at the tag `archive/v1-custom-factory`; the Orca era (Foreman soul, Orca templates, review-artifact, pr-draft) is at commit `d734ece`.
+History: the custom factory is at the tag `archive/v1-custom-factory`; the Orca era and the custom review scripts at commit `d734ece` and in PR #1020's history.
 
 ## Skills
-| Skill | Use |
-| --- | --- |
-| `visual-review` | Hand a non-trivial PR to the owner: fresh reviewer, screenshots, clickable system graph, verdict line. |
-| `research-and-product-design` | Steal before inventing a new screen, flow or architecture. |
-| `ui-research` | Full crawl of peer products for big UI work (local thread: the owner signs in). |
-| `interactive-explainer` | One interactive page explaining a domain or use case (needs Archify: local thread). |
-| `statechart` | Check a TLA+ or Lean model and draw it. |
-| `no-comments`, `unslop` | Strip comment slop from a diff; cut AI tells from prose. |
-| `correct` | Turn a repeated agent mistake into a failing check. |
-| `maintain-verification-skill` | Keep a repo's verify skill honest. |
-
-## Repos
-| Repo | GitHub | Note |
+| Skill | Source | Use |
 | --- | --- | --- |
-| carehub | Braise-Lab/carehub | Cloud threads; full checks and releases run on the owner's Mac |
-| paino | Braise-Lab/paino | macOS app: builds and fdb need a local Mac thread |
-| recsys | Braise-Lab/recsys | |
-| braise-ai | Braise-Lab/braise-ai | |
-| baron, braise | ThangVuNguyenViet/baron, ThangVuNguyenViet/braise | |
-| nestle-vn, kfc | Braise-Lab/nestle-vn, Braise-Lab/kfc | |
+| `visual-review` | own | Post-build composer: picks the upstream tools below, fresh reviewer, verdict line. |
+| `ui-diff` | davidamunga/ui-diff | Before/after screenshots, pixel and style diffs of affected routes. |
+| `impeccable` | pbakaus/impeccable | Critique and audit of existing app UI (skill only, no hook). |
+| `taste-skill` | Leonxlnx/taste-skill | New or marketing surfaces. Installed by `cloud-setup.sh` (40 MB of assets). |
+| `visual-explainer` | nicobailon/visual-explainer | Animated replays of async or stateful flows. |
+| `floorplan` | haydenschmitty/floorplan | Whole-app or cross-repo map. |
+| `projections` | githubnext/projections | Code-derived structural diffs; `projections init --claude` writes its skill into each repo. |
+| `design-os` | jangtrinh/design-os | DESIGN:OS CLI router (`npx ease-design`); its cookbook and self-check live upstream. |
+| `peer-survey` | own | 3 to 5 peers before inventing a screen, flow or architecture. |
+| `humanizer`, `copywriting` | blader/humanizer, own | User-facing copy in the owner's voice (`/mnt/project-files/voice/owner.md`, never in a repo). |
+| `statechart`, `no-comments`, `unslop`, `maintain-verification-skill`, `correct` | pstack | Verification and writing helpers. |
 
 ## Checks (diff-only)
-Run the tests of the skill whose scripts you changed; there is no repo-wide build.
-
 ```sh
-cd .claude/skills/visual-review/scripts && pnpm install --frozen-lockfile && node --test
-cd .claude/skills/interactive-explainer/scripts && pnpm install --frozen-lockfile && node --test
-python3 -m py_compile .claude/skills/ui-research/scripts/*.py .claude/skills/research-and-product-design/scripts/*.py
+python3 -m pytest -q .claude/skills/humanizer/scripts     # when humanizer's script changes
+bash -n templates/*.sh scripts/*.sh                        # when a shell script changes
+scripts/sync-skills.sh <name> && git diff --stat           # after bumping a commit in skills.lock
 ```
 
 ## Rules
-- Keep skills portable: no paths into a machine. When a skill needs a local-only tool (Archify, a signed-in browser), its `SKILL.md` says so, so a cloud thread can say what it could not do.
+- Prefer an upstream skill to writing one. Own skills are markdown; the only scripts here are lifecycle ones (`scripts/`, `templates/`).
+- Keep skills portable: no paths into one machine. A skill that needs a local-only tool says so in its `SKILL.md`.
 - No blocking hooks (`{"decision": "block"}`), no daemons, no polling loops. Safety checks are advisory.
 - Skills describe preferences and outcomes, not gates. Never add a pre-build approval step.
-- Setup scripts fail loudly: no `|| true` that hides a broken step.
-- Third-party skill text keeps its license in `NOTICE`.
+- Setup scripts fail loudly: no `|| true`. Pin every download by commit, version or checksum.
+- Third-party text keeps its license: in its folder, and in `NOTICE` for adapted copies.

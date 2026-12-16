@@ -1,9 +1,0 @@
-<!doctype html>
-<title>A label with a semicolon</title>
-<pre class="mermaid">
-stateDiagram-v2
-  [*] --> TurnRunning
-  TurnRunning --> Queued: owner sends guidance
-  Queued --> NextTurn: turn ends; sent as a new prompt
-  NextTurn --> [*]
-</pre>

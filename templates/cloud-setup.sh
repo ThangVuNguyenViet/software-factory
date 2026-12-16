@@ -1,17 +1,40 @@
 #!/usr/bin/env bash
-# Starting point for a Claude Code cloud environment's Setup script (Project settings > Cloud environment > Setup script).
-# Runs as root on Ubuntu before each new session and is cached; keep it under 5 minutes. It cannot read the environment's
-# variables or secrets. Fail loudly: no `|| true`.
+# Claude Code cloud environment Setup script (Project settings > Cloud environment > Setup script).
+# Runs as root on Ubuntu before each new session and is cached; keep it under 5 minutes. It cannot read the
+# environment's variables or secrets. Fail loudly: no `|| true`. Repo dependencies install inside the session.
+# Upstream skills themselves come from software-factory's .claude/skills (attach that repo to the project);
+# this script installs only the tools those skills call, pinned and checksummed.
 set -euo pipefail
 BIN=/root/.local/bin; mkdir -p "$BIN"
 
-# 1. The toolchain versions the repos pin (Node from nodejs.org, pnpm via corepack, Flutter, Java...). Delete what no repo uses.
-# NODE_VERSION=24.x.y
-# mkdir -p /opt/node && curl -fsSL "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-x64.tar.xz" | tar -xJ -C /opt/node --strip-components=1
-# COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack enable --install-directory "$BIN" pnpm
+# 1. Project toolchain (Node, pnpm, Flutter, Postgres, locales...). Add what the project's repos pin.
 
-# 2. System packages tests need (locales, Postgres, ffmpeg...).
-# apt-get install -y --no-install-recommends <packages>
+# 2. ui-diff's screenshot toolchain, pinned to the Playwright that the image already ships, so its browser
+#    (PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers) matches and nothing is downloaded. The marker line must equal
+#    the package list in .claude/skills/ui-diff/scripts/setup.sh, or ui-diff reinstalls with playwright@^1.
+PW_VERSION=$(node -p "require('$(npm root -g)/playwright/package.json').version")
+UI_DIFF_HOME=/root/.cache/ui-diff; mkdir -p "$UI_DIFF_HOME"
+( cd "$UI_DIFF_HOME"
+  [ -f package.json ] || echo '{"name":"ui-diff-tools","private":true}' > package.json
+  npm install --silent --no-audit --no-fund "playwright@$PW_VERSION" pixelmatch@5.3.0 pngjs@7 axe-core@4.10.3
+  echo "playwright@^1 pixelmatch@5.3.0 pngjs@7 axe-core@4.10.3" > node_modules/.ui-diff-ok )
 
-# Chromium and Playwright are pre-installed: never reinstall them. visual-review's screenshot script uses them.
-# Repo dependencies install inside the session from lockfiles (the repo is not checked out yet when this runs).
+# 3. Projections CLI (githubnext/projections), release v0.7.0, checksum pinned here.
+PROJ_SHA=fe8c198e579dfd583bbc53a38438128ffa6c1ba20ac784239e2383186b4525c6
+if ! "$BIN/projections" --version 2>/dev/null | grep -q '^projections 0.7.0$'; then
+  curl -fsSL -o /tmp/projections https://github.com/githubnext/projections/releases/download/v0.7.0/gh-projections-linux-amd64
+  echo "$PROJ_SHA  /tmp/projections" | sha256sum -c - >/dev/null
+  install -m 0755 /tmp/projections "$BIN/projections"; rm -f /tmp/projections
+fi
+
+# 4. taste-skill is 40 MB of assets, too big to copy into the pack: install it as a user skill, pinned.
+TASTE_COMMIT=952435f63acece7d2fcb4b4d3c1786c1c43603e0
+if [ "$(cat /root/.claude/skills/taste-skill/.commit 2>/dev/null)" != "$TASTE_COMMIT" ]; then
+  rm -rf /tmp/taste && git clone -q --filter=blob:none https://github.com/Leonxlnx/taste-skill /tmp/taste
+  git -C /tmp/taste -c advice.detachedHead=false checkout -q "$TASTE_COMMIT"
+  mkdir -p /root/.claude/skills && rm -rf /root/.claude/skills/taste-skill
+  cp -R /tmp/taste/skills/taste-skill /root/.claude/skills/taste-skill && cp /tmp/taste/LICENSE /root/.claude/skills/taste-skill/
+  echo "$TASTE_COMMIT" > /root/.claude/skills/taste-skill/.commit; rm -rf /tmp/taste
+fi
+
+echo "ui-diff tools: playwright $PW_VERSION | $("$BIN/projections" --version) | taste-skill ${TASTE_COMMIT:0:7}"

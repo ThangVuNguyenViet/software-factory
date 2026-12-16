@@ -1,1 +1,0 @@
-{ "tables": { "public.conversations": { "name": "conversations", "columns": { "id": { "name": "id", "type": "uuid", "primaryKey": true, "notNull": true } }, "foreignKeys": {} } } }

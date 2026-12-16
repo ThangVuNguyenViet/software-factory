@@ -1,4 +1,0 @@
-schema_version: "1.1"
-name: cms-2-trial-to-buyer
-expected_outcome: |
-  An explainer of CMS-2 that traces trialists, the daily bandit, the holdout and the senders to the code and flags that nothing is sent and purchases are not linked back.

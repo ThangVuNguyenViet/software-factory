@@ -27,9 +27,6 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-.claude/skills/interactive-explainer/SKILL.md keeps one small pattern, MIT: the rule that a system diagram is a Context diagram unless another adds something,
-from softaworks/agent-toolkit `c4-architecture`.
-
 .claude/skills/statechart/ comes from pstack, which takes it from Cursor's team kit (@cursor-skill/statechart), used under the MIT License below.
 
 MIT License
@@ -53,3 +50,5 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+Upstream skills copied whole into .claude/skills/ (ui-diff, impeccable, visual-explainer, floorplan, design-os, humanizer) keep their own LICENSE file in their folder; skills.lock names each source and commit.
