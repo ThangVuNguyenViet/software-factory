@@ -1,0 +1,33 @@
+{
+  "id": "screens",
+  "title": "CareHub screens",
+  "extractor": {
+    "sources": [
+      ".github/projections/screens/extract.py"
+    ],
+    "access": "files",
+    "command": [
+      "python3",
+      ".github/projections/screens/extract.py"
+    ]
+  },
+  "renderer": {
+    "sources": [
+      ".github/projections/screens/renderer/src",
+      ".github/projections/screens/renderer/package.json"
+    ],
+    "bundle": ".github/projections/screens/renderer/dist"
+  },
+  "tokens": {
+    "estimator": "1"
+  },
+  "relevance": [
+    "docs/ui/screen-flow.yaml"
+  ],
+  "execution": {
+    "scope": [
+      "docs/ui/screen-flow.yaml"
+    ],
+    "determinism": "pure"
+  }
+}

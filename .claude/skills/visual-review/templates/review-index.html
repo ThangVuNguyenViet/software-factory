@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Visual review: {{REPO}} {{BASE}} → {{HEAD}}</title>
+<style>
+body{margin:0;font:16px/1.5 ui-sans-serif,-apple-system,"Segoe UI",sans-serif;color:#1d1d1b;background:#fafaf7}
+main{max-width:1240px;margin:0 auto;padding:32px 20px 64px}
+h1{font-size:28px;line-height:1.2;margin:0 0 8px}h2{font-size:20px;margin:0 0 4px}
+.verdict{font-size:18px;margin:0 0 6px}.meta{color:#5f5f5a;font-size:14px;margin:0 0 28px}
+section{margin:0 0 40px}.why{color:#5f5f5a;margin:0 0 12px;max-width:70ch}a{color:inherit}
+iframe{width:100%;border:1px solid #dcdcd6;border-radius:8px;background:#fff}
+</style></head><body><main>
+<h1>Visual review: {{REPO}}</h1>
+<p class="verdict"><!-- VERDICT: "Go." or "No-Go." and why, in one sentence --></p>
+<p class="summary"><!-- SUMMARY: what changed for users, and what was not checked --></p>
+<p class="meta">base {{BASE}} → head {{HEAD}}</p>
+{{SECTIONS}}
+</main></body></html>

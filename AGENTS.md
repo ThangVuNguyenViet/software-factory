@@ -19,7 +19,7 @@ History: the custom factory is at the tag `archive/v1-custom-factory`; the Orca 
 ## Skills
 | Skill | Source | Use |
 | --- | --- | --- |
-| `visual-review` | own | Post-build composer: picks the upstream tools below, fresh reviewer, verdict line. |
+| `visual-review` | own | Post-build review page in one command (`scripts/review.sh`): screen atlas, screen graph, structure diffs, then verdict and fresh reviewer. |
 | `ui-diff` | davidamunga/ui-diff | Before/after screenshots, pixel and style diffs of affected routes. |
 | `impeccable` | pbakaus/impeccable | Critique and audit of existing app UI (skill only, no hook). |
 | `design-taste-frontend` (taste-skill) | Leonxlnx/taste-skill | New or marketing surfaces. Installed by `cloud-setup.sh` (40 MB of assets). |
@@ -34,12 +34,12 @@ History: the custom factory is at the tag `archive/v1-custom-factory`; the Orca 
 ## Checks (diff-only)
 ```sh
 (cd .claude/skills/humanizer/scripts && python3 -m unittest test_add_pair)   # when humanizer's script changes
-bash -n templates/*.sh scripts/*.sh                        # when a shell script changes
+bash -n templates/*.sh scripts/*.sh .claude/skills/visual-review/scripts/*.sh   # when a shell script changes
 scripts/sync-skills.sh <name> && git diff --stat           # after bumping a commit in skills.lock
 ```
 
 ## Rules
-- Prefer an upstream skill to writing one. Own skills are markdown; the only scripts here are lifecycle ones (`scripts/`, `templates/`).
+- Prefer an upstream skill to writing one. Own skills are markdown, except glue that saves every run tokens (owner, 16 Dec 2026): `visual-review/scripts/` and `templates/` wire upstream tools together and draw nothing themselves. Lifecycle scripts live in `scripts/` and `templates/`.
 - Keep skills portable: no paths into one machine. A skill that needs a local-only tool says so in its `SKILL.md`.
 - No blocking hooks (`{"decision": "block"}`), no daemons, no polling loops. Safety checks are advisory.
 - Skills describe preferences and outcomes, not gates. Never add a pre-build approval step.
