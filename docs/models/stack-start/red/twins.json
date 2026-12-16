@@ -1,9 +1,0 @@
-{
- "proposed.cfg": {
-  "HandBackOnlyForNewMain": "red/red-HandBackOnlyForNewMain.cfg",
-  "UpdateOncePerMainHead": "red/red-UpdateOncePerMainHead.cfg"
- },
- "before": {
-  "today.cfg": "the start before sf#896: HandBackOnlyForNewMain breaks on it (tests/test_stack_start_model.py checks that it does)"
- }
-}

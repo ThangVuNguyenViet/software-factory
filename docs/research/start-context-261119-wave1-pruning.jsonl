@@ -1,7 +1,0 @@
-{"label": "before", "tokens": {"hackathon": 69027, "software-factory": 63731, "empty": 59759, "no-mcp": 54021, "no-skills": 45658, "project-only": 39368}, "errors": {}}
-{"label": "1 drop Session/Rules/Paths/Naming prompt block", "tokens": {"hackathon": 68153, "software-factory": 62858, "empty": 58599, "no-mcp": 52856, "no-skills": 44497, "project-only": 39375}, "errors": {}}
-{"label": "2 remove codemode read redirect", "tokens": {"hackathon": 68163, "software-factory": 62866, "empty": 58602, "no-mcp": 52861, "no-skills": 44502, "project-only": 39372}, "errors": {}}
-{"label": "3 prune unused skills, disable 4 synced plugins", "tokens": {"hackathon": 67692, "software-factory": 62087, "empty": 57810, "no-mcp": 52205, "no-skills": 44500, "project-only": 39371}, "errors": {}}
-{"label": "4 MCP: claude.ai connectors off, tinyfish and figma on demand", "tokens": {"hackathon": 63827, "software-factory": 58185, "empty": 53911, "no-mcp": 52201, "no-skills": 44501, "project-only": 39370}, "errors": {}}
-{"label": "5 fold 10 global rule files into CLAUDE.md", "tokens": {"hackathon": 56987, "software-factory": 51350, "empty": 47077, "no-mcp": 45363, "no-skills": 37663, "project-only": 39369}, "errors": {}}
-{"label": "4 narrowed: deny Wispr Flow, Claude Docs, Figma connectors only (kfc-studio kept)", "tokens": {"hackathon": 57021, "software-factory": 51690, "empty": 47420, "no-mcp": 45399, "no-skills": 37697, "project-only": 39375}, "errors": {}}

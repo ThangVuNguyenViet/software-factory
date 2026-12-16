@@ -1,6 +1,0 @@
-{
- "proposed.cfg": {
-  "NoDeadFix": "today.cfg",
-  "NoEndlessHold": "nocap.cfg"
- }
-}

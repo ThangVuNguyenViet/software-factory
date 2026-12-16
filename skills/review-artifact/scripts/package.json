@@ -1,0 +1,17 @@
+{
+  "name": "review-artifact-scripts",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test" },
+  "dependencies": {
+    "@dagrejs/dagre": "^3.1.4",
+    "dependency-cruiser": "16.10.4",
+    "jsdom": "26.1.0",
+    "mermaid": "11.4.1",
+    "sharp": "^0.35.6",
+    "shiki": "4.6.0",
+    "typescript": "5.9.3",
+    "yaml": "2.9.1"
+  },
+  "devDependencies": { "playwright-core": "1.56.1" }
+}

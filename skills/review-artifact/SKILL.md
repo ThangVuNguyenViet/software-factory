@@ -1,6 +1,6 @@
 ---
 name: review-artifact
-description: "Create the visual review page for a pull request so the owner can decide Merge / Send back / Hold in seconds by looking, not reading. The page has two parts and nothing else (owner, 2026-12-04): Screens (the UI atlas: real screenshots as graph nodes, coloured by what the PR changed, only when the PR changes UI) and System (the workflow / dataflow / architecture graph, a click on a node shows that node's diff). It is built by one script (bin/ship review-page review) from system.md and ui-atlas.json, and lives in ~/review-staging/<repo>-pr-<n>/, never in the repo or on GitHub. The PR's implementor builds it as the last step of its job and names its path in worker_done. Use this skill whenever the user asks for a \"review artifact\", \"review page\", \"PR review page\", \"visual PR summary\", \"ship review\", a handoff page, or a structured summary to review a PR before merging, and whenever a PR needs its review page, even if the user only says \"open the PR\"."
+description: "Create the visual review page for a pull request so the owner can decide Merge / Send back / Hold in seconds by looking, not reading. The page has two parts and nothing else (owner, 2026-12-04): Screens (the UI atlas: real screenshots as graph nodes, coloured by what the PR changed, only when the PR changes UI) and System (the workflow / dataflow / architecture graph, a click on a node shows that node's diff). It is built by one script (scripts/review-page.mjs review) from system.md and ui-atlas.json, and lives in ~/review-staging/<repo>-pr-<n>/, never in the repo or on GitHub. The PR's fresh reviewer (or its implementor when no reviewer ran) builds it and names its path in worker_done. Use this skill whenever the user asks for a \"review artifact\", \"review page\", \"PR review page\", \"visual PR summary\", \"ship review\", a handoff page, or a structured summary to review a PR before merging, and whenever a PR needs its review page, even if the user only says \"open the PR\"."
 ---
 
 # Review Artifact
@@ -14,7 +14,7 @@ Both parts show the change **in place, against how it works today** (owner, 5 De
 
 A part with nothing to show is not drawn. A docs-only or tiny PR still shows System: when system.md draws no graph the builder draws one node, "N files changed", claiming every non-UI file.
 
-The page carries one small title line (PR number, title, short head SHA) and an invisible `<meta name="pr-head">` the gate reads. It has **no** verdict banner, "Review: none", merge line or Copy button, checks or stats tables, steps, intro or summary prose, "what changed" text or reviewer prose. That information goes elsewhere: the verdict line, the head SHA and the review state go in `worker_done`; the dispatcher merges with `gh pr merge <n> --merge` on the owner's Merge, never pinned to a head.
+The page carries one small title line (PR number, title, short head SHA) and an invisible `<meta name="pr-head">` naming the head. It has **no** verdict banner, "Review: none", merge line or Copy button, checks or stats tables, steps, intro or summary prose, "what changed" text or reviewer prose. That information goes elsewhere: the verdict line, the head SHA and the review state go in `worker_done`; the owner merges.
 
 ## What never counts as visual
 
@@ -26,11 +26,11 @@ The owner refused all of these (28 Nov). Do not produce them, even as a fallback
 
 ## Who builds it, and when
 
-On a dispatcher task the PR's Opus reviewer builds the page (ADR 0046, owner 2026-12-09), after its approve or its third request changes, for that head, and records it with `bin/dispatch worker-done <task> --role review --pr <n> --review-page <path>`. Outside the dispatcher, the worker that opened the PR builds it as the last step of its job and names its path in `worker_done`. It is built once per head and rebuilt only when the owner asks for a change. After a third request changes, the Must-Fix still open go on the page (a short list in system.md), so the owner sees what he merges.
+The fresh Opus reviewer builds the page after its verdict, for that head, and names the path in `worker_done`. When no reviewer ran, the worker that opened the PR builds it as the last step of its job. It is built once per head and rebuilt only when the owner asks for a change. After a third request changes, the Must-Fix still open go on the page (a short list in system.md), so the owner sees what he merges.
 
 ## Evidence comes from the reviewer
 
-Every PR gets one fresh Opus reviewer, at most 3 rounds (`sdlc/WORKFLOW.md`, step 7). When one ran, the page reuses its captures and graphs and does not redo them: the author of the page must not decide what the evidence is, and two captures of the same screen disagree.
+Every non-trivial PR gets one fresh Opus reviewer (see the Foreman soul). When one ran, the page reuses its captures and graphs and does not redo them: the author of the page must not decide what the evidence is, and two captures of the same screen disagree.
 
 - For UI changes the atlas comes from the repo's own deterministic command (baron: `pnpm ui:review <base>..<head> --out <folder>`), which reads the baselines at the base and the head from git. Do not hand-draw a screen flow.
 - For a change to services, APIs, data models, queues, workflows or dataflow the reviewer also draws the before and after graphs; you reuse them in system.md.
@@ -76,23 +76,21 @@ You do not count coverage and you do not list leftovers: every non-UI hunk no no
 
 A node is a screen, component or state; `parent` is the screen or component it belongs to (null = on the app flow); `status` is added, removed, changed (structure or pixels) or same; `before` and `after` are the base's and the head's picture (paths relative to the folder; added has `after` only, removed `before` only). Edges join two top-level nodes (the app flow, `label` the link's text) or two nodes of one parent (that screen's deep dive: a declared `transition`, else the order the tests `visit` them). The builder lays the graph out, downscales the pictures (under 10 MB a page) and draws it offline; an old screens.json (`pairs`, `flow`, `atlas`) is still read but draws nothing.
 
-**UI code stays off the page.** Files that the project's ship.json `ui` globs mark as UI (`ui/references.mjs` `uiGlob`, tests exempt) are left out of the panel, and the page only says "N UI hunks, see the screens".
+**UI code stays off the page.** Files that the project's `ship.json` `ui.globs` (optional file in the target repo; `scripts/references.mjs` `uiGlob`, tests exempt) mark as UI are left out of the panel, and the page only says "N UI hunks, see the screens".
 
 There is no review.md: nothing the page used to say in prose is rendered any more.
 
 ## Build it
 
 ```sh
-bin/ship review-page review --dir ~/review-staging/<repo>-pr-<n> --git <checkout of the repo> --pr <n>
+node <this skill>/scripts/review-page.mjs review --dir ~/review-staging/<repo>-pr-<n> --git <checkout of the repo> --pr <n>
 ```
 
-(`node <software-factory>/review/review-page.mjs review ...` from another repository.) It reads the diff `base..head` from the checkout (read-only), draws each Mermaid graph with Archify (`libexec/archify_graph.py`, whose `finalize` validates layout, routes and both themes), and writes `index.html` in the folder. A click on a node, or on its chip under the graph, shows its hunks file by file with their line ranges; a second click clears the panel. It works from `file://` with no network, in light and dark.
+It needs `pnpm install` once in `scripts/`. It reads the diff `base..head` from the checkout (read-only), draws each Mermaid graph with Archify (`scripts/archify_graph.py`, whose `finalize` validates layout, routes and both themes), and writes `index.html` in the folder. A click on a node, or on its chip under the graph, shows its hunks file by file with their line ranges; a second click clears the panel. It works from `file://` with no network, in light and dark.
 
 When the PR changes a state machine or a multi-step flow, add its checked statechart to System: model it with the `statechart` skill on the PR's head (and on its base when the flow existed before), run archify `finalize` on each `chart.lifecycle.json`, and name in system.md the rules TLC checked, the model's bounds (such as at most 2 send backs) and the results of the skill's "Tie the model to the code" checks (handlers, path replays, the trace of real logs). A rule that breaks is a Must-Fix before the page is built, never something the owner finds on the page.
 
 It prints the coverage line and warnings (a `nodes` line naming a node not in the graph, a claim that matches no hunk, a graph Archify could not draw, which keeps its Mermaid box). Nothing refuses; fix what the warnings name and build again.
-
-Where GOD's gate exists (`~/.orca/bots/god/bin/review-gate.mjs`), it verifies the reviewer's manifest, not the page.
 
 ## Check it before handing it over (receipts, not pictures)
 
@@ -104,14 +102,10 @@ Owner rule, 2026-12-03: **never look at the picture of a graph or diagram on thi
 
 Report the receipts, the size and the path, not how the page looks.
 
-## Delivery: the Mac page server
+## Delivery
 
-Name the page's path (`~/review-staging/<repo>-pr-<n>/index.html`) in `worker_done` and record it with `bin/dispatch worker-done`. The one Mac page server (localhost:8765, launchd `com.software-factory.pages`) serves it with the Merge, Send back and Hold buttons and it opens in the owner's Chrome; Orca's own Needs-you item links it, with no options on the item (ADR 0046). The page you build carries no decision UI of its own; the server adds the buttons. Never publish it with `orca artifacts share` (a link outside this Mac) unless the owner explicitly allowed it for this PR.
+Open the page for the owner with `orca file open ~/review-staging/<repo>-pr-<n>/index.html` (Orca's HTML viewer). Name the path in `worker_done`. Never publish it with `orca artifacts share` (a link outside this machine) unless the owner explicitly allowed it for this PR.
 
 **Nothing goes to GitHub.** Do not commit the page or its pictures, do not link or embed them in the PR body, and never upload them to a public host. Never put private URLs, tokens or customer data in the page.
 
-In `worker_done`, report the PR head SHA, the review verdict line (or "Review: none"), the page's path and size, and the coverage line: this is where the information the page no longer carries lives.
-
-## Opening the page
-
-A page the owner should see opens in Google Chrome with focus: `open -a 'Google Chrome' <url>` (plain `open <url>` when Chrome is missing). The dispatcher does this itself once the page is recorded with `bin/dispatch worker-done`.
+In `worker_done`, report the PR head SHA, the review verdict line (or "Review: none"), the page's path and size, and the coverage line.

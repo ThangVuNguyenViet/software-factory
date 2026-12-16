@@ -1,0 +1,4 @@
+# Untracked files Orca copies from the main checkout into every new worktree.
+.env
+.env.local
+.env.*.local
