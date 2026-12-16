@@ -7,7 +7,7 @@ The owner's skill pack, templates and stack defaults. No orchestrator, daemon or
 | --- | --- |
 | `.claude/skills/<name>/` | The skills. Upstream ones are pinned copies (`skills.lock`, each folder's `UPSTREAM` file); never edit them, re-sync instead. |
 | `skills.lock`, `scripts/sync-skills.sh` | Upstream repo, commit and path of each copied skill; the script re-copies them. |
-| `projections/<repo>/` | Projection definitions for each product repo (created on first use). |
+| `projections/<repo>/<id>/` | Projection definitions for each product repo, copied into the checkout's `.github/projections/` for a run and removed after (`--root` outside the product repo does not work). |
 | `ui-diff/<repo>.json` | ui-diff config for each product repo's screenshot atlas (`run.sh --config`). CareHub's runs the main checkout's harness on both worktrees, so an old base still starts. |
 | `templates/claude-project-instructions.md` | The text to paste into each claude.ai project's instructions. |
 | `templates/cloud-setup.sh` | Cloud environment setup: the tools the skills call (ui-diff's browser kit, projections CLI, taste-skill). |
@@ -25,7 +25,7 @@ History: the custom factory is at the tag `archive/v1-custom-factory`; the Orca 
 | `design-taste-frontend` (taste-skill) | Leonxlnx/taste-skill | New or marketing surfaces. Installed by `cloud-setup.sh` (40 MB of assets). |
 | `visual-explainer` | nicobailon/visual-explainer | Animated replays of async or stateful flows. |
 | `floorplan` | haydenschmitty/floorplan | Whole-app or cross-repo map. |
-| `projections` | githubnext/projections | Code-derived structural diffs. Definitions live here under `projections/<repo>/` (`--root`), never in the product repo. |
+| `projections` | githubnext/projections | Code-derived structural diffs. Definitions live here under `projections/<repo>/`, copied in for a run, never committed to the product repo. |
 | `design-os` | jangtrinh/design-os | DESIGN:OS CLI router; run `npx ease-design@0.7.1`. Skip its `self_check.py`: it checks design-os's own repo. |
 | `peer-survey` | own | 3 to 5 peers before inventing a screen, flow or architecture. |
 | `humanizer`, `copywriting` | blader/humanizer, own | User-facing copy in the owner's voice (`/mnt/project-files/voice/owner.md`, never in a repo). |

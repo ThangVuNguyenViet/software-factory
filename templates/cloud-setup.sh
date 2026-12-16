@@ -25,6 +25,11 @@ UI_DIFF_HOME=/root/.cache/ui-diff; mkdir -p "$UI_DIFF_HOME"
   npm install --silent --no-audit --no-fund "playwright@$PW_VERSION" pixelmatch@5.3.0 pngjs@7.0.0 axe-core@4.10.3
   echo "playwright@^1 pixelmatch@5.3.0 pngjs@7 axe-core@4.10.3" > node_modules/.ui-diff-ok )
 
+# 2b. visual-explainer's page check imports playwright-core from the skill's own folder (git-ignored node_modules).
+if [ -d software-factory/.claude/skills/visual-explainer ]; then
+  npm install --silent --no-save --no-audit --no-fund --prefix software-factory/.claude/skills/visual-explainer "playwright-core@$PW_VERSION"
+fi
+
 # 3. Projections CLI (githubnext/projections), release v0.7.0, checksum pinned here.
 PROJ_SHA=fe8c198e579dfd583bbc53a38438128ffa6c1ba20ac784239e2383186b4525c6
 if ! "$BIN/projections" --version 2>/dev/null | grep -q '^projections 0.7.0$'; then
