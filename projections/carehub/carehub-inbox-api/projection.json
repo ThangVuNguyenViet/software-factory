@@ -1,0 +1,18 @@
+{
+  "id": "carehub-inbox-api",
+  "title": "CareHub inbox API (review cards)",
+  "extractor": "typescript-public-api",
+  "comparator": "api-compatibility",
+  "renderer": "api",
+  "presentation": {
+    "versionAttributes": [
+      "value"
+    ]
+  },
+  "inputs": {
+    "tsconfig": "services/carehub-inbox/tsconfig.json",
+    "entrypoints": [
+      "services/carehub-inbox/src/review-cards.ts"
+    ]
+  }
+}
