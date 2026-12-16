@@ -20,7 +20,7 @@ grep -v '^#' "$root/skills.lock" | while read -r name repo commit path license; 
   dest="$root/.claude/skills/$name"
   rm -rf "$dest"; mkdir -p "$dest"
   IFS=, read -r dir extras <<<"$path"
-  cp -R "$src/$dir/." "$dest/"
+  cp -R "$src/$dir/." "$dest/"; rm -rf "$dest/.git"
   for extra in ${extras//,/ }; do mkdir -p "$dest/$(dirname "$extra")"; cp "$src/$extra" "$dest/$extra"; done
   for f in LICENSE LICENSE.md LICENSE.txt NOTICE.md; do [ -f "$src/$f" ] && [ ! -f "$dest/$f" ] && cp "$src/$f" "$dest/$f"; done
   printf '%s %s %s\n' "$repo" "$(git -C "$src" rev-parse HEAD)" "$path" > "$dest/UPSTREAM"

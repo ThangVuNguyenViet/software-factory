@@ -25,6 +25,7 @@ History: the custom factory is at the tag `archive/v1-custom-factory`; the Orca 
 | `design-taste-frontend` (taste-skill) | Leonxlnx/taste-skill | New or marketing surfaces. Installed by `cloud-setup.sh` (40 MB of assets). |
 | `visual-explainer` | nicobailon/visual-explainer | Animated replays of async or stateful flows. |
 | `floorplan` | haydenschmitty/floorplan | Whole-app or cross-repo map. |
+| `icm-architect` | RinDig/icm-architect | Folder-as-architecture workspaces (Context map, Record library); the owner's context repo is built with it. |
 | `projections` | githubnext/projections | Code-derived structural diffs. Definitions live here under `projections/<repo>/`, copied in for a run, never committed to the product repo. |
 | `design-os` | jangtrinh/design-os | DESIGN:OS CLI router; run `npx ease-design@0.7.1`. Skip its `self_check.py`: it checks design-os's own repo. |
 | `peer-survey` | own | 3 to 5 peers before inventing a screen, flow or architecture. |
