@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Screen flow</title>
+<style>
+  :root { --bg:#f6f5f1; --card:#fff; --line:#dcdcd6; --ink:#1d1d1b; --muted:#6b6b66; --amber:#b7791f; --amber-soft:#fdf3e1;
+          --green:#2f855a; --green-soft:#e6f4ea; --red:#c53030; --red-soft:#fdecec; --edge:#a3a39c; }
+  * { box-sizing:border-box }
+  body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif }
+  header { position:sticky; top:0; z-index:5; background:var(--bg); border-bottom:1px solid var(--line); padding:10px 16px;
+           display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center }
+  header h1 { font-size:15px; margin:0 }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; flex:1 }
+  .chip { border:1px solid var(--line); background:var(--card); border-radius:999px; padding:2px 10px; cursor:pointer; font:inherit; font-size:13px }
+  .chip.modified { border-color:var(--amber); background:var(--amber-soft) }
+  .chip.added { border-color:var(--green); background:var(--green-soft) }
+  .chip.removed { border-color:var(--red); background:var(--red-soft) }
+  .chip[aria-current="true"] { outline:2px solid var(--ink) }
+  .tools { display:flex; gap:6px; align-items:center }
+  button.tool { border:1px solid var(--line); background:var(--card); border-radius:6px; padding:3px 10px; cursor:pointer; font:inherit; font-size:13px }
+  button.tool[aria-pressed="true"] { background:var(--ink); color:#fff; border-color:var(--ink) }
+  button.tool:disabled { opacity:.4; cursor:default }
+  main { position:relative; padding:16px; display:grid; grid-template-columns:minmax(180px,1fr) minmax(0,3.4fr) minmax(180px,1fr); gap:0 64px; align-items:start }
+  .col { display:flex; flex-direction:column; gap:14px; min-width:0 }
+  .col h2 { font-size:12px; font-weight:500; color:var(--muted); margin:0 0 2px; text-transform:uppercase; letter-spacing:.04em }
+  .card { position:relative; z-index:1; background:var(--card); border:1px solid var(--line); border-radius:10px; padding:8px; cursor:pointer;
+          transition:box-shadow .15s, transform .15s }
+  .card:hover { box-shadow:0 2px 10px rgba(0,0,0,.08); transform:translateY(-1px) }
+  .card.modified { border-color:var(--amber); box-shadow:inset 0 0 0 1px var(--amber) }
+  .card.added { border-color:var(--green); box-shadow:inset 0 0 0 1px var(--green) }
+  .card.removed { border-color:var(--red); border-style:dashed }
+  .card .name { font-weight:600 }
+  .card .route, .card .via { color:var(--muted); font-size:12px; overflow-wrap:anywhere }
+  .card .via b { color:var(--ink); font-weight:600 }
+  .card img { display:block; width:100%; border-radius:6px; border:1px solid var(--line); margin-top:6px; background:#fafaf7 }
+  .card .noimg { margin-top:6px; border:1px dashed var(--line); border-radius:6px; color:var(--muted); font-size:12px; padding:14px; text-align:center }
+  .badge { display:inline-block; font-size:11px; border-radius:999px; padding:0 8px; margin-left:6px; vertical-align:2px }
+  .badge.modified { background:var(--amber-soft); color:var(--amber) } .badge.added { background:var(--green-soft); color:var(--green) }
+  .badge.removed { background:var(--red-soft); color:var(--red) }
+  .focus { cursor:default }
+  .focus:hover { transform:none; box-shadow:none }
+  .focus .name { font-size:18px }
+  .focus .pics { display:grid; gap:10px; margin-top:8px }
+  .focus .pics.two { grid-template-columns:1fr 1fr }
+  .focus figure { margin:0 } .focus figcaption { font-size:12px; color:var(--muted) }
+  .focus img { cursor:zoom-in; margin-top:2px }
+  .focus.mobile .pics:not(.two) { max-width:420px; margin-left:auto; margin-right:auto }
+  svg.edges { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; overflow:visible; z-index:0 }
+  .lightbox { position:fixed; inset:0; background:rgba(20,20,18,.86); display:none; z-index:10; overflow:auto; cursor:zoom-out; padding:24px }
+  .lightbox.open { display:block } .lightbox img { display:block; max-width:none; margin:0 auto; border-radius:6px }
+  .empty { color:var(--muted); font-size:13px }
+  @media (max-width: 900px) { main { grid-template-columns:1fr; gap:16px } svg.edges { display:none } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Screen flow</h1>
+  <div class="chips" id="chips"></div>
+  <div class="tools">
+    <button class="tool" id="back" disabled title="Back (Backspace)">← Back</button>
+    <button class="tool cmp" data-cmp="both" aria-pressed="true">Side by side</button>
+    <button class="tool cmp" data-cmp="before" aria-pressed="false">Before</button>
+    <button class="tool cmp" data-cmp="after" aria-pressed="false">After</button>
+    <button class="tool" id="desktop" aria-pressed="true">Desktop</button>
+    <button class="tool" id="mobile" aria-pressed="false">Phone</button>
+  </div>
+</header>
+<main id="stage">
+  <svg class="edges" id="edges"></svg>
+  <section class="col" id="left"></section>
+  <section class="col" id="center"></section>
+  <section class="col" id="right"></section>
+</main>
+<div class="lightbox" id="lightbox"><img alt=""></div>
+<script>
+const DATA = /*DATA*/null;
+const byId = new Map(DATA.nodes.map(n => [n.id, n]));
+const changed = DATA.nodes.filter(n => n.status !== 'same');
+let view = 'desktop', focus = null, cmp = 'both';
+const trail = [];
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const statusWord = {modified:'changed', added:'new', removed:'removed'};
+const pic = (n, side) => { const p = n.pics[view] || n.pics.desktop; return p && (p[side] || p.after || p.before); };
+
+function chips() {
+  document.getElementById('chips').innerHTML = changed.length
+    ? '<span class="empty">Changed:</span>' + changed.map(n => `<button class="chip ${n.status}" data-go="${esc(n.id)}" aria-current="${n.id === focus}">${esc(n.label)}</button>`).join('')
+    : '<span class="empty">No screen changed.</span>';
+}
+
+function neighbour(n, links, side) {
+  const lines = links.map(e => {
+    const word = e.status === 'same' ? '' : ` <b>(${statusWord[e.status] || e.status})</b>`;
+    const dir = e.from === focus ? `From ${esc(byId.get(focus).label)}` : `To ${esc(byId.get(focus).label)}`;
+    return `<div class="via">${dir}: ${e.via ? '“' + esc(e.via) + '”' : ''}${word}</div>`;
+  }).join('');
+  const img = pic(n, 'after');
+  return `<div class="card ${n.status}" data-go="${esc(n.id)}" data-node="${esc(n.id)}" data-side="${side}" tabindex="0" role="button" aria-label="Focus ${esc(n.label)}">
+    <div class="name">${esc(n.label)}${n.status !== 'same' ? `<span class="badge ${n.status}">${statusWord[n.status]}</span>` : ''}</div>
+    ${n.route ? `<div class="route">${esc(n.route)}</div>` : ''}${lines}
+    ${img ? `<img src="${img}" alt="${esc(n.label)}" loading="lazy">` : '<div class="noimg">No picture yet</div>'}</div>`;
+}
+
+function render() {
+  const n = byId.get(focus);
+  const ins = new Map(), outs = new Map();
+  for (const e of DATA.edges) {
+    if (e.to === focus && e.from !== focus) ins.set(e.from, [...(ins.get(e.from) || []), e]);
+    if (e.from === focus && e.to !== focus) outs.set(e.to, [...(outs.get(e.to) || []), e]);
+  }
+  // A screen that both leads here and is led to stands on the right, with both links.
+  for (const [id, links] of ins) if (outs.has(id)) { outs.set(id, [...outs.get(id), ...links]); ins.delete(id); }
+  const order = m => [...m].sort(([a], [b]) => (byId.get(a).status === 'same') - (byId.get(b).status === 'same') || byId.get(a).label.localeCompare(byId.get(b).label));
+  document.getElementById('left').innerHTML = '<h2>Comes from</h2>' + (ins.size ? order(ins).map(([id, l]) => neighbour(byId.get(id), l, 'left')).join('') : '<div class="empty">Nothing links here.</div>');
+  document.getElementById('right').innerHTML = '<h2>Goes to</h2>' + (outs.size ? order(outs).map(([id, l]) => neighbour(byId.get(id), l, 'right')).join('') : '<div class="empty">No links out.</div>');
+  const p = n.pics[view] || n.pics.desktop;
+  const one = (side, word) => `<div class="pics"><figure><figcaption>${word}</figcaption><img src="${p[side]}" alt="${esc(n.label)} ${word}"></figure></div>`;
+  const figs = p && p.before && p.after && cmp !== 'both' ? one(cmp, cmp === 'before' ? 'Before' : 'After')
+    : p && p.before && p.after
+    ? `<div class="pics two"><figure><figcaption>Before</figcaption><img src="${p.before}" alt="${esc(n.label)} before"></figure><figure><figcaption>After</figcaption><img src="${p.after}" alt="${esc(n.label)} after"></figure></div>`
+    : p ? `<div class="pics"><figure><img src="${p.after || p.before}" alt="${esc(n.label)}"></figure></div>` : '<div class="noimg">No picture yet</div>';
+  document.getElementById('center').innerHTML = `<h2>Focused</h2><div class="card focus ${n.status} ${view}" data-node="${esc(n.id)}">
+    <div class="name">${esc(n.label)}${n.status !== 'same' ? `<span class="badge ${n.status}">${statusWord[n.status]}</span>` : ''}</div>
+    ${n.route ? `<div class="route">${esc(n.route)}</div>` : ''}${figs}</div>`;
+  document.getElementById('back').disabled = !trail.length;
+  chips();
+  for (const img of document.querySelectorAll('main img')) if (!img.complete) img.addEventListener('load', edges, {once: true});
+  edges();
+}
+
+function edges() {
+  const svg = document.getElementById('edges'), stage = document.getElementById('stage').getBoundingClientRect();
+  const center = document.querySelector('.focus');
+  if (!center) return;
+  const c = center.getBoundingClientRect();
+  const cards = [...document.querySelectorAll('.card[data-side]')];
+  const color = s => s === 'added' ? 'var(--green)' : s === 'removed' ? 'var(--red)' : s === 'modified' ? 'var(--amber)' : 'var(--edge)';
+  let out = '<defs>' + ['edge', 'green', 'red', 'amber'].map(k => `<marker id="h-${k}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--${k})"/></marker>`).join('') + '</defs>';
+  const groups = {left: cards.filter(x => x.dataset.side === 'left'), right: cards.filter(x => x.dataset.side === 'right')};
+  for (const [side, list] of Object.entries(groups)) list.forEach((card, i) => {
+    const r = card.getBoundingClientRect();
+    const port = c.top - stage.top + 40 + (list.length > 1 ? (Math.min(c.height, 600) - 80) * i / (list.length - 1) : 0);
+    const y = r.top - stage.top + Math.min(r.height / 2, 46);
+    const id = card.dataset.node;
+    const links = DATA.edges.filter(e => (e.from === id && e.to === focus) || (e.from === focus && e.to === id));
+    for (const e of links) {
+      const intoFocus = e.to === focus;
+      const x1 = side === 'left' ? r.right - stage.left : c.right - stage.left;
+      const x2 = side === 'left' ? c.left - stage.left : r.left - stage.left;
+      const [ya, yb] = side === 'left' ? [y, port] : [port, y];
+      const reverse = (side === 'left') !== intoFocus;
+      const k = e.status === 'added' ? 'green' : e.status === 'removed' ? 'red' : e.status === 'modified' ? 'amber' : 'edge';
+      const off = links.length > 1 ? (intoFocus ? 6 : -6) : 0;
+      const m = (x1 + x2) / 2;
+      out += `<path d="M${x1} ${ya + off} C${m} ${ya + off}, ${m} ${yb + off}, ${x2} ${yb + off}" fill="none" stroke="${color(e.status)}" stroke-width="${e.status === 'same' ? 1.5 : 2.5}"${e.status === 'removed' ? ' stroke-dasharray="6 4"' : ''} ${reverse ? 'marker-start' : 'marker-end'}="url(#h-${k})"/>`;
+    }
+  });
+  svg.innerHTML = out;
+}
+
+function go(id, remember = true) {
+  if (!byId.has(id) || id === focus) return;
+  if (remember && focus) trail.push(focus);
+  focus = id;
+  history.replaceState(null, '', '#' + encodeURIComponent(id));
+  render();
+  window.scrollTo({top: 0, behavior: 'smooth'});
+}
+
+document.addEventListener('click', ev => {
+  const target = ev.target.closest('[data-go]');
+  if (target) return go(target.dataset.go);
+  const img = ev.target.closest('.focus img');
+  const box = document.getElementById('lightbox');
+  if (img) { box.querySelector('img').src = img.src; box.classList.add('open'); return; }
+  if (ev.target.closest('#lightbox')) box.classList.remove('open');
+});
+document.addEventListener('keydown', ev => {
+  if (ev.key === 'Escape') document.getElementById('lightbox').classList.remove('open');
+  if ((ev.key === 'Backspace' || ev.key === 'ArrowLeft' && ev.altKey) && trail.length) { ev.preventDefault(); back(); }
+  if (ev.key === 'Enter' && ev.target.dataset && ev.target.dataset.go) go(ev.target.dataset.go);
+});
+function back() { const id = trail.pop(); if (id) { focus = null; go(id, false); } }
+document.getElementById('back').onclick = back;
+for (const v of ['desktop', 'mobile']) document.getElementById(v).onclick = () => {
+  view = v;
+  for (const w of ['desktop', 'mobile']) document.getElementById(w).setAttribute('aria-pressed', String(w === v));
+  render();
+};
+for (const b of document.querySelectorAll('.cmp')) b.onclick = () => {
+  cmp = b.dataset.cmp;
+  for (const o of document.querySelectorAll('.cmp')) o.setAttribute('aria-pressed', String(o === b));
+  render();
+};
+window.addEventListener('resize', edges);
+const start = decodeURIComponent(location.hash.slice(1));
+go(byId.has(start) ? start : (changed[0] || DATA.nodes[0]).id, false);
+</script>
+</body>
+</html>

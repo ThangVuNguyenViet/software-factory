@@ -84,6 +84,8 @@ sys.exit(0 if not pats or any(fnmatch.fnmatch(f.strip(),p) or f.strip()==p for f
         projections show "$rev" -p "$id" --trust --json > "$OUT/.$id-$side.json"
         python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); e=d["extraction"]; json.dump({"protocolVersion":0,"schema":e.get("schema","graph/v0"),"entities":e["entities"],"relationships":e.get("relationships",[])},open(sys.argv[1],"w"))' "$OUT/.$id-$side.json"
       done
+      # The interactive flow (a click focuses any screen) is the projection's own page, when it has one.
+      [ -f ".github/projections/$id/flow_page.py" ] && rm -rf "$OUT/$id-flow" && python3 ".github/projections/$id/flow_page.py" "$OUT/.$id-base.json" "$OUT/.$id-head.json" "$ATLAS" .ui-diff/shots/before .ui-diff/shots/after "$OUT/$id-flow"
       python3 ".github/projections/$id/attach_pictures.py" "$OUT/.$id-base.json" "$OUT/.$id-head.json" "$ATLAS" .ui-diff/shots/before .ui-diff/shots/after
       projections compare --before-extraction "$OUT/.$id-base.json" --after-extraction "$OUT/.$id-head.json" -p "$id" --trust --png "$OUT/$id.png" --html "$OUT/$id.inspector.html" > "$OUT/$id.txt"
       rm -f "$OUT/.$id-base.json" "$OUT/.$id-head.json"
@@ -113,7 +115,10 @@ for n, key in enumerate(sorted(set(sections), key=lambda k: (order.get(k, 3), k)
     note = (Path(out) / f"{key}.txt")
     lines = [l for l in (note.read_text().splitlines() if note.exists() else []) if re.match(r"^\d+ changes? |^  (Added|Removed|Modified|Renamed) ", l)][:6]
     words = html.escape(" ".join(l.strip() for l in lines))
-    if key in ("ui", "flow"):
+    if (Path(out) / f"{key}-flow" / "index.html").exists():
+        src = f"{key}-flow/index.html"
+        body = f'<a href="{src}" target="_blank">Open full page</a> Click any screen to focus it.</p><iframe src="{src}" style="height:1100px" title="{html.escape(title)}"></iframe>'
+    elif key in ("ui", "flow"):
         body = f'<a href="{src}" target="_blank">Open full page</a></p><iframe src="{src}" style="height:{height}px" title="{html.escape(title)}"></iframe>'
     else:
         body = f'</p><img src="{key}.png" alt="{html.escape(title)}" style="width:100%;border:1px solid #dcdcd6;border-radius:8px">'
@@ -124,5 +129,5 @@ PY
 
 # 5. What to publish with publish_files, served path = path under <out>.
 # Projections' interactive pages (<id>.inspector.html) need a web worker, which an Artifact page blocks: keep them local.
-( cd "$OUT" && find . -type f \( -name '*.html' -o -name '*.png' -o -name '*.apng' \) ! -name '*.inspector.html' ! -path './ui/issues/*' | sed 's#^\./##' | sort ) > "$OUT/publish.txt"
+( cd "$OUT" && find . -type f \( -name '*.html' -o -name '*.png' -o -name '*.apng' -o -name '*.webp' \) ! -name '*.inspector.html' ! -path './ui/issues/*' | sed 's#^\./##' | sort ) > "$OUT/publish.txt"
 echo "review.sh: wrote $OUT/index.html ($(wc -l < "$OUT/publish.txt") files in publish.txt). Fill in VERDICT and SUMMARY, then publish."

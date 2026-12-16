@@ -27,5 +27,6 @@
       "device": "iPhone 13"
     }
   },
-  "settleMs": 800
+  "settleMs": 800,
+  "deviceScaleFactor": 2
 }
