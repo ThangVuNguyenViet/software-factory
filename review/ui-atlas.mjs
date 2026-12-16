@@ -388,8 +388,7 @@ export function atlasPart(atlas, uiHunks) {
   }
   const data = { nodes, images: atlas.images ?? {} }
   return `<section class="rp-part" data-part="screens"><h2>Screens</h2>
-<p class="nd-coverage small">${uiHunks} UI hunks, see the screens</p>
-<div class="ua" data-ui-atlas>
+${uiHunks == null ? '' : `<p class="nd-coverage small">${uiHunks} UI hunks, see the screens</p>\n`}<div class="ua" data-ui-atlas>
 <div class="ua-bar"><nav class="ua-crumbs" aria-label="Atlas level"></nav><ul class="ua-legend">${legend}</ul></div>
 <div class="ua-split">
 <div class="ua-levels">${levels.join('\n')}</div>
