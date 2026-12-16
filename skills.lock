@@ -35,3 +35,5 @@ principle-subtract-before-you-add michael-denyer/pstack-claude  843f044e93e711ab
 principle-migrate-callers-then-delete-legacy-apis michael-denyer/pstack-claude  843f044e93e711ab78a4dbbf617570ca0873f676  plugins/pstack/skills/principle-migrate-callers-then-delete-legacy-apis  MIT
 principle-prove-it-works michael-denyer/pstack-claude  843f044e93e711ab78a4dbbf617570ca0873f676  plugins/pstack/skills/principle-prove-it-works  MIT
 maintain-formal-verification-skill michael-denyer/pstack-claude  843f044e93e711ab78a4dbbf617570ca0873f676  plugins/pstack/skills/maintain-formal-verification-skill  MIT
+create-verification-skill michael-denyer/pstack-claude  843f044e93e711ab78a4dbbf617570ca0873f676  plugins/pstack/skills/create-verification-skill  MIT
+create-formal-verification-skill michael-denyer/pstack-claude  843f044e93e711ab78a4dbbf617570ca0873f676  plugins/pstack/skills/create-formal-verification-skill  MIT
