@@ -1,4 +1,0 @@
-{"type":"session","version":3,"id":"b7c8d9e0-0000-4000-8000-000000000002","timestamp":"2026-11-19T01:00:00.000Z","cwd":"/tmp/work-b"}
-{"type":"model_change","id":"m1","parentId":null,"timestamp":"2026-11-19T01:00:00.100Z","provider":"anthropic","modelId":"claude-haiku-5-5"}
-{"type":"message","id":"a1","parentId":"m1","timestamp":"2026-11-19T01:00:05.000Z","message":{"role":"assistant","content":[],"provider":"anthropic","model":"claude-haiku-5-5","usage":{"input":3,"output":50,"cacheRead":0,"cacheWrite":1000,"totalTokens":1053,"cost":{"input":0.0000003,"output":0.000025,"cacheRead":0,"cacheWrite":0.000125,"total":0.0001503}},"stopReason":"toolUse"}}
-{"type":"message","id":"a2","parentId":"a1","timestamp":"2026-11-19T01:00:09.000Z","message":{"role":"assistant","content":[],"provider":"anthropic","model":"claude-ha

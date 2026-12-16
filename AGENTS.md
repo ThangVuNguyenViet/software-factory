@@ -1,34 +1,29 @@
 # AGENTS.md
 
-## How work runs here
+Home repo for the owner's skills and templates. No orchestrator lives here: Orca (bots, `orca orchestration`, `orca.yaml`) runs the work. Read this file's rules, then the target repo's own AGENTS.md.
 
-The factory is off (owner, 10 Dec 2026; turn-on: `~/Archive/factory-off-20261210/turn-on.sh`). Grill the plan in chat, implement, open a PR, and give the owner a review page made with `/review-artifact`. The owner decides the merge. The global `~/AGENTS.md` holds the rest.
+## Repos (read the repo's AGENTS.md first)
+| Repo | Local path | GitHub |
+| --- | --- | --- |
+| baron | ~/Workspace/baron | ThangVuNguyenViet/baron |
+| braise | ~/Workspace/braise | ThangVuNguyenViet/braise |
+| carehub | ~/Workspace/carehub | Braise-Lab/carehub |
+| paino | ~/Workspace/paino | Braise-Lab/paino |
+| nestle-vn | ~/Workspace/nestle-vn | Braise-Lab/nestle-vn |
+| kfc | ~/Workspace/kfc | Braise-Lab/kfc |
+| recsys | ~/Workspace/recsys | Braise-Lab/recsys |
 
-## Work runs in Orca (owner, 2026-11-29)
+## Script boundary
+- `skills/{name}/scripts/`: agent-only workflow helpers, documented in that skill's `SKILL.md`.
+- `orca.yaml`, `justfile`, `scripts/`: repo and lifecycle commands (setup, verify, dev, archive, wt-status) for humans, CI and Orca's worktree bootstrap.
+- `bin/`: shipped project executables only. Never a scratchpad for agent glue.
 
-"WE ARE IN ORCA NOW" (owner, 2026-11-29). software-factory is Matt Pocock's skills flow plus the owner's additions, mapped in `sdlc/WORKFLOW.md`; the order of steps lives in the skills, not in a config. Start workers with `orca orchestration task-create` and `worker-start`; a worker asks the owner through `bin/dispatch ask <task> --question .. --option "<recommended> (recommended) | <what it leads to>" --option "<choice> | <what it leads to>"`, which opens a one-question page in Chrome (recommended first; owner, 2026-12-03: "ask me questions and give me the recommendations options"; 2026-12-04: Chrome pages, never Needs-you cards); `orca orchestration ask` is for agent-to-agent questions only. Every owner decision is a page that takes his focus: the grill and review pages, the one-question page, and the waiting-list page for what he missed.
+## Visual rule
+To explain an architecture, workflow or plan, render a self-contained interactive HTML file with `interactive-explainer` and open it with `orca file open`. For PRs use `review-artifact`.
 
-## software-factory work never waits on the owner (owner, 2026-12-08)
-
-"Software factory work are the kind of low critical work, that should be auto do & done & merge ... As long as they SAVE ME TOKENS." For a dispatcher task in this repo (`dispatcher/selfrun.py`): the design session answers its own grill in one round, with no grill page and no `grill-ready`, writes the spec into the issue and runs `bin/dispatch approve <task> grill --by agent`; the prototype gate passes with the grill; the Opus reviewer still reviews every PR (ADR 0046, at most 3 rounds); the build records no review page; the dispatcher records `approved:merge` itself and merges once the head is verified and no check is red or pending. A moved, unverified head or a red check still stops the merge. Every other repo keeps the owner's gates. Tested in `tests/test_dispatch_selfrun.py`.
-
-## software-factory merges with `gh pr merge`, never a push to main (owner, 2026-12-03; was local merge, 2026-11-26)
-
-This repository's own work lands as a PR: commit with `Closes #<n>`, `git fetch origin && git merge origin/main`, run the tests, push the branch, open the PR, and merge it with `gh pr merge <n> --merge` (never pinned to a head, owner 7 Dec 2026; never force, never `--no-verify`). Nothing blocks a push to main since 4 Dec 2026 (owner: "remove this guard. I never wanted this"), and `libexec/push-guard` exempts software-factory, so a direct push lands with no PR (sf#768: 84 commits from 5 to 7 Dec, among them `ab356a7` and `8cd1312`, came from sessions in the shared checkout this way); `hooks/claude/git-guardrail` and the Pi guardrail block only `git reset --hard` and `git branch -D`. The implementor still builds the review page for the head as the last step of its job (`sdlc/WORKFLOW.md`, step 8; in `~/review-staging/<repo>-pr-<n>/`), but the merge never waits on the page or on the person's Merge gate. This overrides the merge-through-ship rule in the table below for this repo only; other projects keep the block's rule: a review page and the person's Merge.
-
-This repository's own rules, with what enforces each (`bin/sdlc rule-table --check AGENTS.md`, a static ship.json step):
-
-| Rule | Enforced by |
-| --- | --- |
-| Every PR's stated gaps get tickets (rule audit, owner 6 Dec 2026: checks 1 to 3, the review page naming the head, the person's Merge and `local/gate`, were deleted; the dispatcher records the review page and the Merge from facts on the issue): every bullet under Not done / Still missing and every `STUB(...)` links an open ticket | a warning: `sdlc/merge-checks.json` (one check, `gaps`), read by `libexec/sdlc-check` (`--gate merge`, the table); tested in `tests/test_sdlc_check.py` |
-| Every repository's AGENTS.md carries the managed review block and PR template from `sdlc/merge-checks.json`, never a copy, and `bin/sdlc sync write <repo>` is the only way to change it | advisory since 2026-12-03: `sdlc-sync check` warns and exits 0; `write` and `pull` still work; was: `libexec/sdlc-sync` (`check`, a static ship.json step; `pull`, run by `loop/scripts/after_merge.py`); tested in `tests/test_sdlc_sync.py` and `loop/scripts/test_after_merge.py` |
-| The person's Merge is the Merge button on the review page (owner, 2026-11-29, 2026-12-04; ADR 0046: never options on an Orca item): the dispatcher's `merge-gate` step serves the page at localhost:8765 and records the answer as `approved:merge`. The idea gate (raised only for an idea the loop or another agent proposes; an idea the owner types needs none) and the prototype and side-by-side gate (research-and-product-design) are gates too. software-factory is exempt | `bin/dispatch` (`merge-gate`, `review-answer`); tested in `tests/test_dispatch_merge.py` |
-| Every merge, in every repository, is the dispatcher's `gh pr merge <n> --merge`, never pinned to a head; a PR with screen pairs gets its UI baseline commit first (owner, 2026-12-07, sf#782: `bin/ship merge` retired). software-factory's own work merges with `gh pr merge <n> --merge` too, never a push to main (owner, 2026-12-03). The dispatcher is the only thing that merges | `dispatcher/merge.py` (`run`), called by `bin/dispatch`; tested in `tests/test_dispatch_merge.py` (`MergeGate`); nothing blocks a push to main (owner, 4 Dec 2026; sf#768). The merge guard hook and `gh` shim were deleted in the rule audit (owner, 6 Dec 2026) |
-| No PR is ever a draft (owner, 2026-11-15): open PRs ready, never as a draft (`gh pr ready` for a leftover one) | none: guidance (the retired ship merge marked a leftover draft ready; sf#782) |
-| No PR or issue comments from scripts (owner, 2026-11-17), except the dispatcher's state comments (ADR 0023); findings go to the run output and the ship ledger's notes | none: guidance (the lint was deleted in the rule audit, owner 6 Dec 2026); the scripts keep each finding with `loop/scripts/ledger.py` (`add_note`), tested in `tests/test_ship_notes.py` |
-| Research tries each product for real (owner, 2026-11-16, sf#219, 2026-11-17): every reachable page read, the same four to six jobs done in every product to their end screen with their empty, filled, error and settings screens, the owner doing every sign-in in one batched ask, never connecting a real shop, paying or publishing; references.json takes the best walked screen for each job | none: guidance in `procedures/ui-research/SKILL.md` (the writers' completeness checks were deleted in the rule audit, owner 6 Dec 2026) |
-| A main merge never re-gates or re-reviews an unchanged change (owner, 2026-11-20, sf#320: "every main merge -> rebase SHOULD NOT CAUSE A RE-REVIEW OR RE-GATE"): when the PR's change id passed a full gate on a merge base main moved forward from, `ship gate` runs the static steps and carries the rest, except a step whose `paths` main's move touches, or a step without `paths` when main's move touches a file the change touches (ship.json carries nothing); a carry never stands in for the train | `libexec/carry.py`, called by `bin/ship gate` (`carried_steps`); tested in `tests/test_skip_unchanged.py` |
-| A retro ends in tickets (owner, 2026-11-20, sf#321, sf#322; retros are frozen by ADR 0046 until 10 tasks in a row merge with no manual fix, so this applies only when the owner asks for one): it starts from the earlier retros' recommendations and their tickets, and every recommendation ends as a ticket link or `won't do: <why>` | none: guidance in `.claude/skills/retro-tickets/SKILL.md` (retro-check was deleted in the rule audit, owner 6 Dec 2026) |
-| No gate starts on a full disk (owner, 2026-11-21, sf#344; the one-gate-per-worktree lock was deleted in the rule audit, owner 6 Dec 2026) | `libexec/shipgate.py` (`require_free_disk`), called by `bin/ship` (`gate`); tested in `tests/test_ship.py` |
-| Anything the person reads is HTML, never raw Markdown (owner, 2026-11-26): a note is rendered with `review/markdown-page.mjs` before it is linked or opened; no skill, procedure or worker brief tells an agent to link or open a `.md` for the person | advisory since 2026-12-03: the lint warns and exits 0; was: `lint/check-no-raw-markdown.mjs` (a static ship.json step), tested in `lint/check-no-raw-markdown.test.mjs` |
-| A stated gap (a bullet under Not done, Still missing or Not done here) and a `STUB(<row>)` in code link an open ticket (sf#206) | a warning: the `gaps` check of `sdlc/merge-checks.json` (`bin/sdlc check --gate merge`), tested in `tests/test_sdlc_check.py` (`Gaps`) |
+## Working rules
+- Reach other machines through Orca (`--environment my-pc`, `--environment brother-vm`) over Tailscale. Do not use SSH.
+- No blocking Stop hooks. Safety checks are advisory.
+- If the user explicitly asks to skip a step (a quick prototype, a spike), obey the user.
+- Setup scripts fail loudly: no `|| true` that hides a broken step.
+- Research and steal before inventing: for a new capability or UX pattern, read how 3-5 peers solve it first.

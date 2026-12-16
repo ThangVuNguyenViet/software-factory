@@ -1,6 +1,0 @@
-{
- "proposed.cfg": {
-  "SeparateIsNeverRouted": "today.cfg",
-  "PlannedChildIsNeverRouted": "today.cfg"
- }
-}

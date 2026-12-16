@@ -1,4 +1,0 @@
-#!/bin/sh
-unset GH_TOKEN GITHUB_TOKEN
-export GH_CONFIG_DIR=/Users/vietthangvunguyen/.config/gh-agent
-exec /opt/homebrew/bin/gh "$@"

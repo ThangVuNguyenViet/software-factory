@@ -1,9 +1,0 @@
-{
- "proposed.cfg": {
-  "OwnChangeOnly": "red/red-OwnChangeOnly.cfg",
-  "DoneMeansOnMain": "red/red-DoneMeansOnMain.cfg"
- },
- "before": {
-  "today.cfg": "the code before sf#873: both rules break on it (tests/test_stack_model.py checks that they do)"
- }
-}

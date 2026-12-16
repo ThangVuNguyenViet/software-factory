@@ -1,9 +1,0 @@
-{
- "Clicks.cfg": {
-  "AnswerCarriedOutOnce": "red/AnswerCarriedOutOnce.cfg",
-  "HandledMeansCarriedOut": "red/HandledMeansCarriedOut.cfg"
- },
- "before": {
-  "Listener.cfg": "the before-model of Clicks (the hook alone, no tick backstop): it breaks EverySavedClickIsHandled, so it is a twin, not a checked model"
- }
-}

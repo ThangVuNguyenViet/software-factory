@@ -31,16 +31,15 @@ Run `/prototype` in its UI mode (`~/.agents/skills/prototype/UI.md`), kept small
 
 - Build it with the `impeccable` skill, on top of the repo's existing design patterns: its components, tokens and `DESIGN.md` if there is one. Reuse them; do not invent a new look.
 - Reuse the prototype UI itself as what the owner looks at; do not draw separate option images.
-- Charts come from the prototype's chart set (bars by group, trend line, and the heatmap, e.g. action × day: `node archify-additions/charts.mjs heatmap in.json out.html`). Walk each journey with `references/example-cms-2/src/` as the model.
-- Optional check: `node <software-factory>/ui/product-ui.mjs [--click <tab>]... prototype.html` (no panel over about 3 lines of plain text, no coloured `border-left` stripes, one continuous stacked bar).
+- Charts come from the prototype's chart set (bars by group, trend line, and the heatmap, e.g. action × day: `node ../interactive-explainer/scripts/charts.mjs heatmap in.json out.html`).
+- Optional check: `node scripts/ui/product-ui.mjs [--click <tab>]... prototype.html` (run `pnpm install` in `scripts/ui/` once) (no panel over about 3 lines of plain text, no coloured `border-left` stripes, one continuous stacked bar).
 - Commit the prototype on a `prototype/<name>` branch in the client repo, and link it from `docs/<feature>/`.
-- Do not stop to ask the owner to type the next command: the session goes on to `/to-spec`, and the owner reviews the prototype together with the spec (owner gate 2).
+- Do not stop to ask the owner to type the next command: the session goes on to implementation, and the owner reviews the prototype together with the spec (owner gate 2).
 
-Reference example: [prototype](references/example-cms-2/cms-2-prototype.html), [journey flow graph](references/example-cms-2/cms-2-ui-flow.html), sources in `references/example-cms-2/src/`.
-
+The worked CMS-2 example (prototype, flow graph, competitor side-by-side) is kept at the git tag `archive/v1-custom-factory` under `skills/research-and-product-design/references/example-cms-2/`.
 ## 4. Side-by-side against a competitor (optional)
 
-Mostly not needed. When the owner wants it: `scripts/side_by_side.py rows.json out.html`, one row per screen against the competitor screen that does the same job (Same / Ours adds / Theirs has, and a verdict of better, on par or worse). Example: [side-by-side](references/example-cms-2/cms-2-vs-competitors.html), `references/example-cms-2/side-by-side/rows.json`.
+Mostly not needed. When the owner wants it: `scripts/side_by_side.py rows.json out.html`, one row per screen against the competitor screen that does the same job (Same / Ours adds / Theirs has, and a verdict of better, on par or worse).
 
 ## Rules
 
@@ -49,7 +48,7 @@ Mostly not needed. When the owner wants it: `scripts/side_by_side.py rows.json o
 - Code facts come from `origin/main` or a fresh clone, with `file:line` at a named commit.
 - Every outside claim carries a link. Mark anything you inferred as **unverified**.
 - Never sign in to a product environment or enter credentials. Use invented sample data, never real personal data.
-- A pick is a recorded direction; when `batch-grill-me` or `domain-modeling` is in use, put new terms in `GLOSSARY.md` and each lasting decision in `docs/adr/`.
+- A pick is a recorded direction; put new terms in the repo's `GLOSSARY.md` (if it has one) and each lasting decision in `docs/adr/`.
 
 ## System design (no screen)
 

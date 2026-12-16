@@ -1,3 +1,0 @@
-#!/bin/sh
-# Links the Claude skills of the repository you are in into .agents/skills, where Pi reads them. See pi/agent-skills/agent-skills.mjs.
-exec node "$(dirname "$0")/../pi/agent-skills/agent-skills.mjs" "$@"

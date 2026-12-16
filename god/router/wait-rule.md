@@ -1,1 +1,0 @@
-Before you end a turn to wait on a long run (a test suite or build in bg_run), send one status first: `orca orchestration send --type status --subject "Waiting: <what runs>" --body "<what you do when it ends>"`; then end your turn. Without it the dispatcher reads the ended turn as a stopped worker.

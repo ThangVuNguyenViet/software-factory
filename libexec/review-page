@@ -1,7 +1,0 @@
-#!/bin/sh
-# Builds review pages that follow the reader's light or dark theme, and checks pages and templates for colours of their own.
-#   bin/ship review-page review --dir DIR --git CHECKOUT --pr N [--out page.html]   (the PR's page: Screens and System)
-#   bin/ship review-page markdown --in note.md --out page.html   (Markdown and pictures; diagrams zoom and pan, pictures enlarge on a tap)
-#   bin/ship review-page check [page.html ...]
-# See review/review-page.mjs.
-exec node "$(dirname "$0")/../review/review-page.mjs" "$@"

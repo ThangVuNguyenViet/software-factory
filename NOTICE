@@ -1,6 +1,6 @@
 software-factory
 
-.claude/skills/correct/SKILL.md is adapted from the "correct" skill in pstack
+skills/correct/SKILL.md is adapted from the "correct" skill in pstack
 (https://github.com/michael-denyer/pstack-claude, plugins/pstack/skills/correct/SKILL.md at
 commit 91ab921ab92d9ccfe503c93c3524410277f012e1), used under the MIT License below.
 
