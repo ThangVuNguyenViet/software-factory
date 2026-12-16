@@ -15,6 +15,7 @@ For a new user flow, screen or architectural pattern, look at how 3 to 5 strong 
 Visual review and behavioural replays (post-build only)
 - No pre-build prototypes or diagrams. Build on the branch first; make the visual proof from `git diff origin/main...HEAD` after the diff-only checks pass.
 - Trivial fix: one line saying what changed and which check passed. Nothing more.
+- UI changes: the screenshot atlas comes first, every affected screen before and after at desktop and phone width (`ui-diff`, config in software-factory `ui-diff/<repo>.json`). Link it first.
 - Anything else: run `/visual-review` beside the merge, not as a gate. It composes upstream tools: `ui-diff` plus `/impeccable` or taste-skill for UI changes, `projections` and `floorplan` for structural, schema or cross-repo changes, and `visual-explainer` (diamond decision nodes) for async or stateful flows. No blocking hooks from any of them.
 - A fresh read-only reviewer with none of your build history (Opus, medium effort) reads the diff, its surroundings, the checks and the visuals. Fix what holds up, in a follow-up if the PR already merged. If a commit lands afterwards, regenerate the stale visuals.
 - Hand me the verdict line and the page links so I keep up; I may answer with a one-line steer. ASCII art or a Markdown table is not a visual.

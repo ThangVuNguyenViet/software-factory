@@ -1,0 +1,31 @@
+{
+  "devCommand": "node \"$(git rev-parse --path-format=absolute --git-common-dir)/../scripts/serve-ship-carehub.mjs\" --checkout . --port {port}",
+  "readyPath": "/app/",
+  "routes": [
+    {
+      "path": "/app/#setup",
+      "name": "setup",
+      "waitFor": ".app-sidebar .nav-item"
+    },
+    {
+      "path": "/app/#chat-history",
+      "name": "chat-history",
+      "waitFor": ".app-sidebar .nav-item"
+    },
+    {
+      "path": "/app/#chatbot",
+      "name": "chatbot",
+      "waitFor": ".app-sidebar .nav-item"
+    }
+  ],
+  "viewports": {
+    "desktop": {
+      "width": 1440,
+      "height": 900
+    },
+    "mobile": {
+      "device": "iPhone 13"
+    }
+  },
+  "settleMs": 800
+}
