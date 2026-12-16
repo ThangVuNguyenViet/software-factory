@@ -25,3 +25,13 @@ referrals         coreyhaines31/marketingskills 913b9028f33948979784d5fe012f604d
 marketing-loops   coreyhaines31/marketingskills 913b9028f33948979784d5fe012f604d42eb9b7c  skills/marketing-loops            MIT
 community-marketing coreyhaines31/marketingskills 913b9028f33948979784d5fe012f604d42eb9b7c  skills/community-marketing        MIT
 sales-enablement  coreyhaines31/marketingskills 913b9028f33948979784d5fe012f604d42eb9b7c  skills/sales-enablement           MIT
+blast-radius      michael-denyer/pstack-claude  843f044e93e711ab78a4dbbf617570ca0873f676  plugins/pstack/skills/blast-radius  MIT
+thermo-nuclear-code-quality-review michael-denyer/pstack-claude  843f044e93e711ab78a4dbbf617570ca0873f676  plugins/pstack/skills/thermo-nuclear-code-quality-review,LICENSE-thermos  MIT (Cursor)
+typescript-best-practices michael-denyer/pstack-claude  843f044e93e711ab78a4dbbf617570ca0873f676  plugins/pstack/skills/typescript-best-practices  MIT
+principle-type-system-discipline michael-denyer/pstack-claude  843f044e93e711ab78a4dbbf617570ca0873f676  plugins/pstack/skills/principle-type-system-discipline  MIT
+principle-boundary-discipline michael-denyer/pstack-claude  843f044e93e711ab78a4dbbf617570ca0873f676  plugins/pstack/skills/principle-boundary-discipline  MIT
+principle-test-behavior-not-implementation michael-denyer/pstack-claude  843f044e93e711ab78a4dbbf617570ca0873f676  plugins/pstack/skills/principle-test-behavior-not-implementation  MIT
+principle-subtract-before-you-add michael-denyer/pstack-claude  843f044e93e711ab78a4dbbf617570ca0873f676  plugins/pstack/skills/principle-subtract-before-you-add  MIT
+principle-migrate-callers-then-delete-legacy-apis michael-denyer/pstack-claude  843f044e93e711ab78a4dbbf617570ca0873f676  plugins/pstack/skills/principle-migrate-callers-then-delete-legacy-apis  MIT
+principle-prove-it-works michael-denyer/pstack-claude  843f044e93e711ab78a4dbbf617570ca0873f676  plugins/pstack/skills/principle-prove-it-works  MIT
+maintain-formal-verification-skill michael-denyer/pstack-claude  843f044e93e711ab78a4dbbf617570ca0873f676  plugins/pstack/skills/maintain-formal-verification-skill  MIT
