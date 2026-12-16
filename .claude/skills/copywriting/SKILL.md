@@ -5,7 +5,7 @@ description: "Write copy that sounds like a human wrote it. Not marketing fluff,
 
 # Copywriting — Sound Human
 
-Before writing copy, read the owner's voice file (`/mnt/project-files/voice/owner.md` in a Claude project thread, else `~/.agents/voice/owner.md`; it is personal and never goes in a repository) (style rules and rejected words) if it exists.
+Before writing copy, read the owner's product-copy voice file (`me/voice/copy.md` in the owner's private `home` repo, checked out beside this skill pack in a project thread, else `~/Workspace/home`) (style rules and rejected words) if it exists.
 
 The #1 AI tell isn't visual — it's the copy. "Revolutionize your workflow with cutting-edge AI-powered solutions" is instantly recognizable as AI-generated. This skill teaches the agent to write like a human.
 

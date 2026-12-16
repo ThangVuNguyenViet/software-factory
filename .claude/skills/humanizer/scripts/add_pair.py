@@ -6,7 +6,8 @@
     add_pair.py --mark-summarised [--file F]
 
 BEFORE and AFTER are each a path to a file or a literal string. The file defaults to $OWNER_VOICE_FILE, else
-/mnt/project-files/voice/owner.md in a Claude project thread, else ~/.agents/voice/owner.md. Plain code: no model call.
+me/voice/copy.md in the owner's private `home` repo checked out beside this skill pack (or at ~/Workspace/home).
+Commit the change in that repo afterwards. Plain code: no model call.
 """
 
 import argparse
@@ -24,10 +25,12 @@ EVERY = 10
 def voice_file(arg):
     if arg or os.environ.get('OWNER_VOICE_FILE'):
         return Path(arg or os.environ['OWNER_VOICE_FILE'])
-    # In a Claude project thread the voice file lives in the project files, which outlive the container.
-    if Path('/mnt/project-files').is_dir():
-        return Path('/mnt/project-files/voice/owner.md')
-    return Path.home() / '.agents' / 'voice' / 'owner.md'
+    # The voice file lives in the owner's private home repo, checked out beside the skill pack (cloud) or in ~/Workspace.
+    homes = [Path(__file__).resolve().parents[5] / 'home', Path.home() / 'Workspace' / 'home']
+    for home in homes:
+        if (home / 'me').is_dir():
+            return home / 'me' / 'voice' / 'copy.md'
+    sys.exit('no home repo found: check out the owner\'s home repo beside the skill pack, or set OWNER_VOICE_FILE')
 
 
 def text_of(value):

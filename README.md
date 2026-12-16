@@ -9,7 +9,7 @@ The owner's skill pack (own skills plus pinned upstream ones), templates and sta
 1. Attach this repo to the project, next to the product repos. Its `.claude/skills/` then load in every thread, cloud or local.
 2. Paste `templates/claude-project-instructions.md` into Project settings > General > Project instructions, and add project-specific lines.
 3. Give the project a cloud environment whose setup script starts from `templates/cloud-setup.sh`.
-4. Keep the owner's voice file at `voice/owner.md` in the project files (humanizer and copywriting read it there).
+4. Attach the owner's private `home` repo to the project: humanizer and copywriting read the voice file at `me/voice/copy.md` there.
 
 ## Start a new repo
 Copy `templates/AGENTS.repo.md` to `AGENTS.md` (with `CLAUDE.md` as a symlink to it), `templates/justfile` and `templates/.worktreeinclude`, then pick the file in `standards/` for its stack.

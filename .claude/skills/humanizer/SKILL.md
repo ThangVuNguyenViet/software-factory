@@ -65,10 +65,10 @@ If the user provides a writing sample (their own previous writing), analyze it b
 
 2. **Match their voice in the rewrite.** Removing AI patterns is only half of it; swap in patterns from the sample as well. If they write short sentences, do not produce long ones. If they use "stuff" and "things," do not upgrade to "elements" and "components."
 
-3. **When no sample is provided,** use the owner's voice file (`/mnt/project-files/voice/owner.md` in a Claude project thread, else `~/.agents/voice/owner.md`; it is personal and never goes in a repository) as the sample if it exists (match its style rules and the "After" side of its pairs, never the "Before" side). If it does not exist, fall back to the default behavior (natural, varied, opinionated voice from the PERSONALITY AND SOUL section below).
+3. **When no sample is provided,** use the owner's product-copy voice file (`me/voice/copy.md` in the owner's private `home` repo, checked out beside this skill pack in a project thread, else `~/Workspace/home`) as the sample if it exists (match its style rules and the "After" side of its pairs, never the "Before" side). If it does not exist, fall back to the default behavior (natural, varied, opinionated voice from the PERSONALITY AND SOUL section below).
 
 ### After the owner edits a humanized draft
-Append the pair to the voice file: `python3 <this skill's folder>/scripts/add_pair.py BEFORE AFTER --where "<place>" --why "<what he changed>"` (each side a file path or a string; plain code, no model). `--status` counts pairs; at 10 unsummarised pairs, or on request, fold repeated pairs into the rules in `owner.md`, then run `--mark-summarised`.
+Append the pair to the voice file: `python3 <this skill's folder>/scripts/add_pair.py BEFORE AFTER --where "<place>" --why "<what he changed>"` (each side a file path or a string; plain code, no model). `--status` counts pairs; at 10 unsummarised pairs, or on request, fold repeated pairs into the rules in `copy.md`, then run `--mark-summarised`. Commit the voice file in the home repo.
 
 ### How to provide a sample
 - Inline: "Humanize this text. Here's a sample of my writing for voice matching: [sample]"
