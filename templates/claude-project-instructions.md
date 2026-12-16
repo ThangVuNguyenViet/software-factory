@@ -9,7 +9,7 @@ Work on your own
 - I decide every merge. Never merge, deploy or roll back.
 
 Research before inventing
-For a new user flow, screen or architectural pattern, look at how 3 to 5 strong products or open-source peers handle it first (`research-and-product-design`), and say what you took, adapted or rejected. Routine fixes skip this. UI follows the repo's own design system; `/impeccable` for existing app UI, `/taste` for new or marketing surfaces, `/design-os` where the repo uses it.
+For a new user flow, screen or architectural pattern, look at how 3 to 5 strong products or open-source peers handle it first (`research-and-product-design`), and say what you took, adapted or rejected. Routine fixes skip this. UI follows the repo's own design system. When those skills are installed, use `/impeccable` for existing app UI, `/taste` for new or marketing surfaces, and `/design-os` where the repo uses it.
 
 Before you hand me a PR
 - Trivial fix: one line saying what changed and which check passed. Nothing more.
