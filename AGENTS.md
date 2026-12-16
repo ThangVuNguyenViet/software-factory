@@ -8,6 +8,7 @@ The owner's skill pack, templates and stack defaults. No orchestrator, daemon or
 | `.claude/skills/<name>/` | The skills. Upstream ones are pinned copies (`skills.lock`, each folder's `UPSTREAM` file); never edit them, re-sync instead. |
 | `skills.lock`, `scripts/sync-skills.sh` | Upstream repo, commit and path of each copied skill; the script re-copies them. |
 | `projections/<repo>/` | Projection definitions for each product repo (created on first use). |
+| `ui-diff/<repo>.json` | ui-diff config for each product repo's screenshot atlas (`run.sh --config`). CareHub's runs the main checkout's harness on both worktrees, so an old base still starts. |
 | `templates/claude-project-instructions.md` | The text to paste into each claude.ai project's instructions. |
 | `templates/cloud-setup.sh` | Cloud environment setup: the tools the skills call (ui-diff's browser kit, projections CLI, taste-skill). |
 | `templates/` | Also `AGENTS.repo.md`, `justfile`, `.worktreeinclude`, `vm-bootstrap.sh` (a Linux VM for Remote Control threads). |

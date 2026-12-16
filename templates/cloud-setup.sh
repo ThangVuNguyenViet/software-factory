@@ -12,7 +12,13 @@ BIN=/root/.local/bin; mkdir -p "$BIN"
 # 2. ui-diff's screenshot toolchain, pinned to the Playwright that the image already ships, so its browser
 #    (PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers) matches and nothing is downloaded. The marker line must equal
 #    the package list in .claude/skills/ui-diff/scripts/setup.sh, or ui-diff reinstalls with playwright@^1.
-PW_VERSION=$(node -p "require('$(npm root -g)/playwright/package.json').version")
+#    The image's Playwright sits in its own Node's globals, which a project's newer Node on PATH does not see.
+PW_PKG=""
+for root in "$(npm root -g)" /opt/node*/lib/node_modules /usr/local/lib/node_modules /usr/lib/node_modules; do
+  if [ -f "$root/playwright/package.json" ]; then PW_PKG="$root/playwright/package.json"; break; fi
+done
+[ -n "$PW_PKG" ] || { echo "cloud-setup: no global Playwright in the image, so no browser version to match" >&2; exit 1; }
+PW_VERSION=$(node -p "require('$PW_PKG').version")
 UI_DIFF_HOME=/root/.cache/ui-diff; mkdir -p "$UI_DIFF_HOME"
 ( cd "$UI_DIFF_HOME"
   [ -f package.json ] || echo '{"name":"ui-diff-tools","private":true}' > package.json
