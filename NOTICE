@@ -1,8 +1,8 @@
 software-factory
 
-skills/correct/SKILL.md is adapted from the "correct" skill in pstack
-(https://github.com/michael-denyer/pstack-claude, plugins/pstack/skills/correct/SKILL.md at
-commit 91ab921ab92d9ccfe503c93c3524410277f012e1), used under the MIT License below.
+skills in .claude/skills/ (correct, no-comments, unslop, statechart, maintain-verification-skill) are adapted from skills in pstack
+(https://github.com/michael-denyer/pstack-claude, plugins/pstack/skills/ and agents/comment-sicko.md; correct at commit
+91ab921ab92d9ccfe503c93c3524410277f012e1, the others at 843f044e93e711ab78a4dbbf617570ca0873f676), used under the MIT License below.
 
 MIT License
 
@@ -27,13 +27,11 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-procedures/ticket/assets/tdd.md, diagnosing-bugs.md and code-review.md are adapted from the "tdd", "diagnosing-bugs" and "code-review"
-skills in mattpocock/skills (https://github.com/mattpocock/skills, skills/engineering/, version 1.2.3), edited for an unattended agent
-that a durable run briefs, used under the MIT License below.
+.claude/skills/statechart/ comes from pstack, which takes it from Cursor's team kit (@cursor-skill/statechart), used under the MIT License below.
 
 MIT License
 
-Copyright (c) 2026 Matt Pocock
+Copyright (c) 2026 Cursor
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -53,5 +51,6 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-skills/domain-explainer/SKILL.md keeps one small pattern, MIT: the rule that a system diagram is a Context diagram unless another adds something,
-from softaworks/agent-toolkit `c4-architecture`.
+Upstream skills copied whole into .claude/skills/ (ui-diff, impeccable, visual-explainer, floorplan, design-os) keep their own LICENSE file in their folder; skills.lock names each source and commit. projections/SKILL.md was written by the projections 0.7.0 CLI (MIT, LICENSE in its folder).
+
+.claude/skills/humanizer/ is the Hermes Agent port of blader/humanizer (https://github.com/blader/humanizer, MIT, Copyright (c) 2025 Siqi Chen; LICENSE in its folder), edited for the owner's voice file; scripts/add_pair.py is the owner's own.

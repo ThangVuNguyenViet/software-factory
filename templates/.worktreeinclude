@@ -1,4 +1,4 @@
-# Untracked files Orca copies from the main checkout into every new worktree.
+# Untracked files Claude Code copies from the main checkout into each new local worktree.
 .env
 .env.local
 .env.*.local

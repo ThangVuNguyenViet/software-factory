@@ -1,29 +1,46 @@
 # AGENTS.md
 
-Home repo for the owner's skills and templates. No orchestrator lives here: Orca (bots, `orca orchestration`, `orca.yaml`) runs the work. Read this file's rules, then the target repo's own AGENTS.md.
+The owner's skill pack, templates and stack defaults. No orchestrator, daemon or hook lives here: Claude Code Projects runs the work (coordinator plus threads). Attach this repo to every Claude project so its `.claude/skills/` load in every thread, cloud or local; then read the target repo's own AGENTS.md.
 
-## Repos (read the repo's AGENTS.md first)
-| Repo | Local path | GitHub |
+## Layout
+| Path | What it is |
+| --- | --- |
+| `.claude/skills/<name>/` | The skills. Upstream ones are pinned copies (`skills.lock`, each folder's `UPSTREAM` file); never edit them, re-sync instead. |
+| `skills.lock`, `scripts/sync-skills.sh` | Upstream repo, commit and path of each copied skill; the script re-copies them. |
+| `projections/<repo>/` | Projection definitions for each product repo (created on first use). |
+| `templates/claude-project-instructions.md` | The text to paste into each claude.ai project's instructions. |
+| `templates/cloud-setup.sh` | Cloud environment setup: the tools the skills call (ui-diff's browser kit, projections CLI, taste-skill). |
+| `templates/` | Also `AGENTS.repo.md`, `justfile`, `.worktreeinclude`, `vm-bootstrap.sh` (a Linux VM for Remote Control threads). |
+| `standards/` | Stack defaults (TypeScript, Flutter + Serverpod, deployment). |
+
+History: the custom factory is at the tag `archive/v1-custom-factory`; the Orca era and the custom review scripts at commit `d734ece` and in PR #1020's history.
+
+## Skills
+| Skill | Source | Use |
 | --- | --- | --- |
-| baron | ~/Workspace/baron | ThangVuNguyenViet/baron |
-| braise | ~/Workspace/braise | ThangVuNguyenViet/braise |
-| carehub | ~/Workspace/carehub | Braise-Lab/carehub |
-| paino | ~/Workspace/paino | Braise-Lab/paino |
-| nestle-vn | ~/Workspace/nestle-vn | Braise-Lab/nestle-vn |
-| kfc | ~/Workspace/kfc | Braise-Lab/kfc |
-| recsys | ~/Workspace/recsys | Braise-Lab/recsys |
+| `visual-review` | own | Post-build composer: picks the upstream tools below, fresh reviewer, verdict line. |
+| `ui-diff` | davidamunga/ui-diff | Before/after screenshots, pixel and style diffs of affected routes. |
+| `impeccable` | pbakaus/impeccable | Critique and audit of existing app UI (skill only, no hook). |
+| `design-taste-frontend` (taste-skill) | Leonxlnx/taste-skill | New or marketing surfaces. Installed by `cloud-setup.sh` (40 MB of assets). |
+| `visual-explainer` | nicobailon/visual-explainer | Animated replays of async or stateful flows. |
+| `floorplan` | haydenschmitty/floorplan | Whole-app or cross-repo map. |
+| `projections` | githubnext/projections | Code-derived structural diffs. Definitions live here under `projections/<repo>/` (`--root`), never in the product repo. |
+| `design-os` | jangtrinh/design-os | DESIGN:OS CLI router; run `npx ease-design@0.7.1`. Skip its `self_check.py`: it checks design-os's own repo. |
+| `peer-survey` | own | 3 to 5 peers before inventing a screen, flow or architecture. |
+| `humanizer`, `copywriting` | blader/humanizer, own | User-facing copy in the owner's voice (`/mnt/project-files/voice/owner.md`, never in a repo). |
+| `statechart`, `no-comments`, `unslop`, `maintain-verification-skill`, `correct` | pstack | Verification and writing helpers. |
 
-## Script boundary
-- `skills/{name}/scripts/`: agent-only workflow helpers, documented in that skill's `SKILL.md`.
-- `orca.yaml`, `justfile`, `scripts/`: repo and lifecycle commands (setup, verify, dev, archive, wt-status) for humans, CI and Orca's worktree bootstrap.
-- `bin/`: shipped project executables only. Never a scratchpad for agent glue.
+## Checks (diff-only)
+```sh
+(cd .claude/skills/humanizer/scripts && python3 -m unittest test_add_pair)   # when humanizer's script changes
+bash -n templates/*.sh scripts/*.sh                        # when a shell script changes
+scripts/sync-skills.sh <name> && git diff --stat           # after bumping a commit in skills.lock
+```
 
-## Visual rule
-To explain an architecture, workflow or plan, render a self-contained interactive HTML file with `interactive-explainer` and open it with `orca file open`. For PRs use `review-artifact`.
-
-## Working rules
-- Reach other machines through Orca (`--environment my-pc`, `--environment brother-vm`) over Tailscale. Do not use SSH.
-- No blocking Stop hooks. Safety checks are advisory.
-- If the user explicitly asks to skip a step (a quick prototype, a spike), obey the user.
-- Setup scripts fail loudly: no `|| true` that hides a broken step.
-- Research and steal before inventing: for a new capability or UX pattern, read how 3-5 peers solve it first.
+## Rules
+- Prefer an upstream skill to writing one. Own skills are markdown; the only scripts here are lifecycle ones (`scripts/`, `templates/`).
+- Keep skills portable: no paths into one machine. A skill that needs a local-only tool says so in its `SKILL.md`.
+- No blocking hooks (`{"decision": "block"}`), no daemons, no polling loops. Safety checks are advisory.
+- Skills describe preferences and outcomes, not gates. Never add a pre-build approval step.
+- Setup scripts fail loudly: no `|| true`. Pin every download by commit, version or checksum.
+- Third-party text keeps its license: in its folder, and in `NOTICE` for adapted copies.

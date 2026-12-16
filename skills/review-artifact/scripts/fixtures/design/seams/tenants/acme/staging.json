@@ -1,1 +1,0 @@
-{ "environment": "staging", "seams": { "workspace": { "implementation": "workspace-s3-module", "settings": { "bucket": "acme" } }, "jobRecords": null } }
