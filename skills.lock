@@ -37,3 +37,4 @@ principle-prove-it-works michael-denyer/pstack-claude  843f044e93e711ab78a4dbbf6
 maintain-formal-verification-skill michael-denyer/pstack-claude  843f044e93e711ab78a4dbbf617570ca0873f676  plugins/pstack/skills/maintain-formal-verification-skill  MIT
 create-verification-skill michael-denyer/pstack-claude  843f044e93e711ab78a4dbbf617570ca0873f676  plugins/pstack/skills/create-verification-skill  MIT
 create-formal-verification-skill michael-denyer/pstack-claude  843f044e93e711ab78a4dbbf617570ca0873f676  plugins/pstack/skills/create-formal-verification-skill  MIT
+effect-ts         Effect-TS/skills              155c50c911f9c99c294ef8a4461981c5bbe6453e  skills/effect-ts                  MIT
