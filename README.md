@@ -1,19 +1,17 @@
 # software-factory
 
-Lean home repo: skills, templates and the Foreman's soul. No orchestrator; Orca runs the work.
+The owner's shared skills, templates and stack defaults for Claude Code Projects. No orchestrator: the project's coordinator and threads run the work.
 
-The previous custom factory (dispatcher, god, loop, bin/, libexec/, docs/) is kept at the git tag `archive/v1-custom-factory`.
+- Earlier custom factory (dispatcher, god, loop, bin/, libexec/, docs/): tag `archive/v1-custom-factory`.
+- Orca-era home repo (Foreman soul, Orca templates, review-artifact, pr-draft): commit `d734ece`.
 
-## Set up a fresh Mac or VM
-1. Install Orca, sign in to Tailscale and pair the machine in Orca (`orca environment add`).
-2. Install the Orca skills: `orca skills install --skill orchestration`, `--skill orca-cli`, `--skill orca-per-workspace-env`.
-3. Install these skills: `npx skills add ThangVuNguyenViet/software-factory --global`.
-4. In Orca create the **Foreman** bot (Claude Code, Sonnet, low/medium effort) and paste `orca/foreman-soul.md` as its SOUL.md.
-5. In each repo copy from `templates/`: `orca.yaml`, `.worktreeinclude`, `orca-setup.sh` (as `scripts/orca-setup.sh`), `justfile`, and start the repo's AGENTS.md from `AGENTS.repo.md`.
-6. On a new VM run `templates/vm-bootstrap.sh` in an Orca terminal on that machine.
+## Use it in a Claude project
+1. Attach this repo to the project, next to the product repos. Its `.claude/skills/` then load in every thread, cloud or local.
+2. Paste `templates/claude-project-instructions.md` into Project settings > General > Project instructions, and add project-specific lines.
+3. Give the project a cloud environment whose setup script starts from `templates/cloud-setup.sh`.
 
-## Layout
-- `skills/`: interactive-explainer, review-artifact, research-and-product-design, ui-research, correct, bootstrap-project, pr-draft. Each skill's scripts live in its own `scripts/`; run `pnpm install` there before the first use.
-- `templates/`: files copied into each repo.
-- `standards/`: stack defaults.
-- `orca/`: git backup of the Foreman SOUL.md.
+## Start a new repo
+Copy `templates/AGENTS.repo.md` to `AGENTS.md` (with `CLAUDE.md` as a symlink to it), `templates/justfile` and `templates/.worktreeinclude`, then pick the file in `standards/` for its stack.
+
+## Local machines
+For local threads outside a project, install the same skills globally: `npx skills add ThangVuNguyenViet/software-factory --global`.

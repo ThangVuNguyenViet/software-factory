@@ -1,9 +1,20 @@
-## Repo Scripts (Use These — Do Not Rewrite Ad-Hoc Scripts)
-- `just verify` (or `./scripts/verify`) — lint, typecheck, and real integration checks
-- `just dev` — start local app server
-- `just wt-status` — print branch, dirty/unpushed status, and PR link
+# AGENTS.md
 
-## Rules
-- Put repeatable agent workflow helpers inside `skills/{name}/scripts/` and document them in `SKILL.md`; never drop ad-hoc scripts in `bin/`.
-- When asked to visualize an architecture, workflow, or plan, render a self-contained interactive HTML file via `interactive-explainer` and open it with the active preview tool (`orca file open` or `html_render`).
-- If the user explicitly asks to skip a step (e.g., quick prototype), obey the user.
+<!-- Keep under 100 lines. Facts about this repo only: no delivery workflow (that lives in the Claude project instructions). -->
+
+## Layout
+- `<dir>/`: what lives there.
+
+## Checks (run the ones for what you changed)
+- `just verify-changed`: lint, typecheck and tests of the changed packages.
+- `just verify`: everything; runs on the owner's Mac or CI.
+
+## Stack rules
+- See software-factory `standards/<stack>.md`; list only this repo's exceptions here.
+
+## Cloud or local
+- Cloud threads can: <what runs in the cloud setup script>.
+- Needs a local thread: <Mac-only tools, VPN, private services>.
+
+## Owner-only
+- <deploys, secrets, production data>.

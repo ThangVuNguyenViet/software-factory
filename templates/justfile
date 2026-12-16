@@ -2,17 +2,14 @@
 default:
     @just --list
 
-# lint, typecheck, and real integration checks
+# lint, typecheck and tests of the packages this branch changes (the default check in threads)
+verify-changed:
+    @echo "TODO: replace with this repo's diff-only checks, e.g. pnpm --filter '...[origin/main]' run check" && exit 1
+
+# every check, end to end (owner's Mac or CI)
 verify:
-    @echo "TODO: replace with this repo's lint + typecheck + integration checks" && exit 1
+    @echo "TODO: replace with this repo's full lint + typecheck + integration checks" && exit 1
 
 # start the local app server
 dev:
     @echo "TODO: replace with this repo's dev server command" && exit 1
-
-# branch, dirty/unpushed status, and PR link
-wt-status:
-    @git branch --show-current
-    @git status --short
-    @git log --oneline @{u}.. 2>/dev/null || echo "no upstream: nothing pushed yet"
-    @gh pr view --json url --jq .url 2>/dev/null || echo "no PR yet"
