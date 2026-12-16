@@ -7,7 +7,7 @@
 - When a law makes storing customer data costly (data-localisation, cross-border transfer filings), keep the data on the
   user's machine: a control plane that holds no customer content, and a data plane per customer (local, or a cloud region the
   law allows). A per-country policy table decides which places are allowed.
-- Never build a relay that sends raw customer text through our servers abroad; the client calls the provider directly.
+- Where such a law applies, never relay raw customer text through our servers abroad; the client calls the provider directly.
 - Keep the cross-border transfer and processor list current; adding a new hosted tool means adding it to that list.
 - Terms say who is the controller and that the customer instructs the AI transfer.
 - `security-and-hardening` for input handling, sessions, secrets and dependency audits.
@@ -23,4 +23,4 @@
 - Show the balance as money or as a count the user understands ("$7.40, about 1,200 replies left"), not as an abstract unit.
 - Let users bring their own key or plan as an option; keep their key only on their machine or encrypted at rest.
 - Rate-limit costly starts per user per ten minutes and per day.
-- Pricing, credits and trials are billing: the owner approves the plan; a formal model checks the invariants.
+- Pricing, credits and trials are billing: an agent prepares the PR with a formal model of the invariants; the owner merges.

@@ -26,7 +26,8 @@ before building. The real pull request is the proposal.
 - **Proof is the real thing running.** A screenshot of the changed screen, a recorded user flow, a known answer reproduced;
   never "it compiles" (`principle-prove-it-works`).
 - **Redo is a signal.** When work is redone, write down why in the project's lessons and read them before similar work.
-- **Repos describe the product, not the process.** No workflow or skill names in a product repo's code or docs.
+- **Repos describe the product, not the process.** No software-factory skill or workflow names in a product repo's code or
+  docs; the repo's own verification skill is fine.
 
 ## Stages
 

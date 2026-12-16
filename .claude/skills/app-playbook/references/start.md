@@ -4,18 +4,18 @@
 
 | File | Holds | Keep it |
 |---|---|---|
-| `AGENTS.md` (`CLAUDE.md` is `@AGENTS.md`) | Layout table, the checks to run for what changed, the bar before a merge, invariants, what only the owner does | Under ~120 lines; facts about the repo only. Start from `templates/AGENTS.repo.md` |
+| `AGENTS.md` (`CLAUDE.md` is `@AGENTS.md`) | Layout table, the checks to run for what changed, the bar before a merge, invariants, what only the owner does | Under ~120 lines; facts about the repo only. Start from software-factory's `templates/AGENTS.repo.md` |
 | `CONTEXT.md` | The domain glossary: one meaning per word, the words users say | Updated in the PR that introduces a term |
 | `PRODUCT.md` | Users, the job they hire the app for, brand and tone | Read before any product work |
 | `DESIGN.md` (UI apps) | Tokens, type scale, breakpoints, the screens and who owns which concept | Named tokens, not raw values |
 | `docs/adr/NNNN-<decision-as-a-sentence>.md` | One decision each, titled as the decision ("every merge goes to production by itself") | Binding for the area it touches |
 | `docs/agents/*.md` | Depth behind AGENTS.md: tests, migrations, switches, owner rules with the incident behind each | Linked from AGENTS.md, never duplicated |
 | `README.md` | What it is, plus three Mermaid graphs: screens, architecture, data flow | Graphs refreshed in the PR that changes them |
-| `justfile` or `scripts/` | `verify-changed`, `verify`, `dev` (see `templates/justfile`) | One command per question |
+| `justfile` or `scripts/` | `verify-changed`, `verify`, `dev` (see software-factory's `templates/justfile`) | One command per question |
 
 ## Decide on day one
 
-- **Stack** from `standards/` (TypeScript + Effect; Flutter + Serverpod). Write only this repo's exceptions.
+- **Stack** from software-factory's `standards/` (TypeScript + Effect; Flutter + Serverpod). Write only this repo's exceptions.
 - **Where checks run.** List what a cloud thread can run and what needs the owner's machine (signing, native builds, real
   devices, anything that reads production secrets). Put it in AGENTS.md so no thread has to rediscover it.
 - **Tickets** are GitHub Issues on the product repo; a commit names its ticket (`Ticket: <n>` trailer). Five triage labels:
@@ -24,7 +24,7 @@
 - **A driver for the app** (`create-verification-skill`): a script that starts the app on a throwaway database and drives it as
   a user does, with screenshots. Build it in the first week; every later check leans on it.
 - **Recorded model calls** for anything AI: tests replay recordings, re-recording is a deliberate step.
-- **Secrets** in SOPS + age from the start, never in `.env` files that agents read.
+- **Secrets** in SOPS + age from the start, never in `.env` files that agents read ([ship](ship-and-observe.md#ship)).
 
 ## Shape the idea
 

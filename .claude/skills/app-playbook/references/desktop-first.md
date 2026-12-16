@@ -9,7 +9,7 @@ Pay for signing and stores only once the app earns money.
 
 | Platform | Free route now | Paid route later |
 |---|---|---|
-| Windows | Unsigned per-user installer (NSIS) + auto-update (electron-updater, generic feed), a one-page "More info, Run anyway" guide | Code-signing certificate, or the free Microsoft Store listing when it fits |
+| Windows | Unsigned per-user NSIS installer from electron-builder + electron-updater (generic feed), a one-page "More info, Run anyway" guide; or a free Microsoft Store listing of an MSIX package, which the Store signs | Code-signing certificate for the direct download |
 | macOS | Ad-hoc signed zip/dmg download, in-app "new version" prompt, guide for "Open anyway" | Apple Developer Program ($99/year), notarisation, Sparkle or electron-updater |
 | iPad, phone | Web app; keep the layout usable at tablet and phone width | App Store and Play listings once there is revenue |
 
@@ -22,7 +22,8 @@ Pay for signing and stores only once the app earns money.
 - Context isolation, sandbox and no node integration in the renderer; everything through a typed preload bridge.
 - Per-site persistent partitions when the app embeds third-party sites (seller centres, consoles); cookies never leave the
   machine.
-- A local engine in a child process (`ELECTRON_RUN_AS_NODE`) bound to loopback with a per-launch secret; refuse to start if
+- Package with electron-builder (NSIS, dmg/zip, electron-updater); do not mix in Electron Forge's Squirrel makers.
+- A local engine in a child process (`utilityProcess.fork()`, which keeps working with the RunAsNode fuse off) bound to loopback with a per-launch secret; refuse to start if
   it would send data out or point at a non-local database.
 - Embedded Postgres per platform as optional dependencies when the server code already targets Postgres; migrations run on
   start of the local engine.

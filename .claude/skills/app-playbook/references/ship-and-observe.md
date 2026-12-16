@@ -12,7 +12,7 @@
 - **A stuck-release check** alerts when a merge has not reached staging or production in time.
 - **Zero-downtime swap** (Kamal + kamal-proxy or equivalent): health-checked new container, then cut over.
 - **The database on its own server** once there are paying users; continuous WAL archive plus nightly dumps, restore tested.
-- **Secrets** in SOPS + age, one key per machine that deploys, keys listed in the repo.
+- **Secrets** in SOPS + age, one key per machine that deploys, its public key listed as a recipient in `.sops.yaml`.
 - **Infrastructure as code** (Terraform for DNS, tunnels, servers); import existing resources so the first plan changes nothing.
 - **Owner-only:** manual deploys and rollbacks, the release kill switch, production freezes, destructive migrations, billing.
   An agent prepares the PR; the owner merges or applies.
@@ -27,5 +27,5 @@
 - **Night watch**: a scheduled script checks production against known answers and opens an issue or pushes an alert when one
   drifts. Scripts do the checking; an agent is woken by the result, never polls.
 - **Alerts** to one push channel the owner reads on the phone (ntfy or similar); log the HTTP answer of every send.
-- **Product analytics** from day one for the activation event and the sign-up source (UTM, referrer, "how did you hear").
+- **Product analytics** from day one for the activation event and the sign-up source ([launch](launch.md)).
 - An environment is done when it reproduces a known answer from its own data, not when its screens load.

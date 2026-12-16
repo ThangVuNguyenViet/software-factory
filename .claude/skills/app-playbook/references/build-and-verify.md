@@ -8,7 +8,7 @@
   the boundary, business logic stays pure (`principle-boundary-discipline`).
 - Delete before adding (`principle-subtract-before-you-add`); move every caller to a new API and delete the old one in the same
   wave (`principle-migrate-callers-then-delete-legacy-apis`).
-- Database changes expand then contract: no drop, rename or new NOT NULL column in one step.
+- Database changes expand then contract: no drop, rename or new NOT NULL column in one step (run as its own step, see [ship](ship-and-observe.md#ship)).
 - Push over polling: wake on the event; keep a timed check only for retries and what a restart left behind.
 - UI: one owner screen per concept; check the whole screen flow still has no dead ends when a screen is added.
 - Commit only after reading each check's exit code; never pipe a check into `tail` and chain the commit behind it.
@@ -21,13 +21,13 @@ Run the checks for what the diff reaches, in this order of cost:
 2. Typecheck and the tests the change reaches (`vitest --changed`, `flutter test` of touched packages).
 3. Migration check (expand then contract).
 4. The user flow, driven end to end on a throwaway database with recorded model calls, no network.
-5. Screens at desktop (1440) and phone (375) width; look at the screenshots before calling it done.
+5. Screens at desktop (1440), tablet (820) and phone (375) width; look at the screenshots before calling it done.
 
 Test rules that held up:
 
 - Test at the cheapest layer that can catch the bug; assert what users observe, not copy, prompts or constants
   (`principle-test-behavior-not-implementation`).
-- Time budgets under 10 s are tagged `perf` and run alone in a slow tier; hang guards may stay in the fast tier.
+- Tests that assert a time budget under 10 s are tagged `perf` and run alone in a slow tier; hang guards may stay in the fast tier.
 - Goldens are one platform-free set, never skipped, compared with a measured pixel allowance.
 - A known failure is listed with its issue and must keep failing until fixed; delete the entry in the PR that fixes it.
 - Money, trials, credits and other state machines get a formal model (`create-formal-verification-skill`, `statechart`) plus
