@@ -1,0 +1,111 @@
+{
+  "format": "projections.scenarios",
+  "version": 0,
+  "title": "Screens",
+  "renderer": "screens",
+  "scenarios": [
+    {
+      "id": "split",
+      "title": "Checkout splits out payments",
+      "description": "Replace these sample extractions with your own, for example saved with projections show -p ID --json.",
+      "before": {
+        "protocolVersion": 0,
+        "schema": "graph/v0",
+        "entities": [
+          {"id": "service:checkout", "kind": "service", "label": "Checkout", "data": {"owner": "web", "topics": ["orders", "billing"]}},
+          {"id": "service:billing", "kind": "service", "label": "Legacy billing"},
+          {"id": "service:orders", "kind": "service", "label": "Orders"}
+        ],
+        "relationships": [
+          {"id": "calls:checkout->billing", "kind": "calls", "from": "service:checkout", "to": "service:billing"},
+          {"id": "calls:checkout->orders", "kind": "calls", "from": "service:checkout", "to": "service:orders"}
+        ]
+      },
+      "after": {
+        "protocolVersion": 0,
+        "schema": "graph/v0",
+        "entities": [
+          {"id": "service:checkout", "kind": "service", "label": "Checkout", "data": {"owner": "payments", "topics": ["orders", "payments"]}},
+          {"id": "service:orders", "kind": "service", "label": "Orders"},
+          {"id": "service:payments", "kind": "service", "label": "Payments"},
+          {"id": "job:fraud", "kind": "job", "label": "Fraud checks"}
+        ],
+        "relationships": [
+          {"id": "calls:checkout->orders", "kind": "calls", "from": "service:checkout", "to": "service:orders"},
+          {"id": "calls:checkout->payments", "kind": "calls", "from": "service:checkout", "to": "service:payments"},
+          {"id": "calls:payments->fraud", "kind": "calls", "from": "service:payments", "to": "job:fraud"}
+        ]
+      }
+    },
+    {
+      "id": "catalog",
+      "title": "Wallet joins fourteen unchanged services",
+      "description": "In All, the run of fourteen unchanged services folds into one band across the grid, which opens in place; the Changes scope shows only the changes and their context.",
+      "before": {
+        "protocolVersion": 0,
+        "schema": "graph/v0",
+        "entities": [
+          {"id": "service:accounts", "kind": "service", "label": "Accounts", "data": {"owner": "web"}},
+          {"id": "service:analytics", "kind": "service", "label": "Analytics"},
+          {"id": "service:audit", "kind": "service", "label": "Audit"},
+          {"id": "service:catalog", "kind": "service", "label": "Catalog"},
+          {"id": "service:email", "kind": "service", "label": "Email"},
+          {"id": "service:inventory", "kind": "service", "label": "Inventory"},
+          {"id": "service:invoices", "kind": "service", "label": "Invoices"},
+          {"id": "service:ledger", "kind": "service", "label": "Ledger"},
+          {"id": "service:notifications", "kind": "service", "label": "Notifications"},
+          {"id": "service:pricing", "kind": "service", "label": "Pricing"},
+          {"id": "service:profiles", "kind": "service", "label": "Profiles"},
+          {"id": "service:reviews", "kind": "service", "label": "Reviews"},
+          {"id": "service:search", "kind": "service", "label": "Search"},
+          {"id": "service:shipping", "kind": "service", "label": "Shipping"},
+          {"id": "service:tax", "kind": "service", "label": "Tax"}
+        ],
+        "relationships": [
+          {"id": "calls:accounts->profiles", "kind": "calls", "from": "service:accounts", "to": "service:profiles"},
+          {"id": "calls:accounts->ledger", "kind": "calls", "from": "service:accounts", "to": "service:ledger"}
+        ]
+      },
+      "after": {
+        "protocolVersion": 0,
+        "schema": "graph/v0",
+        "entities": [
+          {"id": "service:accounts", "kind": "service", "label": "Accounts", "data": {"owner": "identity"}},
+          {"id": "service:analytics", "kind": "service", "label": "Analytics"},
+          {"id": "service:audit", "kind": "service", "label": "Audit"},
+          {"id": "service:catalog", "kind": "service", "label": "Catalog"},
+          {"id": "service:email", "kind": "service", "label": "Email"},
+          {"id": "service:inventory", "kind": "service", "label": "Inventory"},
+          {"id": "service:invoices", "kind": "service", "label": "Invoices"},
+          {"id": "service:ledger", "kind": "service", "label": "Ledger"},
+          {"id": "service:notifications", "kind": "service", "label": "Notifications"},
+          {"id": "service:pricing", "kind": "service", "label": "Pricing"},
+          {"id": "service:profiles", "kind": "service", "label": "Profiles"},
+          {"id": "service:reviews", "kind": "service", "label": "Reviews"},
+          {"id": "service:search", "kind": "service", "label": "Search"},
+          {"id": "service:shipping", "kind": "service", "label": "Shipping"},
+          {"id": "service:tax", "kind": "service", "label": "Tax"},
+          {"id": "service:wallet", "kind": "service", "label": "Wallet"}
+        ],
+        "relationships": [
+          {"id": "calls:accounts->profiles", "kind": "calls", "from": "service:accounts", "to": "service:profiles"},
+          {"id": "calls:accounts->ledger", "kind": "calls", "from": "service:accounts", "to": "service:ledger"},
+          {"id": "calls:accounts->wallet", "kind": "calls", "from": "service:accounts", "to": "service:wallet"}
+        ]
+      }
+    },
+    {
+      "id": "single",
+      "title": "One revision",
+      "extraction": {
+        "protocolVersion": 0,
+        "schema": "graph/v0",
+        "entities": [
+          {"id": "service:checkout", "kind": "service", "label": "Checkout", "data": {"owner": "payments"}},
+          {"id": "service:orders", "kind": "service", "label": "Orders"}
+        ],
+        "relationships": [{"id": "calls:checkout->orders", "kind": "calls", "from": "service:checkout", "to": "service:orders"}]
+      }
+    }
+  ]
+}

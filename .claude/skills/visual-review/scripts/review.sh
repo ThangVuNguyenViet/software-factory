@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# One visual review of a PR, from the product repo's checkout (at fresh main): the screen atlas (ui-diff), every
+# projection software-factory keeps for this repo (the screen graph with pictures, APIs...), one page that holds them,
+# and the file list to publish. The agent then writes only the verdict and the summary into <out>/index.html.
+#
+#   bash review.sh --repo <name> --base <sha> --head <sha> --out <folder> [--routes "/a,/b"] [--no-ui] [--page-only]
+#
+# --page-only rebuilds just the page from what <out> holds, e.g. after the agent adds flow.html (a visual-explainer replay).
+#
+# Needs: the cloud setup script's tools (ui-diff kit, projections CLI), python3 with PyYAML and Pillow.
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"; SF="$(cd "$HERE/../../../.." && pwd)"
+UIDIFF="$SF/.claude/skills/ui-diff/scripts"
+REPO="" BASE="" HEAD="" OUT="" ROUTES="" UI=1 PAGE_ONLY=0
+while [ $# -gt 0 ]; do case "$1" in
+  --repo) REPO="$2"; shift 2;; --base) BASE="$2"; shift 2;; --head) HEAD="$2"; shift 2;;
+  --out) OUT="$2"; shift 2;; --routes) ROUTES="$2"; shift 2;; --no-ui) UI=0; shift;; --page-only) PAGE_ONLY=1; shift;;
+  *) echo "review.sh: unknown argument $1" >&2; exit 2;; esac; done
+[ -n "$REPO" ] && [ -n "$BASE" ] && [ -n "$HEAD" ] && [ -n "$OUT" ] || { echo "review.sh: --repo, --base, --head and --out are required" >&2; exit 2; }
+git cat-file -e "$BASE^{commit}" && git cat-file -e "$HEAD^{commit}" || { echo "review.sh: fetch both commits first" >&2; exit 2; }
+ATLAS="${ATLAS_DIR:-/mnt/project-files/atlas}/$REPO"
+mkdir -p "$OUT" "$ATLAS"; OUT="$(cd "$OUT" && pwd)"
+SECTIONS=""
+if [ "$PAGE_ONLY" = 1 ]; then
+  [ -f "$OUT/ui/index.html" ] && SECTIONS+="ui "
+  for f in "$OUT"/*.html; do k="$(basename "$f" .html)"; [ "$k" = index ] || SECTIONS+="$k "; done
+fi
+
+if [ "$PAGE_ONLY" = 0 ]; then
+# 1. Screen atlas: ui-diff on the affected screens, at desktop and phone width.
+CONFIG="$SF/ui-diff/$REPO.json"
+if [ "$UI" = 1 ] && [ -f "$CONFIG" ]; then
+  ARGS=(--config "$CONFIG" --base "$BASE" --head "$HEAD" --keep --auto-routes)
+  [ -n "$ROUTES" ] && ARGS+=(--routes "$ROUTES")
+  bash "$UIDIFF/run.sh" "${ARGS[@]}"
+  rm -rf "$OUT/ui" && cp -r .ui-diff/report "$OUT/ui"
+  SECTIONS+="ui "
+fi
+
+# 2. Projections: copied in for the run (never committed), compared, removed.
+DEFS="$SF/projections/$REPO"
+if [ -d "$DEFS" ]; then
+  [ ! -e .github/projections ] || { echo "review.sh: .github/projections already exists here; this repo keeps its own" >&2; exit 2; }
+  mkdir -p .github/projections && cp -r "$DEFS"/. .github/projections/
+  trap 'rm -rf .github/projections; rmdir .github 2>/dev/null || true' EXIT
+  for def in .github/projections/*/projection.json; do
+    id="$(basename "$(dirname "$def")")"
+    # Skip a projection none of whose files changed: its relevance globs, else its inputs' paths.
+    git diff --name-only "$BASE" "$HEAD" | python3 -c 'import fnmatch,json,sys; d=json.load(open(sys.argv[1])); i=d.get("inputs") or {}
+pats=d.get("relevance") or [p for v in i.values() for p in (v if isinstance(v,list) else [v]) if isinstance(p,str)]
+sys.exit(0 if not pats or any(fnmatch.fnmatch(f.strip(),p) or f.strip()==p for f in sys.stdin for p in pats) else 1)' "$def" || { echo "review.sh: $id: none of its files changed, skipped"; continue; }
+    if [ -f ".github/projections/$id/attach_pictures.py" ]; then
+      for side in base head; do
+        rev="$BASE"; shots=before; [ "$side" = head ] && { rev="$HEAD"; shots=after; }
+        projections show "$rev" -p "$id" --trust --json > "$OUT/.$id-$side.json"
+        python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); e=d["extraction"]; json.dump({"protocolVersion":0,"schema":e.get("schema","graph/v0"),"entities":e["entities"],"relationships":e.get("relationships",[])},open(sys.argv[1],"w"))' "$OUT/.$id-$side.json"
+        python3 ".github/projections/$id/attach_pictures.py" "$OUT/.$id-$side.json" "$OUT/.$id-$side.json" "$ATLAS" ".ui-diff/shots/$shots"
+      done
+      projections compare --before-extraction "$OUT/.$id-base.json" --after-extraction "$OUT/.$id-head.json" -p "$id" --trust --html "$OUT/$id.html" > "$OUT/$id.txt"
+      rm -f "$OUT/.$id-base.json" "$OUT/.$id-head.json"
+    else
+      projections compare "$BASE..$HEAD" -p "$id" --trust --html "$OUT/$id.html" > "$OUT/$id.txt"
+    fi
+    grep -q "^No changes\|0 changes" "$OUT/$id.txt" && rm -f "$OUT/$id.html" || SECTIONS+="$id "
+  done
+fi
+
+# 3. Keep the atlas warm: each screen's newest picture at head.
+[ -d .ui-diff/shots/after ] && cp .ui-diff/shots/after/*.png "$ATLAS/" 2>/dev/null || true
+
+fi
+
+# 4. The page: the template with a section per page made, in the order the owner reads them.
+python3 - "$HERE/../templates/review-index.html" "$OUT" "$REPO" "$BASE" "$HEAD" $SECTIONS <<'PY'
+import html, re, sys
+from pathlib import Path
+template, out, repo, base, head, *sections = sys.argv[1:]
+titles = {"ui": ("Screens: before and after", "ui/index.html", 1400), "screens": ("Screen graph: what changed and what it links to", "screens.html", 900),
+          "flow": ("Behaviour: the change replayed step by step", "flow.html", 1300)}
+order = {"ui": 0, "screens": 1, "flow": 2}
+parts = []
+for n, key in enumerate(sorted(set(sections), key=lambda k: (order.get(k, 3), k)), 1):
+    title, src, height = titles.get(key, (f"Structure: {key}", f"{key}.html", 700))
+    note = (Path(out) / f"{key}.txt")
+    lines = [l for l in (note.read_text().splitlines() if note.exists() else []) if re.match(r"^\d+ changes? |^  (Added|Removed|Modified|Renamed) ", l)][:6]
+    parts.append(f'<section><h2>{n}. {html.escape(title)}</h2><p class="why"><!-- WHY:{key} -->{html.escape(" ".join(l.strip() for l in lines))} <a href="{src}" target="_blank">Open full page</a></p><iframe src="{src}" style="height:{height}px" title="{html.escape(title)}"></iframe></section>')
+page = Path(template).read_text().replace("{{REPO}}", html.escape(repo)).replace("{{BASE}}", base[:7]).replace("{{HEAD}}", head[:7]).replace("{{SECTIONS}}", "\n".join(parts))
+Path(out, "index.html").write_text(page)
+PY
+
+# 5. What to publish with publish_files, served path = path under <out>.
+( cd "$OUT" && find . -type f \( -name '*.html' -o -name '*.png' -o -name '*.apng' \) ! -path './ui/issues/*' | sed 's#^\./##' | sort ) > "$OUT/publish.txt"
+echo "review.sh: wrote $OUT/index.html ($(wc -l < "$OUT/publish.txt") files in publish.txt). Fill in VERDICT and SUMMARY, then publish."
