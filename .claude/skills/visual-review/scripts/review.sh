@@ -4,6 +4,7 @@
 # and the file list to publish. The agent then writes only the verdict and the summary into <out>/index.html.
 #
 #   bash review.sh --repo <name> --base <sha> --head <sha> --out <folder> [--routes "/a,/b"] [--no-ui] [--page-only]
+#   bash review.sh --repo <name> --seed-atlas      # once per repo, at main: a picture of every screen with its own address
 #
 # --page-only rebuilds just the page from what <out> holds, e.g. after the agent adds flow.html (a visual-explainer replay).
 #
@@ -11,14 +12,40 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; SF="$(cd "$HERE/../../../.." && pwd)"
 UIDIFF="$SF/.claude/skills/ui-diff/scripts"
-REPO="" BASE="" HEAD="" OUT="" ROUTES="" UI=1 PAGE_ONLY=0
+REPO="" BASE="" HEAD="" OUT="" ROUTES="" UI=1 PAGE_ONLY=0 SEED=0
 while [ $# -gt 0 ]; do case "$1" in
   --repo) REPO="$2"; shift 2;; --base) BASE="$2"; shift 2;; --head) HEAD="$2"; shift 2;;
-  --out) OUT="$2"; shift 2;; --routes) ROUTES="$2"; shift 2;; --no-ui) UI=0; shift;; --page-only) PAGE_ONLY=1; shift;;
+  --out) OUT="$2"; shift 2;; --routes) ROUTES="$2"; shift 2;; --no-ui) UI=0; shift;; --page-only) PAGE_ONLY=1; shift;; --seed-atlas) SEED=1; shift;;
   *) echo "review.sh: unknown argument $1" >&2; exit 2;; esac; done
+ATLAS="${ATLAS_DIR:-/mnt/project-files/atlas}/$REPO"
+if [ "$SEED" = 1 ]; then
+  # The screen flow draws each screen with its picture from the atlas, so the screens around a change have one too.
+  [ -f docs/ui/screen-flow.yaml ] || { echo "review.sh: --seed-atlas reads docs/ui/screen-flow.yaml, which this repo lacks" >&2; exit 2; }
+  SEEDCFG="$(mktemp --suffix .json)"
+  python3 - "$SF/ui-diff/$REPO.json" docs/ui/screen-flow.yaml "$SEEDCFG" <<'PY'
+import json, sys, yaml
+config, flow, out = sys.argv[1:]
+config = json.load(open(config))
+wait = (config.get("routes") or [{}])[0].get("waitFor")
+routes = []
+for screen, spec in (yaml.safe_load(open(flow)).get("screens") or {}).items():
+    spec = spec or {}
+    if spec.get("route") and not spec.get("click"):
+        route = {"path": spec["route"], "name": screen}
+        if wait and spec["route"].startswith("/app/"):
+            route["waitFor"] = wait
+        routes.append(route)
+config["routes"] = routes
+json.dump(config, open(out, "w"), indent=2)
+print(f"review.sh: seeding {len(routes)} screens", file=sys.stderr)
+PY
+  REV="$(git rev-parse HEAD)"
+  bash "$UIDIFF/run.sh" --config "$SEEDCFG" --base "$(git rev-parse HEAD~1)" --head "$REV" --keep  # ui-diff needs two commits
+  mkdir -p "$ATLAS" && cp .ui-diff/shots/after/*.png "$ATLAS/"
+  rm -f "$SEEDCFG"; echo "review.sh: atlas at $ATLAS"; exit 0
+fi
 [ -n "$REPO" ] && [ -n "$BASE" ] && [ -n "$HEAD" ] && [ -n "$OUT" ] || { echo "review.sh: --repo, --base, --head and --out are required" >&2; exit 2; }
 git cat-file -e "$BASE^{commit}" && git cat-file -e "$HEAD^{commit}" || { echo "review.sh: fetch both commits first" >&2; exit 2; }
-ATLAS="${ATLAS_DIR:-/mnt/project-files/atlas}/$REPO"
 mkdir -p "$OUT" "$ATLAS"; OUT="$(cd "$OUT" && pwd)"
 SECTIONS=""
 if [ "$PAGE_ONLY" = 1 ]; then
@@ -46,17 +73,18 @@ if [ -d "$DEFS" ]; then
   trap 'rm -rf .github/projections; rmdir .github 2>/dev/null || true' EXIT
   for def in .github/projections/*/projection.json; do
     id="$(basename "$(dirname "$def")")"
-    # Skip a projection none of whose files changed: its relevance globs, else its inputs' paths.
-    git diff --name-only "$BASE" "$HEAD" | python3 -c 'import fnmatch,json,sys; d=json.load(open(sys.argv[1])); i=d.get("inputs") or {}
+    # Skip a projection none of whose files changed: its relevance globs, else its inputs' paths. A projection with
+    # pictures also runs when ui-diff took new ones, so a screen whose look changed is marked in the screen flow.
+    { [ -f ".github/projections/$id/attach_pictures.py" ] && [ -d .ui-diff/shots/after ]; } || git diff --name-only "$BASE" "$HEAD" | python3 -c 'import fnmatch,json,sys; d=json.load(open(sys.argv[1])); i=d.get("inputs") or {}
 pats=d.get("relevance") or [p for v in i.values() for p in (v if isinstance(v,list) else [v]) if isinstance(p,str)]
 sys.exit(0 if not pats or any(fnmatch.fnmatch(f.strip(),p) or f.strip()==p for f in sys.stdin for p in pats) else 1)' "$def" || { echo "review.sh: $id: none of its files changed, skipped"; continue; }
     if [ -f ".github/projections/$id/attach_pictures.py" ]; then
       for side in base head; do
-        rev="$BASE"; shots=before; [ "$side" = head ] && { rev="$HEAD"; shots=after; }
+        rev="$BASE"; [ "$side" = head ] && rev="$HEAD"
         projections show "$rev" -p "$id" --trust --json > "$OUT/.$id-$side.json"
         python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); e=d["extraction"]; json.dump({"protocolVersion":0,"schema":e.get("schema","graph/v0"),"entities":e["entities"],"relationships":e.get("relationships",[])},open(sys.argv[1],"w"))' "$OUT/.$id-$side.json"
-        python3 ".github/projections/$id/attach_pictures.py" "$OUT/.$id-$side.json" "$OUT/.$id-$side.json" "$ATLAS" ".ui-diff/shots/$shots"
       done
+      python3 ".github/projections/$id/attach_pictures.py" "$OUT/.$id-base.json" "$OUT/.$id-head.json" "$ATLAS" .ui-diff/shots/before .ui-diff/shots/after
       projections compare --before-extraction "$OUT/.$id-base.json" --after-extraction "$OUT/.$id-head.json" -p "$id" --trust --png "$OUT/$id.png" --html "$OUT/$id.inspector.html" > "$OUT/$id.txt"
       rm -f "$OUT/.$id-base.json" "$OUT/.$id-head.json"
     else
@@ -76,7 +104,7 @@ python3 - "$HERE/../templates/review-index.html" "$OUT" "$REPO" "$BASE" "$HEAD" 
 import html, re, sys
 from pathlib import Path
 template, out, repo, base, head, *sections = sys.argv[1:]
-titles = {"ui": ("Screens: before and after", "ui/index.html", 1400), "screens": ("Screen graph: what changed and what it links to", "screens.html", 900),
+titles = {"ui": ("Screens: before and after", "ui/index.html", 1400), "screens": ("Screen flow: the screens that lead to the change and where it leads", "screens.html", 900),
           "flow": ("Behaviour: the change replayed step by step", "flow.html", 1300)}
 order = {"ui": 0, "screens": 1, "flow": 2}
 parts = []
