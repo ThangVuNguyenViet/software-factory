@@ -29,7 +29,7 @@ History: the custom factory is at the tag `archive/v1-custom-factory`; the Orca 
 | `projections` | githubnext/projections | Code-derived structural diffs. Definitions live here under `projections/<repo>/`, copied in for a run, never committed to the product repo. |
 | `design-os` | jangtrinh/design-os | DESIGN:OS CLI router; run `npx ease-design@0.7.1`. Skip its `self_check.py`: it checks design-os's own repo. |
 | `peer-survey` | own | 3 to 5 peers before inventing a screen, flow or architecture. |
-| `humanizer`, `copywriting` | blader/humanizer, own | User-facing copy in the owner's voice (`/mnt/project-files/voice/owner.md`, never in a repo). |
+| `humanizer`, `copywriting` | blader/humanizer, own | User-facing copy in the owner's voice (`me/voice/copy.md` in the owner's private `home` repo, never in this public one). |
 | `product-marketing`, `marketing-plan`, `launch`, `social`, `content-strategy`, `influencer-marketing`, `video`, `customer-research`, `pricing`, `offers`, `paywalls`, `aso`, `onboarding`, `referrals`, `marketing-loops`, `community-marketing`, `sales-enablement` | coreyhaines31/marketingskills | Go-to-market: positioning context (`.agents/product-marketing.md` in the product repo), plan, organic social and creator content, pricing, app-store and paywall, sales collateral. Its own `copywriting` is left out: the owner's wins, and any copy these skills draft goes through `humanizer` before it ships. |
 | `statechart`, `no-comments`, `unslop`, `maintain-verification-skill`, `correct` | pstack | Verification and writing helpers. |
 

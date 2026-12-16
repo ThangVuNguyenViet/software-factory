@@ -10,7 +10,7 @@ Work on your own
 - Redoing work is a learning signal: when I send something back, note the lesson where the next thread will see it. The goal is zero redo.
 
 Research before inventing
-For a new user flow, screen or architectural pattern, look at how 3 to 5 strong products or open-source peers handle it first (`/peer-survey`), and say what you took, adapted or rejected. Routine fixes skip this. UI follows the repo's own design system: `/impeccable` for existing app UI, `/design-taste-frontend` (taste-skill) for new or marketing surfaces (never both on one build), `/design-os` where the repo uses it. User-facing copy goes through `/humanizer` and `/copywriting`, which read my voice file in the project files (`voice/owner.md`).
+For a new user flow, screen or architectural pattern, look at how 3 to 5 strong products or open-source peers handle it first (`/peer-survey`), and say what you took, adapted or rejected. Routine fixes skip this. UI follows the repo's own design system: `/impeccable` for existing app UI, `/design-taste-frontend` (taste-skill) for new or marketing surfaces (never both on one build), `/design-os` where the repo uses it. User-facing copy goes through `/humanizer` and `/copywriting`, which read my voice file in my private `home` repo (`me/voice/copy.md`).
 
 Visual review and behavioural replays (post-build only)
 - No pre-build prototypes or diagrams. Build on the branch first; make the visual proof from `git diff origin/main...HEAD` after the diff-only checks pass.
