@@ -12,7 +12,6 @@ import base64, io, json, sys
 from pathlib import Path
 from PIL import Image, ImageChops
 
-base_file, head_file, atlas, before_dir, after_dir = (Path(arg) for arg in sys.argv[1:])
 NOISE = 0.002  # share of pixels that may differ before a screen counts as changed
 
 def thumbnail(path, width):
@@ -30,26 +29,32 @@ def differs(a, b):
     box = ImageChops.difference(one, two).convert("L").point(lambda v: 255 if v > 24 else 0)
     return box.histogram()[255] / (one.width * one.height) > NOISE
 
-sides = {}
-for name, path in (("base", base_file), ("head", head_file)):
-    document = json.loads(path.read_text())
-    sides[name] = (path, document, document.get("extraction", document))
+def main():
+    base_file, head_file, atlas, before_dir, after_dir = (Path(arg) for arg in sys.argv[1:])
+    sides = {}
+    for name, path in (("base", base_file), ("head", head_file)):
+        document = json.loads(path.read_text())
+        sides[name] = (path, document, document.get("extraction", document))
 
-for view, width in (("desktop", 480), ("mobile", 160)):
-    screens = {entity["id"] for _, _, extraction in sides.values() for entity in extraction["entities"]}
-    for entity_id in screens:
-        screen = entity_id.removeprefix("screen:")
-        name = f"{screen}__{view}.png"
-        before, after, kept = before_dir / name, after_dir / name, atlas / name
-        if before.exists() and after.exists() and differs(before, after):
-            pictures = {"base": before, "head": after}
-        else:
-            same = after if after.exists() else before if before.exists() else kept if kept.exists() else None
-            pictures = {"base": same, "head": same}
-        for side, (_, _, extraction) in sides.items():
-            for entity in extraction["entities"]:
-                if entity["id"] == entity_id and pictures[side]:
-                    entity.setdefault("data", {})[f"picture-{view}"] = thumbnail(pictures[side], width)
+    for view, width in (("desktop", 480), ("mobile", 160)):
+        screens = {entity["id"] for _, _, extraction in sides.values() for entity in extraction["entities"]}
+        for entity_id in screens:
+            screen = entity_id.removeprefix("screen:")
+            name = f"{screen}__{view}.png"
+            before, after, kept = before_dir / name, after_dir / name, atlas / name
+            if before.exists() and after.exists() and differs(before, after):
+                pictures = {"base": before, "head": after}
+            else:
+                same = after if after.exists() else before if before.exists() else kept if kept.exists() else None
+                pictures = {"base": same, "head": same}
+            for side, (_, _, extraction) in sides.items():
+                for entity in extraction["entities"]:
+                    if entity["id"] == entity_id and pictures[side]:
+                        entity.setdefault("data", {})[f"picture-{view}"] = thumbnail(pictures[side], width)
 
-for path, document, _ in sides.values():
-    path.write_text(json.dumps(document))
+    for path, document, _ in sides.values():
+        path.write_text(json.dumps(document))
+
+
+if __name__ == "__main__":
+    main()
