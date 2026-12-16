@@ -54,3 +54,29 @@ SOFTWARE.
 Upstream skills copied whole into .claude/skills/ (ui-diff, impeccable, visual-explainer, floorplan, design-os) keep their own LICENSE file in their folder; skills.lock names each source and commit. projections/SKILL.md was written by the projections 0.7.0 CLI (MIT, LICENSE in its folder).
 
 .claude/skills/humanizer/ is the Hermes Agent port of blader/humanizer (https://github.com/blader/humanizer, MIT, Copyright (c) 2025 Siqi Chen; LICENSE in its folder), edited for the owner's voice file; scripts/add_pair.py is the owner's own.
+
+.claude/skills/electron-best-practices/ is copied verbatim from jwynia/agent-skills (https://github.com/jwynia/agent-skills,
+skills/tech/development/tooling/electron-best-practices at commit e02ec7e226a6e4f8419fd3b88a1d8e472d421b32). Its SKILL.md declares
+`license: MIT`; the upstream repo carries no LICENSE file or copyright line, so the MIT terms are reproduced here.
+
+MIT License
+
+Copyright (c) jwynia/agent-skills contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
