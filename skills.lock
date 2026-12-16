@@ -38,3 +38,10 @@ maintain-formal-verification-skill michael-denyer/pstack-claude  843f044e93e711a
 create-verification-skill michael-denyer/pstack-claude  843f044e93e711ab78a4dbbf617570ca0873f676  plugins/pstack/skills/create-verification-skill  MIT
 create-formal-verification-skill michael-denyer/pstack-claude  843f044e93e711ab78a4dbbf617570ca0873f676  plugins/pstack/skills/create-formal-verification-skill  MIT
 effect-ts         Effect-TS/skills              155c50c911f9c99c294ef8a4461981c5bbe6453e  skills/effect-ts                  MIT
+find-skills       vercel-labs/skills            aa68c188ed117887708f51c7cc051a837e2f955f  skills/find-skills                MIT
+shipping-and-launch addyosmani/agent-skills     57d90c8b288b6d87787e6451f24af6e095ef4488  skills/shipping-and-launch        MIT
+observability-and-instrumentation addyosmani/agent-skills 57d90c8b288b6d87787e6451f24af6e095ef4488  skills/observability-and-instrumentation  MIT
+security-and-hardening addyosmani/agent-skills  57d90c8b288b6d87787e6451f24af6e095ef4488  skills/security-and-hardening     MIT
+electron-best-practices jwynia/agent-skills     e02ec7e226a6e4f8419fd3b88a1d8e472d421b32  skills/tech/development/tooling/electron-best-practices  MIT (in SKILL.md frontmatter; repo has no LICENSE file)
+flutter-build-responsive-layout flutter/skills  0ffe36981289c0c551426036efe4b0c72cd8717d  skills/flutter-build-responsive-layout  BSD-3-Clause
+flutter-add-integration-test flutter/skills     0ffe36981289c0c551426036efe4b0c72cd8717d  skills/flutter-add-integration-test     BSD-3-Clause
