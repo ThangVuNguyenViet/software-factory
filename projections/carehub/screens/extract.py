@@ -34,7 +34,7 @@ for screen, spec in (flow.get("screens") or {}).items():
         data["entry"] = entries[screen]
     entities[f"screen:{screen}"] = {
         "kind": "screen",
-        "label": screen.replace("-", " ").capitalize(),
+        "label": ("Get started: " + screen[3:].replace("-", " ") if screen.startswith("gs-") else screen.replace("-", " ").capitalize()),
         "data": data,
         "evidence": [{"kind": "file", "source": FLOW}],
     }
@@ -43,6 +43,15 @@ for screen, spec in (flow.get("screens") or {}).items():
         via = relationships.get(key, {}).get("data", {}).get("via", [])
         relationships[key] = {"kind": "opens", "from": f"screen:{screen}", "to": f"screen:{link['screen']}",
                               "data": {"via": sorted(set(via + [str(link.get("via", ""))]))}}
+
+# The sidebar opens its screens from anywhere in the app: one entity for it, so a changed sidebar screen shows the
+# sidebar among the screens it comes from.
+if sidebar:
+    entities["nav:sidebar"] = {"kind": "screen", "label": "Sidebar", "data": {"opens": "from every app screen"},
+                               "evidence": [{"kind": "file", "source": FLOW}]}
+    for screen in sorted(sidebar):
+        relationships[f"sidebar->{screen}"] = {"kind": "opens", "from": "nav:sidebar", "to": f"screen:{screen}",
+                                               "data": {"via": ["Sidebar"]}}
 
 missing = {rel["to"] for rel in relationships.values()} - set(entities)
 for target in sorted(missing):

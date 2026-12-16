@@ -13,7 +13,25 @@ export const options: ViewOptions = {
   // A comparison opens on the host's Changes scope, its changes and the items around them: in every mode, `model`
   // holds only those, so a small change isn't lost in a large system. The person switches to All for everything.
   // A list folds what the scope leaves out instead (`useFolds`, `Fold`).
-  scope: {layout: 'subset'},
+  scope: {
+    layout: 'subset',
+    // Both neighbours of each changed screen, so the flow reads A -> B -> C: the screens that open it, and those it opens.
+    context: (all, changes) => {
+      const rowOf = (id: string | undefined, side: 'before' | 'after') => (id ? all.entityRow[side].get(id) : undefined)
+      const near = new Set<string>()
+      for (const link of all.relationships) {
+        for (const side of ['before', 'after'] as const) {
+          const rel = link[side]
+          if (!rel) continue
+          const from = rowOf(rel.from, side)
+          const to = rowOf(rel.to, side)
+          if (from && to && changes.has(to)) near.add(from)
+          if (from && to && changes.has(from)) near.add(to)
+        }
+      }
+      return near
+    },
+  },
   // The host draws a summary bar along the bottom: a count of each kind, with its changes in a comparison. Name your
   // kinds in your domain's words (`false` leaves one out), and add facts the counts can't say, computed from the
   // document: `facts: ({model}) => [{type: 'fact', id: 'breaking', icon: 'breaking', count, noun, ids}]`. The kit's

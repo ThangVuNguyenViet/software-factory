@@ -20,8 +20,8 @@ bash <software-factory>/.claude/skills/visual-review/scripts/review.sh --repo <r
 
 It runs, and writes into `<folder>`:
 - **`ui/`**: ui-diff on the affected screens at desktop (1440) and iPhone 13, base vs head, clock frozen, noise re-checked, axe and layout checks. Config: software-factory `ui-diff/<repo>.json`. Skipped when the repo has none (or `--no-ui`).
-- **`<id>.png` per projection** in software-factory `projections/<repo>/`, skipped when none of its files changed (its interactive `<id>.inspector.html` stays local: it needs a web worker, which an Artifact page blocks). A projection with `attach_pictures.py` (the screen graph) gets each screen's picture from the atlas and this run's captures, so its page shows the changed screens, before and after, with the screens they link to.
-- **`index.html`** from `templates/review-index.html`: verdict and summary blanks, then a section per page in the owner's order (screens, screen graph, behaviour, structure).
+- **`<id>.png` per projection** in software-factory `projections/<repo>/`, skipped when none of its files changed (its interactive `<id>.inspector.html` stays local: it needs a web worker, which an Artifact page blocks). A projection with `attach_pictures.py` (the screen flow) gets each screen's picture from the atlas and this run's captures, and draws the flow around the change: the screens that open a changed screen on the left, the changed screen in the middle with Before and After, the screens it opens on the right, each arrow named by what a person presses (A → **B** → C). A screen counts as changed when its links changed or ui-diff's before and after pictures differ beyond noise.
+- **`index.html`** from `templates/review-index.html`: verdict and summary blanks, then a section per page in the owner's order (screens, screen flow, behaviour, structure).
 - **`publish.txt`**: every file to publish.
 
 Takes about 4 to 5 minutes for CareHub (two harness builds, then a TypeScript API extraction). Projection definitions are copied into the checkout's `.github/projections/` for the run and removed after; never commit them to the product repo.
@@ -44,6 +44,7 @@ One short message: **Go** or **No-Go** and why in one sentence, the page link, t
 ## Adding a repo
 
 - `ui-diff/<repo>.json`: dev command (`{port}`), ready path, routes always worth a look, named by the screen ids of the repo's screen graph so pictures land in the atlas under those names.
+- Seed the atlas once per repo, from a checkout at main: `review.sh --repo <name> --seed-atlas` (about 4 minutes for CareHub) takes a picture of every screen in `docs/ui/screen-flow.yaml` that has its own address, so the screens around a change show a picture. Each review keeps it fresh.
 - `projections/<repo>/<id>/`: `projections init <id> --extractor <built-in>` (`projections explore --list` names the ones that fit), or a custom extractor; copy `projections/carehub/screens/` for a screen graph over the repo's screen list.
 - README: a Screens graph (from the repo's screen list; `readme-screens.py` reads CareHub's `screen-flow.yaml` shape), an Architecture graph and a Data flow graph, each checked by rendering it once.
 - Flutter: ui-diff's golden-test mode (`--snapshots`) gives the same atlas from goldens.

@@ -1,4 +1,4 @@
-import {Inline, Stack, Text} from '@githubnext/projections-sdk/kit/react'
+import {Stack, Text} from '@githubnext/projections-sdk/kit/react'
 
 /** Fields the pictures use, kept out of the card's field list. */
 export const isPicture = (key: string) => key.startsWith('picture-')
@@ -13,7 +13,7 @@ export function Picture(props: {label: string; before?: unknown; after?: unknown
   const {label, before, after} = props
   if (before !== undefined && after !== undefined && before !== after) {
     return (
-      <Inline>
+      <div style={{display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8}}>
         <Stack>
           <Text variant="meta">Before</Text>
           {image(before, `${label} before`)}
@@ -22,7 +22,7 @@ export function Picture(props: {label: string; before?: unknown; after?: unknown
           <Text variant="meta">After</Text>
           {image(after, `${label} after`)}
         </Stack>
-      </Inline>
+      </div>
     )
   }
   return image(after ?? before, label)
