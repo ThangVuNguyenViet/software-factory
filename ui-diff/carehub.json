@@ -24,9 +24,58 @@
       "height": 900
     },
     "mobile": {
-      "device": "iPhone 13"
+      "device": "iPhone X"
     }
   },
   "settleMs": 800,
-  "deviceScaleFactor": 2
+  "deviceScaleFactor": 2,
+  "atlas": {
+    "devCommand": "node scripts/serve-ship-carehub.mjs --checkout . --port {port} --tenants {tenants}",
+    "tenants": "services/carehub-inbox/ship-capture/tenants",
+    "tenant": "ship-capture-shop",
+    "switchesFrom": "services/carehub-inbox/tenants/carehub-baby-family/switches.json",
+    "extra": [
+      {
+        "path": "/about",
+        "name": "about"
+      },
+      {
+        "path": "/contact",
+        "name": "contact"
+      },
+      {
+        "path": "/try-bot",
+        "name": "try-bot"
+      },
+      {
+        "path": "/learns-from-staff",
+        "name": "learns-from-staff"
+      },
+      {
+        "path": "/privacy",
+        "name": "legal-privacy"
+      },
+      {
+        "path": "/refunds",
+        "name": "legal-refunds"
+      },
+      {
+        "path": "/cookie",
+        "name": "legal-cookie"
+      },
+      {
+        "path": "/dpa",
+        "name": "legal-dpa"
+      },
+      {
+        "path": "/acceptable-use",
+        "name": "legal-acceptable-use"
+      },
+      {
+        "path": "/sub-processors",
+        "name": "legal-sub-processors"
+      }
+    ],
+    "css": "html,body,#root,.inbox-app,.app-body,.app-content,.app-content>*,.app-content main{height:auto!important;max-height:none!important;overflow:visible!important}"
+  }
 }
