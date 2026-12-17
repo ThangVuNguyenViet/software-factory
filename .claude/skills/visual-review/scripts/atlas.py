@@ -2,7 +2,7 @@
 
     python3 atlas.py routes <ui-diff config> <screen-flow.yaml> <out config>    # what to photograph, as ui-diff capture routes
     python3 atlas.py tenants <ui-diff config> <checkout> <out folder>           # the test data's tenants, with the configured switches on
-    python3 atlas.py index <screen-flow.yaml> <ui-diff config> <shots> <atlas>  # copy the pictures in, retire stale ones, write index.html
+    python3 atlas.py index <checkout> <screen-flow.yaml> <ui-diff config> <shots> <atlas>  # copy the pictures in, write index.html
 
 The screen list is the repo's docs/ui/screen-flow.yaml: a screen with a `route` gets a picture after its `click`s, and each of its
 `states` gets its own picture after its own clicks, named `<screen>--<state>`. A click is `text:<words>` (the button, link, tab or
@@ -108,7 +108,7 @@ def webp(source, target, width, top=0):
     return image.size
 
 
-def index(flow_file, config_file, shots_dir, atlas_dir):
+def index(checkout, flow_file, config_file, shots_dir, atlas_dir):
     flow = yaml.safe_load(Path(flow_file).read_text())
     config = json.loads(Path(config_file).read_text())
     shots_dir, atlas_dir = Path(shots_dir), Path(atlas_dir)
@@ -116,10 +116,14 @@ def index(flow_file, config_file, shots_dir, atlas_dir):
     views = list((config.get("atlas") or {}).get("viewports") or config.get("viewports") or {"desktop": 1, "mobile": 1})
     atlas_dir.mkdir(parents=True, exist_ok=True)
     (atlas_dir / "img").mkdir(exist_ok=True)
-    taken = {path.name for path in shots_dir.glob("*.png")}
+    def failed(entry):
+        return entry.get("error") or (entry.get("status") or 0) >= 400
+
+    taken = {path.name for path in shots_dir.glob("*.png") if not failed(manifest.get(tuple(path.stem.rsplit("__", 1)), {}))}
+    named = {name for name, *_ in shots(flow, switches_of(config, checkout))} | {extra["name"] for extra in (config.get("atlas") or {}).get("extra") or []}
     retired = atlas_dir.parent / f"{atlas_dir.name}-retired"
     for old in atlas_dir.glob("*.png"):
-        if old.name not in taken:
+        if old.name.rsplit("__", 1)[0] not in named:  # a screen or state the list no longer names; a failed capture keeps its last picture
             retired.mkdir(exist_ok=True)
             shutil.move(str(old), retired / old.name)
     for old in (atlas_dir / "img").glob("*.webp"):
@@ -132,18 +136,20 @@ def index(flow_file, config_file, shots_dir, atlas_dir):
     def figure(name, view, screen=None):
         png = f"{name}__{view}.png"
         entry = manifest.get((name, view)) or {}
-        if png not in taken or entry.get("error"):
-            why = entry.get("error", "not captured")
+        if not (atlas_dir / png).exists():
+            why = entry.get("error") or (f"HTTP {entry['status']}" if entry.get("status") else "not captured")
             return f'<figure class="{view} missing"><figcaption>{view}: no picture ({html.escape(why[:140])})</figcaption></figure>'
         shown.append(png)
         top = changed_from(atlas_dir / png, atlas_dir / f"{screen}__{view}.png") if screen and screen != name else 0
         w, h = webp(atlas_dir / png, atlas_dir / "img" / f"{name}__{view}.webp", 1440 if view == "desktop" else 750, top)
-        return (f'<figure class="{view}"><a href="img/{name}__{view}.webp" target="_blank"><img loading="lazy" width="{w}" height="{h}" src="img/{name}__{view}.webp" '
-                f'alt="{html.escape(name)} at {view} width"></a><figcaption>{view}{" · from where it changes; the full-length page is " + png if top else ""}</figcaption></figure>')
+        src = html.escape(f"img/{name}__{view}.webp")
+        old = "" if png in taken else f" · kept from an earlier run ({html.escape(entry.get('error') or 'not captured')[:140]})"
+        return (f'<figure class="{view}"><a href="{src}" target="_blank"><img loading="lazy" width="{w}" height="{h}" src="{src}" '
+                f'alt="{html.escape(name)} at {view} width"></a><figcaption>{view}{" · from where it changes; the full-length page is " + html.escape(png) if top else ""}{old}</figcaption></figure>')
 
     rows, missing, skipped = [], [], []
     by_screen = {}
-    for name, route, _, label, via, screen in shots(flow, switches_of(config, Path(flow_file).parent.parent.parent), skipped):
+    for name, route, _, label, via, screen in shots(flow, switches_of(config, checkout), skipped):
         by_screen.setdefault(screen, []).append((name, route, label, via))
     sidebar = set(flow.get("sidebar") or [])
     for screen, spec in (flow.get("screens") or {}).items():
@@ -164,7 +170,7 @@ def index(flow_file, config_file, shots_dir, atlas_dir):
     for extra in (config.get("atlas") or {}).get("extra") or []:
         rows.append(f'<section id="s-{html.escape(extra["name"])}"><h2>{html.escape(extra["name"])}<small>public page</small></h2><div class="shot"><p class="how">{html.escape(extra["path"])}</p>'
                     f'<div class="pics">{"".join(figure(extra["name"], view) for view in views)}</div></div></section>')
-    missing += [f"<li><b>{html.escape(name)}</b>: behind the {', '.join(names)} switch, off for every shop</li>" for name, names in skipped]
+    missing += [f"<li><b>{html.escape(name)}</b>: behind the {', '.join(names)} switch, off in {html.escape((config.get('atlas') or {}).get('switchesFrom', 'the switches used'))}</li>" for name, names in skipped]
     toc = "".join(f'<a href="#s-{html.escape(s)}">{html.escape(s)}</a>' for s in list(by_screen) + [e["name"] for e in (config.get("atlas") or {}).get("extra") or []])
     count = len(shown)
     page = TEMPLATE.replace("{{TOC}}", toc).replace("{{ROWS}}", "".join(rows)).replace("{{MISSING}}", "".join(missing) or "<li>None</li>") \

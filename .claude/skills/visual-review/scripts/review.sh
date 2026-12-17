@@ -24,17 +24,18 @@ if [ "$SEED" = 1 ]; then
   # config's extra pages, at desktop and phone width, on the repo's test data with the configured switches on. Writes <atlas>/index.html.
   [ -f docs/ui/screen-flow.yaml ] || { echo "review.sh: --seed-atlas reads docs/ui/screen-flow.yaml, which this repo lacks" >&2; exit 2; }
   CONFIG="$SF/ui-diff/$REPO.json"
-  WORK="$(mktemp -d)"; PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("",0)); print(s.getsockname()[1])')"
+  WORK="$(mktemp -d)"; SERVER=""
+  trap 'rm -rf "$WORK"; [ -z "$SERVER" ] || kill -- -"$SERVER" 2>/dev/null; :' EXIT
+  PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("",0)); print(s.getsockname()[1])')"
   python3 "$HERE/atlas.py" routes "$CONFIG" docs/ui/screen-flow.yaml "$WORK/capture.json"
   python3 "$HERE/atlas.py" tenants "$CONFIG" . "$WORK/tenants"
   SERVE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["atlas"]["devCommand"])' "$CONFIG")"
   SERVE="${SERVE//\{port\}/$PORT}"; SERVE="${SERVE//\{tenants\}/$WORK/tenants}"
   setsid bash -c "$SERVE" > "$WORK/serve.log" 2>&1 & SERVER=$!
-  trap 'kill -- -$SERVER 2>/dev/null; rm -rf "$WORK"' EXIT
   for _ in $(seq 120); do curl -sf -o /dev/null "http://127.0.0.1:$PORT/" && break; sleep 2; done
   curl -sf -o /dev/null "http://127.0.0.1:$PORT/" || { tail -20 "$WORK/serve.log" >&2; echo "review.sh: the app did not start" >&2; exit 1; }
   node "$UIDIFF/capture.cjs" --url "http://127.0.0.1:$PORT" --out "$WORK/shots" --config "$WORK/capture.json" --no-checks
-  python3 "$HERE/atlas.py" index docs/ui/screen-flow.yaml "$CONFIG" "$WORK/shots" "$ATLAS"
+  python3 "$HERE/atlas.py" index . docs/ui/screen-flow.yaml "$CONFIG" "$WORK/shots" "$ATLAS"
   echo "review.sh: atlas at $ATLAS (index.html)"; exit 0
 fi
 [ -n "$REPO" ] && [ -n "$BASE" ] && [ -n "$HEAD" ] && [ -n "$OUT" ] || { echo "review.sh: --repo, --base, --head and --out are required" >&2; exit 2; }
