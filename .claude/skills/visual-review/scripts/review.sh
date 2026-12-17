@@ -4,7 +4,7 @@
 # and the file list to publish. The agent then writes only the verdict and the summary into <out>/index.html.
 #
 #   bash review.sh --repo <name> --base <sha> --head <sha> --out <folder> [--routes "/a,/b"] [--no-ui] [--page-only]
-#   bash review.sh --repo <name> --seed-atlas      # once per repo, at main: a picture of every screen with its own address
+#   bash review.sh --repo <name> --seed-atlas      # at main: the whole atlas, every screen and detail state, and its index.html
 #
 # --page-only rebuilds just the page from what <out> holds, e.g. after the agent adds flow.html (a visual-explainer replay).
 #
@@ -19,30 +19,23 @@ while [ $# -gt 0 ]; do case "$1" in
   *) echo "review.sh: unknown argument $1" >&2; exit 2;; esac; done
 ATLAS="${ATLAS_DIR:-/mnt/project-files/atlas}/$REPO"
 if [ "$SEED" = 1 ]; then
-  # The screen flow draws each screen with its picture from the atlas, so the screens around a change have one too.
+  # The public host (127.0.0.1) shows the landing page at /, as a visitor sees it; the app is at /app/ on it too.
+  # The whole atlas: every screen in docs/ui/screen-flow.yaml with an address, each of its detail states (after its clicks), and the
+  # config's extra pages, at desktop and phone width, on the repo's test data with the configured switches on. Writes <atlas>/index.html.
   [ -f docs/ui/screen-flow.yaml ] || { echo "review.sh: --seed-atlas reads docs/ui/screen-flow.yaml, which this repo lacks" >&2; exit 2; }
-  SEEDCFG="$(mktemp --suffix .json)"
-  python3 - "$SF/ui-diff/$REPO.json" docs/ui/screen-flow.yaml "$SEEDCFG" <<'PY'
-import json, sys, yaml
-config, flow, out = sys.argv[1:]
-config = json.load(open(config))
-wait = (config.get("routes") or [{}])[0].get("waitFor")
-routes = []
-for screen, spec in (yaml.safe_load(open(flow)).get("screens") or {}).items():
-    spec = spec or {}
-    if spec.get("route") and not spec.get("click"):
-        route = {"path": spec["route"], "name": screen}
-        if wait and spec["route"].startswith("/app/"):
-            route["waitFor"] = wait
-        routes.append(route)
-config["routes"] = routes
-json.dump(config, open(out, "w"), indent=2)
-print(f"review.sh: seeding {len(routes)} screens", file=sys.stderr)
-PY
-  REV="$(git rev-parse HEAD)"
-  bash "$UIDIFF/run.sh" --config "$SEEDCFG" --base "$(git rev-parse HEAD~1)" --head "$REV" --keep  # ui-diff needs two commits
-  mkdir -p "$ATLAS" && cp .ui-diff/shots/after/*.png "$ATLAS/"
-  rm -f "$SEEDCFG"; echo "review.sh: atlas at $ATLAS"; exit 0
+  CONFIG="$SF/ui-diff/$REPO.json"
+  WORK="$(mktemp -d)"; PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("",0)); print(s.getsockname()[1])')"
+  python3 "$HERE/atlas.py" routes "$CONFIG" docs/ui/screen-flow.yaml "$WORK/capture.json"
+  python3 "$HERE/atlas.py" tenants "$CONFIG" . "$WORK/tenants"
+  SERVE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["atlas"]["devCommand"])' "$CONFIG")"
+  SERVE="${SERVE//\{port\}/$PORT}"; SERVE="${SERVE//\{tenants\}/$WORK/tenants}"
+  setsid bash -c "$SERVE" > "$WORK/serve.log" 2>&1 & SERVER=$!
+  trap 'kill -- -$SERVER 2>/dev/null; rm -rf "$WORK"' EXIT
+  for _ in $(seq 120); do curl -sf -o /dev/null "http://127.0.0.1:$PORT/" && break; sleep 2; done
+  curl -sf -o /dev/null "http://127.0.0.1:$PORT/" || { tail -20 "$WORK/serve.log" >&2; echo "review.sh: the app did not start" >&2; exit 1; }
+  node "$UIDIFF/capture.cjs" --url "http://127.0.0.1:$PORT" --out "$WORK/shots" --config "$WORK/capture.json" --no-checks
+  python3 "$HERE/atlas.py" index docs/ui/screen-flow.yaml "$CONFIG" "$WORK/shots" "$ATLAS"
+  echo "review.sh: atlas at $ATLAS (index.html)"; exit 0
 fi
 [ -n "$REPO" ] && [ -n "$BASE" ] && [ -n "$HEAD" ] && [ -n "$OUT" ] || { echo "review.sh: --repo, --base, --head and --out are required" >&2; exit 2; }
 git cat-file -e "$BASE^{commit}" && git cat-file -e "$HEAD^{commit}" || { echo "review.sh: fetch both commits first" >&2; exit 2; }

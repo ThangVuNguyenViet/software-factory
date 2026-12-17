@@ -49,7 +49,7 @@ scripts/sync-skills.sh <name> && git diff --stat           # after bumping a com
 ```
 
 ## Rules
-- Prefer an upstream skill to writing one. Own skills are markdown, except glue that saves every run tokens (owner, 16 Dec 2026): `visual-review/scripts/` and `templates/` wire upstream tools together and draw nothing themselves, except the interactive screen flow page in `projections/<repo>/screens/` (`flow_page.py`, owner asked for it 16 Dec 2026: no upstream tool shows real screenshots in a clickable flow inside an Artifact). Lifecycle scripts live in `scripts/` and `templates/`.
+- Prefer an upstream skill to writing one. Own skills are markdown, except glue that saves every run tokens (owner, 16 Dec 2026): `visual-review/scripts/` and `templates/` wire upstream tools together and draw nothing themselves, except the interactive screen flow page in `projections/<repo>/screens/` (`flow_page.py`, owner asked for it 16 Dec 2026: no upstream tool shows real screenshots in a clickable flow inside an Artifact), and the screen atlas page (`visual-review/scripts/atlas.py`, owner asked 17 Dec 2026 for one kept-current page of every screen and detail state). Lifecycle scripts live in `scripts/` and `templates/`.
 - Keep skills portable: no paths into one machine. A skill that needs a local-only tool says so in its `SKILL.md`.
 - No blocking hooks (`{"decision": "block"}`), no daemons, no polling loops. Safety checks are advisory.
 - Skills describe preferences and outcomes, not gates. Never add a pre-build approval step.
