@@ -180,7 +180,7 @@ def index(checkout, flow_file, config_file, shots_dir, atlas_dir):
 
 
 TEMPLATE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Screen atlas</title><style>
+<title>Screen atlas</title><meta name="claude:search" content="A screen atlas: a picture of every screen of an app and each detail state that shows after a press, at desktop and phone width, grouped by screen with a row of links to each. Click a picture to open it larger."><style>
 body{font:15px/1.5 system-ui,sans-serif;margin:0;color:#1d1d1b;background:#f6f6f3}
 header{padding:20px 24px 8px}h1{margin:0 0 4px;font-size:22px}
 nav{position:sticky;top:0;background:#f6f6f3ee;padding:8px 24px;border-bottom:1px solid #dcdcd6;display:flex;gap:12px;font-size:13px;z-index:1;overflow-x:auto;white-space:nowrap}
