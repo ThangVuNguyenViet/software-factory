@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# The three UI skills (impeccable, taste, design-os) over one screenshot folder, in one command. Each skill reads the pictures
+# (as taken by shots.mjs) and writes <folder>/review-<skill>.md; summary.md lists which ran and their findings count. A skill that
+# can't load here is named in summary.md as "did not run", never skipped silently.
+#
+#   bash ui-review.sh <screenshot folder> [--checkout <product checkout>] [--skills impeccable,taste,design-os] [--model <model>] [--dry-run]
+#
+# Needs the `claude` CLI signed in. The product checkout (default: current directory) gives the skills its PRODUCT.md and DESIGN.md.
+set -euo pipefail
+FOLDER="${1:-}"; [ -n "$FOLDER" ] && [ -d "$FOLDER" ] || { echo "usage: ui-review.sh <screenshot folder> [--checkout dir] [--skills a,b,c] [--model m] [--dry-run]" >&2; exit 2; }
+shift
+CHECKOUT="$PWD" SKILLS="impeccable,taste-skill,design-os" MODEL="" DRY=0
+while [ $# -gt 0 ]; do case "$1" in
+  --checkout) CHECKOUT="$2"; shift 2;; --skills) SKILLS="$2"; shift 2;; --model) MODEL="$2"; shift 2;; --dry-run) DRY=1; shift;;
+  *) echo "ui-review.sh: unknown argument $1" >&2; exit 2;; esac; done
+FOLDER="$(cd "$FOLDER" && pwd)"
+ls "$FOLDER"/*.png >/dev/null 2>&1 || { echo "ui-review.sh: no .png files in $FOLDER" >&2; exit 2; }
+: > "$FOLDER/summary.md"
+echo "# UI review of $(basename "$FOLDER")" >> "$FOLDER/summary.md"
+IFS=',' read -r -a LIST <<< "$SKILLS"
+for skill in "${LIST[@]}"; do
+  report="$FOLDER/review-$skill.md"
+  prompt="Use the $skill skill to review the screenshots in $FOLDER (every .png: <screen>-<en|vi>-<width>.png, desktop 1440 and phone 375, English and Vietnamese). Read each picture, judge it against the product's PRODUCT.md and DESIGN.md, and write only findings to $report as a numbered list: severity (P1 blocks, P2 should fix, P3 optional), the screen and width, what is wrong, how to fix it. State at the top which pictures you read. Do not edit any code. If the $skill skill cannot load, write 'DID NOT RUN' and why, and nothing else."
+  if [ "$DRY" = 1 ]; then echo "[$skill] $prompt"; continue; fi
+  ( cd "$CHECKOUT" && claude -p ${MODEL:+--model "$MODEL"} --allowedTools "Read,Skill,Write,Bash" -- "$prompt" >/dev/null ) || echo "ui-review.sh: $skill run failed" >&2
+  if [ ! -s "$report" ]; then echo "- $skill: did not run (no report written)" >> "$FOLDER/summary.md"
+  elif head -3 "$report" | grep -q "DID NOT RUN"; then echo "- $skill: did not run ($(head -3 "$report" | tr '\n' ' '))" >> "$FOLDER/summary.md"
+  else echo "- $skill: ran, $(grep -cE '^[0-9]+\.' "$report") findings, see review-$skill.md" >> "$FOLDER/summary.md"; fi
+done
+[ "$DRY" = 1 ] || cat "$FOLDER/summary.md"

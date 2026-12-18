@@ -26,6 +26,14 @@ It runs, and writes into `<folder>`:
 
 Takes about 4 to 5 minutes for CareHub (two harness builds, then a TypeScript API extraction). Projection definitions are copied into the checkout's `.github/projections/` for the run and removed after; never commit them to the product repo.
 
+## Screenshots and the three UI skills for a UI PR (scripted)
+Never retake pictures or run the skills by hand:
+```sh
+PATH=/usr/lib/postgresql/16/bin:$PATH node .claude/skills/visual-review/scripts/shots.mjs --repo carehub --checkout <checkout> --out /mnt/project-files/<pr-folder> --cache /mnt/project-files/shots-cache
+bash .claude/skills/visual-review/scripts/ui-review.sh /mnt/project-files/<pr-folder> --checkout <checkout>
+```
+`shots.mjs` takes the screens in `ui-diff/<repo>-states.json` (each at 1440 and 375 px, English and Vietnamese) and reuses the pictures of any screen whose files did not change; add a screen or its files to that json. `ui-review.sh` runs /impeccable, /taste and /design-os on the folder and writes `review-<skill>.md` and `summary.md`, which says which ran. It needs the `claude` CLI signed in (the Mac, not a cloud container); in a container, run `shots.mjs` and hand the folder to a Mac thread. Quote `summary.md` in the PR and the merge card.
+
 ## 2. What only the agent does (keep it short)
 
 1. Read `ui/measured.md` (Possible problems first) and the zoom images; check any "possible problem" on the live page before calling it a bug. Write `ui/summary.md` (What changed, Worth a look, Not checked) and run `node <ui-diff>/scripts/viewer.cjs --report <folder>/ui`.
