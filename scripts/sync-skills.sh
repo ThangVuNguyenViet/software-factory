@@ -2,6 +2,7 @@
 # Copy each upstream skill in skills.lock into .claude/skills/<name>/ at its pinned commit, with its LICENSE.
 # Run after changing a commit in skills.lock, then commit the result. A "-" commit is kept by hand (not synced).
 # A path may list extra files after a comma (dir,file,file): they are copied into the skill keeping their repo-relative path.
+# A path may end in ^folder+folder (dir^assets): those folders of the skill are left out (taste-skill without its 38 MB of assets).
 #   scripts/sync-skills.sh            # every entry
 #   scripts/sync-skills.sh ui-diff    # one entry
 set -euo pipefail
@@ -20,7 +21,9 @@ grep -v '^#' "$root/skills.lock" | while read -r name repo commit path license; 
   dest="$root/.claude/skills/$name"
   rm -rf "$dest"; mkdir -p "$dest"
   IFS=, read -r dir extras <<<"$path"
+  skip=""; case "$dir" in *^*) skip="${dir#*^}"; dir="${dir%%^*}";; esac
   cp -R "$src/$dir/." "$dest/"; rm -rf "$dest/.git"
+  for left in ${skip//+/ }; do rm -rf "$dest/$left"; done
   for extra in ${extras//,/ }; do mkdir -p "$dest/$(dirname "$extra")"; cp "$src/$extra" "$dest/$extra"; done
   for f in LICENSE LICENSE.md LICENSE.txt NOTICE.md; do [ -f "$src/$f" ] && [ ! -f "$dest/$f" ] && cp "$src/$f" "$dest/$f"; done
   printf '%s %s %s\n' "$repo" "$(git -C "$src" rev-parse HEAD)" "$path" > "$dest/UPSTREAM"

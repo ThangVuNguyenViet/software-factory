@@ -38,7 +38,8 @@ if ! "$BIN/projections" --version 2>/dev/null | grep -q '^projections 0.7.0$'; t
   install -m 0755 /tmp/projections "$BIN/projections"; rm -f /tmp/projections
 fi
 
-# 4. taste-skill is 40 MB of assets, too big to copy into the pack: install it as a user skill, pinned.
+# 4. taste-skill with its 38 MB of assets (for building pages): installed as a user skill, pinned. The pack holds the same commit without the
+#    assets (design-taste-frontend: its rules, references and checkers, enough to review pictures), so review works without this step.
 TASTE_COMMIT=952435f63acece7d2fcb4b4d3c1786c1c43603e0
 if [ "$(cat /root/.claude/skills/taste-skill/.commit 2>/dev/null)" != "$TASTE_COMMIT" ]; then
   rm -rf /tmp/taste && git clone -q --filter=blob:none https://github.com/Leonxlnx/taste-skill /tmp/taste
@@ -50,12 +51,12 @@ fi
 
 # 5. software-factory's own skills (create-verification-skill, verify-carehub-desktop, the review and explainer skills...) for sessions whose
 #    working folder is another repo: Claude Code loads user skills from /root/.claude/skills, not from an attached repo's .claude/skills.
-#    taste-skill is installed above, pinned, so it is left alone.
+#    The pack's design-taste-frontend is left out: the full taste-skill above has the same name.
 if [ -d software-factory/.claude/skills ]; then
   mkdir -p /root/.claude/skills
   for dir in software-factory/.claude/skills/*/; do
     name=$(basename "$dir")
-    [ "$name" = "taste-skill" ] && continue
+    [ "$name" = "design-taste-frontend" ] && continue
     rm -rf "/root/.claude/skills/$name"; cp -R "$dir" "/root/.claude/skills/$name"
   done
 fi
