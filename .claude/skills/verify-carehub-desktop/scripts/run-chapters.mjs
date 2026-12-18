@@ -26,7 +26,7 @@ export const CHAPTERS = [
   { n: 9, name: 'CatHub', stages: [], gap: 'no stage: the CatHub panel is not driven' },
   { n: 10, name: 'Team and staff', stages: ['team'] },
   { n: 11, name: 'Paired staff computers', stages: [], gap: 'no route built yet' },
-  { n: 12, name: 'Billing and wallet', stages: ['billing'], gap: 'wallet not built; only the Billing page is driven' },
+  { n: 12, name: 'Billing and credits', stages: ['pay'], gap: 'test VietQR payments on a loopback server only: no real money, no real staging server, no card' },
   { n: 13, name: 'Keys and privacy on the computer', stages: ['ai-window'], gap: 'egress record, telemetry and backup are not driven' },
   { n: 14, name: 'Updates', stages: [], gap: 'no stage: needs a hosted build on the update feed' },
   { n: 15, name: 'Public pages', stages: [], gap: 'not the desktop app (web harness)' },
