@@ -1,0 +1,20 @@
+{
+  "widths": [1440, 375],
+  "languages": ["en", "vi"],
+  "common": [
+    "apps/carehub_inbox_web/src/styles.css",
+    "apps/carehub_inbox_web/src/locales",
+    "apps/carehub_inbox_web/src/components",
+    "apps/carehub_inbox_web/src/App.tsx",
+    "apps/carehub_inbox_web/src/cathub",
+    "services/carehub-inbox/ship-capture"
+  ],
+  "screens": {
+    "get-started": { "visit": "get-started/home", "paths": ["apps/carehub_inbox_web/src/onboarding"] },
+    "inbox": { "visit": "inbox", "paths": ["apps/carehub_inbox_web/src/inbox-list.tsx", "apps/carehub_inbox_web/src/conversation-header.tsx", "apps/carehub_inbox_web/src/composer.tsx"] },
+    "billing": { "visit": "billing", "paths": ["apps/carehub_inbox_web/src/billing-workspace.tsx", "apps/carehub_inbox_web/src/billing-offer.tsx", "apps/carehub_inbox_web/src/billing-invoice.tsx", "apps/carehub_inbox_web/src/credits-usage.tsx"] },
+    "chatbot": { "visit": "chatbot", "paths": ["apps/carehub_inbox_web/src/chatbot-workspace.tsx", "apps/carehub_inbox_web/src/chatbot-list.tsx"] },
+    "setup": { "visit": "setup", "paths": ["apps/carehub_inbox_web/src/setup-workspace.tsx"] },
+    "handbook": { "visit": "handbook", "paths": ["apps/carehub_inbox_web/src/handbook-workspace.tsx"] }
+  }
+}
