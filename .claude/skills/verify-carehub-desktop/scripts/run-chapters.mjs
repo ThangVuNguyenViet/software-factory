@@ -18,7 +18,7 @@ export const CHAPTERS = [
   { n: 1, name: 'Install and first run', stages: ['first-run'] },
   { n: 2, name: 'Account and shop', stages: [], gap: 'no stage: sign-in on the computer and brand switcher are not driven' },
   { n: 3, name: 'Get started: learn the shop', stages: ['get-started', 'build', 'try'], model: true },
-  { n: 4, name: 'Connect a channel', stages: ['setup', 'shops'], gap: 'Seller Center windows and the Chrome import are not driven' },
+  { n: 4, name: 'Connect a channel', stages: ['setup', 'shops', 'chrome-import'], gap: 'the Seller Center windows themselves and a real Chrome import are not driven (no Chrome with sign-ins in the cloud)' },
   { n: 5, name: 'Turn the bot on', stages: ['chatbot'] },
   { n: 6, name: 'Inbox and replies', stages: ['inbox'] },
   { n: 7, name: 'Ask the team, then learn', stages: ['chat-history'] },
@@ -27,13 +27,14 @@ export const CHAPTERS = [
   { n: 10, name: 'Team and staff', stages: ['team'] },
   { n: 11, name: 'Paired staff computers', stages: [], gap: 'no route built yet' },
   { n: 12, name: 'Billing and wallet', stages: ['billing'], gap: 'wallet not built; only the Billing page is driven' },
-  { n: 13, name: 'Keys and privacy on the computer', stages: [], gap: 'no stage: the AI providers window is not driven' },
+  { n: 13, name: 'Keys and privacy on the computer', stages: ['ai-window'], gap: 'egress record, telemetry and backup are not driven' },
   { n: 14, name: 'Updates', stages: [], gap: 'no stage: needs a hosted build on the update feed' },
   { n: 15, name: 'Public pages', stages: [], gap: 'not the desktop app (web harness)' },
 ];
 
 /** The smoke subset a desktop merge runs. */
 export const SMOKE = [1, 3, 13];
+// The pre-merge smoke in carehub's scripts/carehub-checks.sh runs these stages in one app start: first-run, get-started, ai-window.
 
 function runChapter(chapter, options) {
   if (chapter.stages.length === 0) return { ...chapter, result: 'NOT COVERED', detail: chapter.gap, seconds: 0 };
