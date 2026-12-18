@@ -11,6 +11,7 @@ The owner's skill pack, templates and stack defaults. No orchestrator, daemon or
 | `ui-diff/<repo>.json` | ui-diff config for each product repo's screenshot atlas (`run.sh --config`). CareHub's runs the main checkout's harness on both worktrees, so an old base still starts. |
 | `templates/claude-project-instructions.md` | The text to paste into each claude.ai project's instructions. |
 | `templates/cloud-setup.sh` | Cloud environment setup: the tools the skills call (ui-diff's browser kit, projections CLI, taste-skill). |
+| `scripts/sdlc-metrics.py` | Token-free spend by stage (plan, research, implement, checks, review, visual, artifact, status) and per merged PR, from Claude Code transcripts (`--transcripts DIR`) and `gh`; never calls a model. Run it where the transcripts live. |
 | `templates/` | Also `AGENTS.repo.md`, `justfile`, `.worktreeinclude`, `vm-bootstrap.sh` (a Linux VM for Remote Control threads). |
 | `standards/` | Stack defaults (TypeScript, Flutter + Serverpod, deployment). |
 
