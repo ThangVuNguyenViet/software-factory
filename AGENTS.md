@@ -11,6 +11,7 @@ The owner's skill pack, templates and stack defaults. No orchestrator, daemon or
 | `ui-diff/<repo>.json` | ui-diff config for each product repo's screenshot atlas (`run.sh --config`). CareHub's runs the main checkout's harness on both worktrees, so an old base still starts. |
 | `templates/claude-project-instructions.md` | The text to paste into each claude.ai project's instructions. |
 | `templates/cloud-setup.sh` | Cloud environment setup: the tools the skills call (ui-diff's browser kit, projections CLI, taste-skill). |
+| `scripts/sdlc-metrics.py` | Token-free spend by stage (plan, research, implement, checks, review, visual, artifact, status) and per merged PR, from Claude Code transcripts (`--transcripts DIR`) and `gh`; never calls a model. Run it where the transcripts live. |
 | `templates/` | Also `AGENTS.repo.md`, `justfile`, `.worktreeinclude`, `vm-bootstrap.sh` (a Linux VM for Remote Control threads). |
 | `standards/` | Stack defaults (TypeScript, Flutter + Serverpod, deployment). |
 
@@ -22,7 +23,7 @@ History: the custom factory is at the tag `archive/v1-custom-factory`; the Orca 
 | `visual-review` | own | Post-build review page in one command (`scripts/review.sh`): screen atlas, screen graph, structure diffs, then verdict and fresh reviewer. |
 | `ui-diff` | davidamunga/ui-diff | Before/after screenshots, pixel and style diffs of affected routes. |
 | `impeccable` | pbakaus/impeccable | Critique and audit of existing app UI (skill only, no hook). |
-| `design-taste-frontend` (taste-skill) | Leonxlnx/taste-skill | New or marketing surfaces. Installed by `cloud-setup.sh` (40 MB of assets). |
+| `design-taste-frontend` (taste-skill) | Leonxlnx/taste-skill | New or marketing surfaces, and UI review of pictures. The pack holds it without its 38 MB of assets (`^assets` in `skills.lock`); `cloud-setup.sh` installs the full copy as a user skill. |
 | `visual-explainer` | nicobailon/visual-explainer | Animated replays of async or stateful flows. |
 | `floorplan` | haydenschmitty/floorplan | Whole-app or cross-repo map. |
 | `icm-architect` | RinDig/icm-architect | Folder-as-architecture workspaces (Context map, Record library); the owner's context repo is built with it. |

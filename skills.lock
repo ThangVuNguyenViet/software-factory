@@ -5,6 +5,7 @@ impeccable        pbakaus/impeccable            637e3adaa1adc72a38bbb80c82e1f200
 visual-explainer  nicobailon/visual-explainer   916b21212eac7ed002d00ef5dd12695099775521  plugins/visual-explainer          MIT
 floorplan         haydenschmitty/floorplan      94f81b463b7617e06d873ac71323ce71644c8399  skills/floorplan                  MIT
 design-os         jangtrinh/design-os           1ce67a0                                   skills/design-os,docs/cookbook.md,commands/doctor.md,llms.txt,PRIVACY.md  PolyForm-Shield-1.0.0
+design-taste-frontend Leonxlnx/taste-skill 952435f63acece7d2fcb4b4d3c1786c1c43603e0  skills/taste-skill^assets          MIT
 icm-architect     RinDig/icm-architect          8bc2f5610d3843b3ffa31a142effe6b6337fef3c  .                                 MIT
 humanizer         blader/humanizer              -                                         -                                 MIT (Hermes Agent port, kept by hand)
 projections       githubnext/projections        -                                         -                                 MIT (written by projections 0.7.0 init --claude)
