@@ -23,7 +23,7 @@ node run-chapters.mjs --carehub <carehub checkout> --out /tmp/desktop-chapters -
 Read-only check before a run: `ls apps/carehub_desktop/dist/main.js` exists and is newer than `src/`, `node -v` is 24, and on Linux `xvfb-run` and the user named in `--as` exist. Nothing else may be driving the same profile: the app is started on its own new temp folder, so two runs do not clash.
 
 ## Drive
-The tour's stages are the handles: `first-run, get-started, setup, inbox, shops, chatbot, handbook, chat-history, team, billing, build, try`. A stage passes when its page text matches what the product must show. Add a stage to `desktop-tour.mjs` (STAGES or MODEL_STAGES) and to `CHAPTERS` in `run-chapters.mjs` for any chapter row that says NOT COVERED.
+The tour's stages are the handles: `first-run, get-started, setup, inbox, shops, chatbot, handbook, chat-history, team, billing, build, try`, and two windows the app opens at start with `--open=` (`ai-window`, `chrome-import`). The Billing stage fails on "Billing is not set up". A stage passes when its page text matches what the product must show. Add a stage to `desktop-tour.mjs` (STAGES or MODEL_STAGES) and to `CHAPTERS` in `run-chapters.mjs` for any chapter row that says NOT COVERED.
 
 ## Evidence
 Per chapter, under `--out/chapter-NN/`: a 1440 px screenshot per stage, `tour.json`, `egress.jsonl` (the run fails if the engine called any host but this computer), `app-output.log` (the main process's output; the run fails on an uncaught error) and `window-errors.json` (the run fails on any console error or uncaught exception). Proof standards: the real user path, never a test-only endpoint; mocks only at the model boundary (recorded answers). A chapter with no stage is written as NOT COVERED, never as a pass.
