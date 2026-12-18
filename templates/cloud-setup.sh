@@ -48,4 +48,16 @@ if [ "$(cat /root/.claude/skills/taste-skill/.commit 2>/dev/null)" != "$TASTE_CO
   echo "$TASTE_COMMIT" > /root/.claude/skills/taste-skill/.commit; rm -rf /tmp/taste
 fi
 
+# 5. software-factory's own skills (create-verification-skill, verify-carehub-desktop, the review and explainer skills...) for sessions whose
+#    working folder is another repo: Claude Code loads user skills from /root/.claude/skills, not from an attached repo's .claude/skills.
+#    taste-skill is installed above, pinned, so it is left alone.
+if [ -d software-factory/.claude/skills ]; then
+  mkdir -p /root/.claude/skills
+  for dir in software-factory/.claude/skills/*/; do
+    name=$(basename "$dir")
+    [ "$name" = "taste-skill" ] && continue
+    rm -rf "/root/.claude/skills/$name"; cp -R "$dir" "/root/.claude/skills/$name"
+  done
+fi
+
 echo "ui-diff tools: playwright $PW_VERSION | $("$BIN/projections" --version) | taste-skill ${TASTE_COMMIT:0:7}"
