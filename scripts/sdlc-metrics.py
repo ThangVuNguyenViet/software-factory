@@ -120,7 +120,21 @@ def parse_ts(s):
     return datetime.fromisoformat(s.replace("Z", "+00:00"))
 
 
-FIX_RE = re.compile(r"\b(fix|follow-?up|redo|revert|correct)\b.*#\d+|#\d+.*\b(fix|follow-?up|redo|revert|correct)\b", re.I)
+KEY_RE = re.compile(r"\b(fix(es|ed)?|follow-?up|redo|revert|correct(s|ion)?|regression|hotfix|broke|missed)\b", re.I)
+REF_RE = re.compile(r"(?:#|/pull/)(\d+)")
+
+
+def is_rework(p, merged_before):
+    """Rework: a fix/redo/revert keyword in the title or branch, or in the body next to a reference to
+    a PR merged earlier in the same window. Reverts count on their own."""
+    title, body = p["title"], p.get("body") or ""
+    if title.lower().startswith("revert"):
+        return True
+    refs = {int(n) for n in REF_RE.findall(title + " " + body)} & merged_before
+    refs.discard(p["number"])
+    if refs and KEY_RE.search(title + " " + body):
+        return True
+    return bool(KEY_RE.search(title + " " + p["head"]["ref"])) and bool(refs)
 
 
 def read_prs(repo, since):
@@ -136,6 +150,8 @@ def read_prs(repo, since):
             break
         page += 1
     rows = []
+    prs.sort(key=lambda p: p["merged_at"])
+    done = set()
     for p in prs:
         d = gh(f"repos/{repo}/pulls/{p['number']}")
         commits = gh(f"repos/{repo}/pulls/{p['number']}/commits?per_page=100")
@@ -145,8 +161,9 @@ def read_prs(repo, since):
             "number": p["number"], "title": p["title"], "branch": p["head"]["ref"],
             "lines": d["additions"] + d["deletions"], "commits": len(commits),
             "minutes_open": (parse_ts(p["merged_at"]) - opened).total_seconds() / 60,
-            "late_commit": late, "rework": bool(FIX_RE.search(p["title"])),
+            "late_commit": late, "rework": is_rework(p, done),
         })
+        done.add(p["number"])
     return rows
 
 
@@ -186,7 +203,7 @@ def markdown(r):
     if r["merged"]:
         L += [f"Merged PRs: {r['merged']} ({r['prs_with_cost']} tied to a transcript)",
               f"First time right (no commit more than 3 min after opening): {r['first_time_right']:.0%}",
-              f"Rework PRs (title names an earlier PR with fix/redo/follow-up): {r['rework_share']:.0%}",
+              f"Rework PRs (fix/redo/revert wording that points at an earlier merged PR): {r['rework_share']:.0%}",
               f"Median cost per costed PR: ${r['median_usd_per_pr']:.2f}",
               f"Median minutes open: {r['median_minutes_open']:.0f}"]
     return "\n".join(L)
