@@ -135,5 +135,3 @@ Give the operator each chart, its Mermaid text, and the command to regenerate th
 - For Lean 4, lead with the plain-English lemma chart `lemmas.mmd` and include `proof.mmd` as an optional drill-down. List each unproven path and the exit verdict from `report.md`, and note any supporting lemmas hidden by `--view`.
 
 When a TLA+ model describes code, replay each bug path against the real code as a test or live repro, one step per action. If a bug does not occur, treat the model as wrong until you prove otherwise.
-
-From pstack (MIT); see NOTICE.

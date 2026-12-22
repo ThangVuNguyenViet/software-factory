@@ -49,16 +49,17 @@ if [ "$(cat /root/.claude/skills/taste-skill/.commit 2>/dev/null)" != "$TASTE_CO
   echo "$TASTE_COMMIT" > /root/.claude/skills/taste-skill/.commit; rm -rf /tmp/taste
 fi
 
-# 5. software-factory's own skills (create-verification-skill, verify-carehub-desktop, the review and explainer skills...) for sessions whose
-#    working folder is another repo: Claude Code loads user skills from /root/.claude/skills, not from an attached repo's .claude/skills.
-#    The pack's design-taste-frontend is left out: the full taste-skill above has the same name.
+# 5. The pack's skills and agents for sessions that have software-factory cloned but do not load its .claude folder (working folder is
+#    another repo). Links, not copies: this script's result is cached, so a copy goes stale, and Claude Code lists a copied skill twice
+#    (once more as software-factory:<name>) when it also loads the repo. A link to the same folder is listed once.
 if [ -d software-factory/.claude/skills ]; then
-  mkdir -p /root/.claude/skills
-  for dir in software-factory/.claude/skills/*/; do
+  mkdir -p /root/.claude/skills /root/.claude/agents
+  for dir in "$PWD"/software-factory/.claude/skills/*/; do
     name=$(basename "$dir")
-    [ "$name" = "design-taste-frontend" ] && continue
-    rm -rf "/root/.claude/skills/$name"; cp -R "$dir" "/root/.claude/skills/$name"
+    [ "$name" = "design-taste-frontend" ] && continue   # step 4's full copy has the same name
+    rm -rf "/root/.claude/skills/$name"; ln -s "${dir%/}" "/root/.claude/skills/$name"
   done
+  for agent in "$PWD"/software-factory/.claude/agents/*.md; do ln -sf "$agent" "/root/.claude/agents/$(basename "$agent")"; done
 fi
 
 echo "ui-diff tools: playwright $PW_VERSION | $("$BIN/projections" --version) | taste-skill ${TASTE_COMMIT:0:7}"
