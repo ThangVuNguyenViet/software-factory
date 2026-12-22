@@ -52,6 +52,7 @@ Small and obvious (a string, a contained fix in one file): fix it, verify it on 
 
 | When | Run |
 |---|---|
+| A new screen or flow | `prototype` first: the owner clicks through it and says yes before it is wired. |
 | Any non-trivial build | `poteto-mode`'s matching playbook (feature, bug fix, refactoring, performance). Its steps yield to the project's own rules on merging, models and spend. |
 | A feature or journey added or changed | The repo's `verify` skill drives the real app through it. No such skill: `create-verification-skill`. The journey changed: update its entry in the same PR. After a run of merges, `maintain-verification-skill`. |
 | Money, credits, trials, sync, retries, state machines | `create-formal-verification-skill`, or `maintain-formal-verification-skill` when a model exists. |

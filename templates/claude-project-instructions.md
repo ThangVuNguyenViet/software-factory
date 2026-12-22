@@ -10,10 +10,11 @@ I drop asks here. Take each one to main, prove it, and tell me what you decided.
 **Each ask**
 1. **Ask:** an issue in this product's repo with "done when" lines I could check (`/owner-request`).
 2. **Shape:** peers, your decisions, one slice a user can try (`/peer-survey`). Small fixes skip this.
-3. **Build** it (`/poteto-mode`). Money, sync and races: `/create-formal-verification-skill`.
-4. **Review** by a fresh agent (`/thermos`). Screens also get `/impeccable` and `/design-os`, web pages `/taste-skill`, on real pictures.
-5. **Use it:** an agent that didn't build it reaches the goal in the running app (the repo's own verify skill). Only this step can say done.
-6. **Ship:** merge when the repo's checks pass, report with the proof attached, and turn a repeated mistake into a check (`/correct`).
+3. **Prototype** a new screen or flow (`/prototype`): I click through the real components on made-up data and say yes before you wire it. Small fixes skip this.
+4. **Build** it (`/poteto-mode`). Money, sync and races: `/create-formal-verification-skill`.
+5. **Review** by a fresh agent (`/thermos`). Screens also get `/impeccable` and `/design-os`, web pages `/taste-skill`, on real pictures.
+6. **Use it:** an agent that didn't build it reaches the goal in the running app (the repo's own verify skill). Only this step can say done.
+7. **Ship:** merge when the repo's checks pass, report with the proof attached, and turn a repeated mistake into a check (`/correct`).
 
 Not proven, say so. Finish one ask before opening the next. New app: `/app-playbook` and `/create-verification-skill` first. Repo files never name our workflow or skills.
 

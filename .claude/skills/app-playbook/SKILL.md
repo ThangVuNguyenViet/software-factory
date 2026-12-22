@@ -7,18 +7,19 @@ description: The owner's playbook for building an app end to end, from idea to p
 
 How we take an app from an idea to paying users. Each stage says what "done" looks like and which skill does the work.
 Stages are a map, not gates: skip what does not apply, do them in the order the work needs, and never stop to ask the owner
-before building. The real pull request is the proposal.
+before building, except for the prototype of a new screen or flow. For everything else the real pull request is the proposal.
 
-## Every ask, in six steps
+## Every ask, in seven steps
 
 | Step | Skill | Move on when |
 |---|---|---|
 | 1. Ask | `owner-request` | It is an issue with "done when" lines the owner could check |
 | 2. Shape | `peer-survey` | Peers named, choices made, cut to one slice a user can try. Small fixes skip this |
-| 3. Build | `poteto-mode` | The slice runs in the real app and the quick checks pass. Money, sync and races: `create-formal-verification-skill` |
-| 4. Review | `thermos` | A fresh agent's findings are fixed. Screens also `impeccable` and `design-os`, web pages taste-skill, on real pictures |
-| 5. Use it | the repo's own verify skill | An agent that did not build it reaches the goal in the real app, with real AI, empty, slow and broken states included. Only this step says done |
-| 6. Ship and learn | `correct` | Merged with the proof attached; a repeated mistake is now a failing check |
+| 3. Prototype | `prototype` | New screens and flows only: the owner clicked through the real components on made-up data and said yes |
+| 4. Build | `poteto-mode` | The slice runs in the real app and the quick checks pass. Money, sync and races: `create-formal-verification-skill` |
+| 5. Review | `thermos` | A fresh agent's findings are fixed. Screens also `impeccable` and `design-os`, web pages taste-skill, on real pictures |
+| 6. Use it | the repo's own verify skill | An agent that did not build it reaches the goal in the real app, with real AI, empty, slow and broken states included. Only this step says done |
+| 7. Ship and learn | `correct` | Merged with the proof attached; a repeated mistake is now a failing check |
 
 - **New app:** this playbook's stages 0 and 1, with `create-verification-skill` in the first week. Start features once an agent can open the app with
   one command and a real person is waiting to try it.
