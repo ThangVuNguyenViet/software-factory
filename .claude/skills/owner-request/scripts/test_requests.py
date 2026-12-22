@@ -50,6 +50,9 @@ class RequestsTest(unittest.TestCase):
     def add(self, *asks):
         rq.add(types.SimpleNamespace(batch=self.file(json.dumps(asks))))
 
+    def decide(self, text="- Fix it in place, because one caller uses it"):
+        rq.decide(types.SimpleNamespace(ref=f"{REPO}#1", decisions=self.file(text)))
+
     def prove(self, text):
         rq.prove(types.SimpleNamespace(ref=f"{REPO}#1", proof=self.file(text)))
 
@@ -73,6 +76,7 @@ class RequestsTest(unittest.TestCase):
 
     def test_closes_only_when_every_item_has_evidence(self):
         self.add(ASK)
+        self.decide()
         for weak in ("D1: `t` exit 0", "D1: `t` exit 0\nD2: looks fine", "D1: `t` exit 0\nD2: NOT verified, `t`", "D1: `t` exit 0\nD2: `t` exit 1"):
             with self.assertRaises(rq.Refused):
                 self.prove(weak)
@@ -82,12 +86,14 @@ class RequestsTest(unittest.TestCase):
 
     def test_an_item_written_by_hand_blocks_the_proof(self):
         self.add(ASK)
+        self.decide()
         self.gh.issues[0]["body"] += "\n- [ ] keeps playlists"
         with self.assertRaises(rq.Refused):
             self.prove("D1: https://x\nD2: https://x")
 
     def test_reopening_asks_for_new_proof_of_everything(self):
         self.add(ASK)
+        self.decide()
         self.prove("D1: https://x\nD2: https://x")
         rq.reopen(types.SimpleNamespace(ref=f"{REPO}#1", missed=["keeps playlists"]))
         self.gh.issues[0]["state"] = "closed"
@@ -95,6 +101,17 @@ class RequestsTest(unittest.TestCase):
         with self.assertRaises(rq.Refused):
             self.prove("D1: https://x\nD2: https://x")
         self.prove("D1: https://x\nD2: https://x\nD3: https://x")
+
+    def test_needs_decisions_with_reasons_before_proof(self):
+        self.add(ASK)
+        with self.assertRaisesRegex(rq.Refused, "decisions"):
+            self.prove("D1: https://x\nD2: https://x")
+        with self.assertRaises(rq.Refused):
+            self.decide("- Fix it in place")
+        self.decide()
+        self.decide("- Rewrite it, because two callers need it")
+        self.assertEqual(1, self.gh.issues[0]["body"].count("**Decided:**"))
+        self.prove("D1: https://x\nD2: https://x")
 
     def test_an_owner_is_not_replaced_silently(self):
         self.add(ASK)
