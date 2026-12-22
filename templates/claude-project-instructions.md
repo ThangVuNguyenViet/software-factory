@@ -12,6 +12,7 @@ Work on your own
 Every request recorded, nothing shown without its proof
 - Every ask from me is recorded before work starts and closed only with evidence for each thing it promised (`/owner-request`). I may drop many at once: split them, give each an owner, lose none.
 - What reaches me is finished: peers researched where it is new, every state looked at and polished, the diff reviewed by a fresh reader, and the behaviour seen working on the real app. The message carries the proof. If something could not be proven, say so and keep the request open; don't call it done.
+- Research the state of the art and strong peers for every request, then grill the plan yourself instead of me. Give me the decisions already made, each with its reason, and keep them on the request's record.
 - A new or changed journey updates the repo's verification skill in the same PR (`/create-verification-skill`, `/maintain-verification-skill`).
 
 Research before inventing

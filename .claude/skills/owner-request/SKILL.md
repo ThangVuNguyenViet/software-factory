@@ -1,6 +1,6 @@
 ---
 name: owner-request
-description: "Take anything the owner asks for from message to proven result: record and triage it as a GitHub issue, research peers, build, verify on the running app, review code and UI, and close it only with evidence for every point. Use when the owner sends a request or a batch of them, before starting work on one, before showing the owner any result or merge card, and when asked what is open, who owns it, or what is proven."
+description: "Take anything the owner asks for from message to proven result: record and triage it as a GitHub issue, research the state of the art and peers, decide without asking, build, verify on the running app, review code and UI, and close it only with evidence for every point. Use when the owner sends a request or a batch of them, before starting work on one, before showing the owner any result or merge card, and when asked what is open, who owns it, or what is proven."
 ---
 
 # Owner request
@@ -23,13 +23,28 @@ Triage in the same step: find the thread that owns the topic, or start one, and 
 
 `done_when` is the bar. Write what a user sees or can do ("a guest's songs are there after signing in"), not steps ("add a test"). Add the states that apply: empty, error, slow, offline, each language, phone width.
 
-## 2. Do
+## 2. Research and decide
 
-Small and obvious (a string, a contained fix in one file): fix it, verify it on the real thing, go to step 3. Otherwise run what the work reaches:
+The owner does not want to be grilled. Grill yourself, decide, and hand back the decisions already made.
+
+1. **Research** what the request turns on: the current state of the art (primary docs, papers, release notes, with dates) and how 3 to 5 strong peers do it (`peer-survey`). Match the depth to the request: a contained fix needs only a look at how the repo already does it. Read project memory and the repo's decision records first, so nothing settled is reopened.
+2. **Grill the plan.** List every choice the owner would be asked about: scope, behaviour, wording, data, cost, what happens when it fails. For each, name the real options, the strongest case against your pick, and what would prove it wrong. A choice you can settle by running something, run. Use `interrogate` on a contested design that is costly to undo.
+3. **Decide** and record it before building:
+
+```sh
+python3 $S decide <owner/repo>#<n> decisions.md
+```
+
+One line each, most important first: `- <decision>, because <reason and source>. Not <the option you dropped>: <why>.` A contained fix has one line. Record again when a decision changes. `prove` refuses a request with no decisions on record.
+
+Ask the owner only for what is theirs: money, a credential, a step that cannot be undone, or a contradiction in what they asked. One question, with your recommendation.
+
+## 3. Build
+
+Small and obvious (a string, a contained fix in one file): fix it, verify it on the real thing, go to step 4. Otherwise run what the work reaches:
 
 | When | Run |
 |---|---|
-| New screen, flow, or architecture | `peer-survey`: 3 to 5 strong peers, what we take, adapt, reject. Before code. |
 | Any non-trivial build | `poteto-mode`'s matching playbook (feature, bug fix, refactoring, performance). Its steps yield to the project's own rules on merging, models and spend. |
 | A feature or journey added or changed | The repo's `verify` skill drives the real app through it. No such skill: `create-verification-skill`. The journey changed: update its entry in the same PR. After a run of merges, `maintain-verification-skill`. |
 | Money, credits, trials, sync, retries, state machines | `create-formal-verification-skill`, or `maintain-formal-verification-skill` when a model exists. |
@@ -41,7 +56,7 @@ Small and obvious (a string, a contained fix in one file): fix it, verify it on 
 - `design-os`: its audit gates (type, spacing, contrast) judged on the pictures.
 - `design-taste-frontend` (the owner calls it /taste): built for web pages. On a landing page it runs in full, with its checker in a real browser. On an app screen its checker cannot run and its page rules (heroes, one section per screen) do not apply, so it is not required there; say "taste: web pages only, not run".
 
-## 3. Prove, then show
+## 4. Prove, then show
 
 Write `proof.md`, one line for each Done when item, each naming something the owner can open or rerun:
 
@@ -54,6 +69,6 @@ Good evidence is the behaviour seen on the running app at the commit that ships:
 
 `python3 $S prove <owner/repo>#<n> proof.md` posts the proof and closes the issue. It refuses while an item has no evidence, but it reads only the form of a line, not whether it is true: that is yours to check. Prove on the merged commit, and use `Refs #<n>` rather than `Closes #<n>` in the PR, so the merge does not close it early.
 
-Look at every picture yourself before the owner does. Then send one message: the result, the evidence, the reviews that ran, and anything that could not be checked and why. If an item cannot be proven here (it needs the Mac, a real shop, a payment), the request stays open and the message says so. Never present it as done.
+Look at every picture yourself before the owner does. Then send one message: the result, the evidence, the decisions made (the few that matter, each with its reason), the reviews that ran, and anything that could not be checked and why. If an item cannot be proven here (it needs the Mac, a real shop, a payment), the request stays open and the message says so. Never present it as done.
 
 When the owner sends something back, run `requests.py reopen <owner/repo>#<n> --missed "<what was missing>"`, note the lesson in project memory, and use `correct` if it is a repeat.
