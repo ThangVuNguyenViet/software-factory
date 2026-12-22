@@ -30,6 +30,7 @@ History: the custom factory is at the tag `archive/v1-custom-factory`; the Orca 
 | `icm-architect` | RinDig/icm-architect | Folder-as-architecture workspaces (Context map, Record library); the owner's context repo is built with it. |
 | `projections` | githubnext/projections | Code-derived structural diffs. Definitions live here under `projections/<repo>/`, copied in for a run, never committed to the product repo. |
 | `design-os` | jangtrinh/design-os | DESIGN:OS CLI router; run `npx ease-design@0.7.1`. Skip its `self_check.py`: it checks design-os's own repo. |
+| `market-gaps` | own | Is a market worth building for: collects complaints and paid work, applies pass marks set in advance, ends in build, test further or drop. Runs before `app-playbook` stage 1. Its script only collects public rows and counts tagged ones. |
 | `peer-survey` | own | 3 to 5 peers before inventing a screen, flow or architecture. |
 | `humanizer`, `copywriting` | blader/humanizer, own | User-facing copy in the owner's voice (`me/voice/copy.md` in the owner's private `home` repo, never in this public one). |
 | `product-marketing`, `marketing-plan`, `launch`, `social`, `content-strategy`, `influencer-marketing`, `video`, `customer-research`, `pricing`, `offers`, `paywalls`, `aso`, `onboarding`, `referrals`, `marketing-loops`, `community-marketing`, `sales-enablement` | coreyhaines31/marketingskills | Go-to-market: positioning context (`.agents/product-marketing.md` in the product repo), plan, organic social and creator content, pricing, app-store and paywall, sales collateral. Its own `copywriting` is left out: the owner's wins, and any copy these skills draft goes through `humanizer` before it ships. |
@@ -48,6 +49,7 @@ History: the custom factory is at the tag `archive/v1-custom-factory`; the Orca 
 ```sh
 (cd .claude/skills/humanizer/scripts && python3 -m unittest test_add_pair)   # when humanizer's script changes
 (cd .claude/skills/owner-request/scripts && python3 -m unittest test_requests)   # when its script changes
+(cd .claude/skills/market-gaps/scripts && python3 -m unittest test_market)   # when its script changes
 bash -n templates/*.sh scripts/*.sh .claude/skills/visual-review/scripts/*.sh   # when a shell script changes
 scripts/sync-skills.sh <name> && git diff --stat           # after bumping a commit in skills.lock
 ```

@@ -29,6 +29,7 @@
 ## Shape the idea
 
 - Pick the most likely reading of a vague ask, say which one, and build. Redoing a cheap slice beats a round of questions.
+- For a new product, run `market-gaps` first. Demand comes from people outside this chat, never from our own reasoning.
 - Write the problem in one paragraph in the ticket: who, what they do today, what changes for them.
 - Cut the first slice to something a user can try in a day of work. Big work gets a map issue with numbered slices, each
   shippable alone.

@@ -34,7 +34,7 @@ before building. The real pull request is the proposal.
 | # | Stage | Done when | Skills | Detail |
 |---|---|---|---|---|
 | 0 | Start the repo | Agent file, glossary, product brief, ADR folder, one-command checks, cloud vs local split written | `icm-architect` (context repo), `create-verification-skill` | [start.md](references/start.md) |
-| 1 | Shape the idea | One paragraph problem, the first slice that a user can try, peers surveyed for anything new | `peer-survey`, `customer-research`, `floorplan` (blueprint from a brief) | [start.md](references/start.md#shape-the-idea) |
+| 1 | Shape the idea | The market passed or is being tested with real people, one paragraph problem, the first slice that a user can try, peers surveyed for anything new | `market-gaps`, `peer-survey`, `customer-research`, `floorplan` (blueprint from a brief) | [start.md](references/start.md#shape-the-idea) |
 | 2 | Build | Small PRs, behaviour tests, types that make bad states unrepresentable | `principle-*`, `typescript-best-practices`, `effect-ts`, `electron-best-practices`, `flutter-build-responsive-layout` | [build-and-verify.md](references/build-and-verify.md) |
 | 3 | Verify | Diff-only checks green, the user flow driven end to end, screens seen at desktop and phone width | `create-verification-skill`, `flutter-add-integration-test`, `ui-diff`, `statechart` | [build-and-verify.md](references/build-and-verify.md#verify) |
 | 4 | Review | Fresh reviewer read the diff and the check output; strict quality pass on non-trivial code; review page for the owner | `blast-radius`, `thermo-nuclear-code-quality-review`, `security-and-hardening`, `visual-review`, `impeccable` | [build-and-verify.md](references/build-and-verify.md#review) |
