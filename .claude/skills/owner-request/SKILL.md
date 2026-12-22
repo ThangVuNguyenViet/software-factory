@@ -76,6 +76,8 @@ Good evidence is the behaviour seen on the running app at the commit that ships:
 
 `python3 $S prove <owner/repo>#<n> proof.md` posts the proof and closes the issue. It refuses while an item has no evidence, but it reads only the form of a line, not whether it is true: that is yours to check. Prove on the merged commit, and use `Refs #<n>` rather than `Closes #<n>` in the PR, so the merge does not close it early.
 
+When the evidence is pictures or several results, put them on one page on the request itself, and link that page in `proof.md`: `python3 <software-factory>/.claude/skills/visual-review/scripts/github_page.py <owner/repo>#<n> --name "Proof" page.html`. A video stays a link. If GitHub refuses, link the pictures from the project files instead and say so.
+
 Look at every picture yourself before the owner does. Then send one message: the result, the evidence, the decisions made (the few that matter, each with its reason), the reviews that ran, and anything that could not be checked and why. If an item cannot be proven here (it needs the Mac, a real shop, a payment), the request stays open and the message says so. Never present it as done.
 
 When the owner sends something back, run `requests.py reopen <owner/repo>#<n> --missed "<what was missing>"`, note the lesson in project memory, and use `correct` if it is a repeat.
