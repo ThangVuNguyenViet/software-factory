@@ -171,7 +171,9 @@ MARKS = {"pain", "pay", "gap", "blocker", "searched", "reach", "visitor", "signu
 def read(path):
     """Evidence rows, cleaned. Every bad row is named and nothing is scored until all are right."""
     rows, bad = [], []
-    for i, r in enumerate(csv.DictReader(open(path, encoding="utf-8-sig")), 2):
+    with open(path, encoding="utf-8-sig", newline="") as f:
+        table = list(csv.DictReader(f))
+    for i, r in enumerate(table, 2):
         r = {k: (v or "").strip() for k, v in r.items() if k}
         r["mark"], r["who"], r["kind"] = r["mark"].lower(), r["who"].lower(), r["kind"].lower()
         if r["mark"] not in MARKS:
