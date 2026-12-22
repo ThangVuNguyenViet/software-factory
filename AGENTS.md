@@ -21,7 +21,7 @@ History: the custom factory is at the tag `archive/v1-custom-factory`; the Orca 
 ## Skills
 | Skill | Source | Use |
 | --- | --- | --- |
-| `visual-review` | own | Post-build review page in one command (`scripts/review.sh`): screen atlas, screen graph, structure diffs, then verdict and fresh reviewer. |
+| `visual-review` | own | Post-build review page in one command (`scripts/review.sh`): screen atlas, screen graph, structure diffs, then verdict and fresh reviewer. `scripts/github_page.py` puts a page with its pictures on a GitHub issue or PR (Artifacts tab). GitHub's own `gh-pr-artifact` skill is left out: its picture upload is refused in cloud threads, and it covers PRs only. |
 | `ui-diff` | davidamunga/ui-diff | Before/after screenshots, pixel and style diffs of affected routes. |
 | `impeccable` | pbakaus/impeccable | Critique and audit of existing app UI (skill only, no hook). |
 | `design-taste-frontend` (taste-skill) | Leonxlnx/taste-skill | New or marketing surfaces, and UI review of pictures of web pages (its checker needs a page in a browser, so app screens are not its job). The pack holds it without its 38 MB of assets (`^assets` in `skills.lock`); `cloud-setup.sh` installs the full copy as a user skill. |

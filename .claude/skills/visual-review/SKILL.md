@@ -40,7 +40,11 @@ bash .claude/skills/visual-review/scripts/ui-review.sh /mnt/project-files/<pr-fo
 2. Only when async queues, retries, webhooks or a state machine changed: one visual-explainer replay of 6 to 10 steps from `origin/main...HEAD` (its `diff-review` command, `references/motion.md`, decision nodes as diamonds), rendered with `node <visual-explainer>/kit/render.mjs` until it shows no ✗, saved as `<folder>/flow.html`; then `review.sh ... --page-only` to add it to the page.
 3. Fill `index.html`'s VERDICT and SUMMARY comments, and a WHY comment per section where a finding needs saying.
 4. **README graphs**: the product repo's README shows its screens, architecture and data flow as Mermaid, so the owner sees the system on GitHub. When the PR changes the screen list, regenerate the Screens blocks with `python3 scripts/readme-screens.py docs/ui/screen-flow.yaml` (overview) and `--group App` (inside the app); when it adds or moves a service, a container or a step of the main data flow, edit those graphs by hand. Same PR, no workflow or skill names in the README.
-5. Publish `<folder>` as **one** Artifact with `publish_files` (each line of `publish.txt`, served at that path), and keep a copy under the project files.
+5. Publish `<folder>` as **one** Artifact with `publish_files` (each line of `publish.txt`, served at that path), and keep a copy under the project files. Then put a short page on the PR itself: the verdict, the pictures that matter (before beside after, with alt text), what was not checked, and the link to the full page.
+   ```sh
+   python3 .claude/skills/visual-review/scripts/github_page.py <owner/repo>#<PR> --name "Visual review" page.html
+   ```
+   It lands in the PR's Artifacts tab, tied to the commit, and a second run saves a new version. GitHub has this in public preview, so if it fails, say so in one line and give the full page's link as before; never hold a merge for it. In a public repository the page is public.
 6. **Fresh independent reviewer**: a read-only subagent (`Agent`, `model: opus`, `effort: medium`) that never saw the build gets the goal in the owner's words, the diff, the check output and the page. It runs `/impeccable critique` and `/impeccable audit` for existing app UI, or uses taste-skill (`/design-taste-frontend`) as the checklist for new or marketing surfaces. Never both. Fix P0 and P1 findings on the branch, or in a follow-up when the PR already merged.
 
 ## 3. Hand-off
