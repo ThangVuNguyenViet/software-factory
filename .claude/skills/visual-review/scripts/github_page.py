@@ -4,8 +4,8 @@
   github_page.py owner/repo#12 --name "Proof" page.html        pictures beside the page are put inside it
   github_page.py owner/repo#12 --name "Proof" page.md          text only
   ... --commit <full sha>        needed on a pull request: the commit the page describes
-  ... --public        needed for a public repository, where anyone can read the page
 
+It refuses a public repository: a page can hold the owner's words, a shop's data or product screens, and a script cannot tell.
 Running it again with the same name saves a new version. GitHub lists a PR's pages for its newest commit first, so publish again after a push.
 It uses GitHub's REST API through `gh`. A cloud thread may send only JSON, at most about 1 MB: pictures go inside the HTML,
 shrunk until they fit, and a video goes as a link. GitHub's own `gh pr-artifact --attach` uploads files, so it is refused there.
@@ -99,7 +99,7 @@ def with_pictures(text, folder):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("ref"); parser.add_argument("page", type=pathlib.Path)
-    parser.add_argument("--name", required=True); parser.add_argument("--commit"); parser.add_argument("--public", action="store_true")
+    parser.add_argument("--name", required=True); parser.add_argument("--commit")
     args = parser.parse_args()
     ref = re.fullmatch(r"([\w.-]+/[\w.-]+)#(\d+)", args.ref)
     if not ref:
@@ -111,8 +111,8 @@ def main():
     text = args.page.read_text()
     if kind == "generic" and re.search(r"!\[[^\]]*\]\((?!https?:)|<img\b|!\[[^\]]*\]\[", text, re.I):
         sys.exit("nothing published: a Markdown page holds only ![pictures](https://…) here. Write the page as HTML.")
-    if not gh(f"repos/{repo}")["private"] and not args.public:
-        sys.exit(f"nothing published: {repo} is public, so anyone could read this. Check it holds nothing of the owner's, then add --public.")
+    if not gh(f"repos/{repo}")["private"]:
+        sys.exit(f"nothing published: {repo} is public, and these pages can hold private words, data or screens. Link to the page in the project files instead.")
     page, width = with_pictures(text, args.page.parent) if kind == "embedded_html" else (text, 0)
     if "pull_request" in gh(f"repos/{repo}/issues/{number}"):
         if not re.fullmatch(r"[0-9a-f]{40}", args.commit or ""):

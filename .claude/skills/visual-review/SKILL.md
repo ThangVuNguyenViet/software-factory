@@ -44,7 +44,7 @@ bash .claude/skills/visual-review/scripts/ui-review.sh /mnt/project-files/<pr-fo
    ```sh
    python3 <software-factory>/.claude/skills/visual-review/scripts/github_page.py <owner/repo>#<PR> --name "Visual review" --commit <the sha you reviewed> page.html
    ```
-   It lands in the PR's Artifacts tab, tied to that commit, and a second run saves a new version. After you push fixes, review and publish again: GitHub lists only pages for the newest commit. A public repository needs `--public`, once you have checked that nothing private is on the page. "nothing published" means the page or the command needs fixing. Only when GitHub itself refuses (this is a public preview), say so in one line and give the full page's link as before; never hold a merge for it.
+   It lands in the PR's Artifacts tab, tied to that commit, and a second run saves a new version. After you push fixes, review and publish again: GitHub lists only pages for the newest commit. It refuses a public repository; there, give the full page's link in the thread and not on the PR. "nothing published" means the page or the command needs fixing. Only when GitHub itself refuses (this is a public preview), say so in one line and give the full page's link as before; never hold a merge for it.
 6. **Fresh independent reviewer**: a read-only subagent (`Agent`, `model: opus`, `effort: medium`) that never saw the build gets the goal in the owner's words, the diff, the check output and the page. It runs `/impeccable critique` and `/impeccable audit` for existing app UI, or uses taste-skill (`/design-taste-frontend`) as the checklist for new or marketing surfaces. Never both. Fix P0 and P1 findings on the branch, or in a follow-up when the PR already merged.
 
 ## 3. Hand-off

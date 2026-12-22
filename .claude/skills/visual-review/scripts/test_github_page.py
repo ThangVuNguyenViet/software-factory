@@ -1,4 +1,5 @@
 import base64, io, pathlib, re, tempfile, unittest
+from unittest import mock
 
 from PIL import Image
 
@@ -54,6 +55,18 @@ class PageTest(unittest.TestCase):
     def test_a_page_too_big_is_refused(self):
         with self.assertRaisesRegex(SystemExit, "Split"):
             gp.with_pictures("x" * gp.LIMIT, self.folder)
+
+    def test_nothing_is_written_to_a_public_repository(self):
+        page = self.folder / "p.html"
+        page.write_text("<p>words</p>")
+        calls = []
+        def github(path, method="GET", **fields):
+            calls.append(method)
+            return {"private": False}
+        with mock.patch.object(gp, "gh", github), mock.patch("sys.argv", ["x", "o/r#1", str(page), "--name", "Proof"]):
+            with self.assertRaisesRegex(SystemExit, "is public"):
+                gp.main()
+        self.assertEqual(["GET"], calls)
 
 
 if __name__ == "__main__":
