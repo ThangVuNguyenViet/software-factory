@@ -1,11 +1,12 @@
 ---
+disable-model-invocation: true
 name: visual-review
-description: "Post-implement visual review: one command builds the owner's page for a PR, with the before/after screen atlas (ui-diff) first, then the screen graph with real screenshots and the structure diffs (projections), then a behaviour replay (visual-explainer) when a flow changed. Run by the builder that did the work, beside the merge, not as a gate. Use for /visual-review, \"review page\", \"go/no-go\", \"visual proof\", or whenever a non-trivial PR is ready."
+description: "Post-implement visual review: one command builds the owner's page for a PR, with the before/after screen atlas (ui-diff) first, then the screen graph with real screenshots and the structure diffs (projections), then a behaviour replay (visual-explainer) when a flow changed. Only when the owner asks for /visual-review or a review page."
 ---
 
 # Visual review
 
-Run by the **builder that implemented the work**, while its context is warm, right after the diff-only checks pass, on any non-trivial PR. Skip trivial copy or config fixes: one line saying what changed and which check passed is enough. It is not a merge gate: the PR merges on green diff-only checks, and this runs beside it so the owner keeps up. Findings land as a follow-up PR.
+Run by the **builder that implemented the work**, while its context is warm, only when the owner asks for a page; otherwise real pictures go in the reply. It is not a merge gate: the PR merges on green diff-only checks, and this runs beside it so the owner keeps up. Findings land as a follow-up PR.
 
 **Incremental, never from scratch:** the page draws only what the diff touches and what sits next to it. Unchanged screens reuse the pictures kept in the project files under `atlas/<repo>/`, which every run refreshes.
 

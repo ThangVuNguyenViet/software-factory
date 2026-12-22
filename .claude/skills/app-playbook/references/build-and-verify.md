@@ -42,4 +42,4 @@ Test rules that held up:
   cannot spread.
 - Unsure what a small diff breaks elsewhere: `blast-radius`. Input handling, auth, secrets, new dependencies:
   `security-and-hardening`.
-- `visual-review` builds the owner's page (before/after screens, screen graph, structure diffs) beside the merge, not as a gate.
+- Real pictures of what changed go in the reply. `visual-review` builds a full page only when the owner asks for one.

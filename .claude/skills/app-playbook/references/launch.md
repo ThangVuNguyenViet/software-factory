@@ -1,5 +1,7 @@
 # Launch and grow
 
+The marketing skills are not loaded by themselves: read `launch-skills/<name>/SKILL.md` at the root of software-factory.
+
 Run `product-marketing` first; every other marketing skill reads its doc (`.agents/product-marketing.md` in the product repo).
 
 | Need | Skill |

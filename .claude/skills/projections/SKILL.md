@@ -1,4 +1,5 @@
 ---
+disable-model-invocation: true
 name: projections
 description: Set up, explore, create, change, debug or review a Projections projection in this repository, or any of its parts - the definition in .github/projections/, its extractor (a program that turns code into an extraction of entities and relationships), its renderer (a sandboxed web page built with the renderer SDK) or its comparator. Use this whenever someone wants to visualize, diagram or map a system in this codebase (services, routes, schemas, plugins, jobs, feature flags, dependencies, events) without showing lines of code, mentions projections, extractions, renderer bundles or the `projections` CLI (explore, adopt, init, show, view, compare, check) or the Projections VS Code extension, wants them in CI, asks to open or show projections (in the viewer, or "the inspector"), or a projection, extractor or renderer here fails or looks wrong.
 metadata:

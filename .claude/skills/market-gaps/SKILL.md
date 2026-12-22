@@ -113,7 +113,7 @@ Tried 22 Dec 2026. Free and without an account unless it says otherwise.
 Sites that sell "traffic checks" for free often invent the number. Test one with a made-up domain before quoting it.
 
 Then what: `customer-research` for reading interviews and reviews in depth, `peer-survey` for how rivals build it, `pricing`
-and `offers` for the paid test, `app-playbook` once a market passes.
+and `offers` for the paid test, `app-playbook` once a market passes. `customer-research`, `pricing` and `offers` are in software-factory's `launch-skills/`.
 
 ## Taken from
 

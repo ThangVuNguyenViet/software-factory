@@ -1,6 +1,6 @@
 ---
 name: launch-video
-description: "Make a short launch video of our own app, from one story to a finished vertical file: film the real app with the repo's own script, edit it in code with HyperFrames, put sound to it, measure it, have it judged by someone who did not make it, and hand it over with its post text. Use for a TikTok, Reels, Shorts or launch clip of an app we build, or to redo one after the app changed. For which videos to make see `social`; for generated or avatar footage see `video`."
+description: "Make a short launch video of our own app, from one story to a finished vertical file: film the real app with the repo's own script, edit it in code with HyperFrames, put sound to it, measure it, have it judged by someone who did not make it, and hand it over with its post text. Use for a TikTok, Reels, Shorts or launch clip of an app we build, or to redo one after the app changed. For which videos to make see `launch-skills/social`; for generated or avatar footage see `launch-skills/video`."
 ---
 
 # Launch video
@@ -54,4 +54,4 @@ No licence, service or generated clip was paid for. The first pass of each video
 | [video-use](https://github.com/browser-use/video-use) (MIT) | Look at every cut after rendering | Its transcript editing, which needs a paid voice service |
 | Remotion | Nothing | [Paid above three employees](https://www.remotion.dev/license) |
 
-For talking heads, generated footage or a long demo, start from `video` instead.
+For talking heads, generated footage or a long demo, start from `launch-skills/video/SKILL.md` instead.
