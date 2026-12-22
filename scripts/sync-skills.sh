@@ -4,6 +4,8 @@
 # A path may list extra files after a comma (dir,file,file): they are copied into the skill keeping their repo-relative path.
 # A path may end in ^folder+folder (dir^assets): those folders of the skill are left out (taste-skill without its 38 MB of assets).
 # An agents/<name> entry is one agent file, copied to .claude/agents/<name>.md.
+# Marketing skills go to launch-skills/<name>/, which no session loads by itself; app-playbook sends launch work there.
+# ui-diff and projections get disable-model-invocation, so they cost no context until visual-review or the owner asks for them.
 # pstack names its agents pstack:<name>, which only exists when it is installed as a plugin; the copy uses the plain name.
 #   scripts/sync-skills.sh            # every entry
 #   scripts/sync-skills.sh ui-diff    # one entry
@@ -18,6 +20,7 @@ plain_agent_names() {
   find "$(dirname "$1")" -name '*.md.bak' -delete
   if grep -rq 'bare name `poteto-agent` errors' "$1"; then echo "pstack changed its agent wording: update plain_agent_names" >&2; exit 1; fi
 }
+on_request_only() { sed -i.bak '1s/$/\ndisable-model-invocation: true/' "$1"; rm -f "$1.bak"; }
 for want in "$@"; do
   grep -qE "^$want[[:space:]]" "$root/skills.lock" || { echo "no entry named $want in skills.lock" >&2; exit 1; }
 done
@@ -33,6 +36,7 @@ grep -v '^#' "$root/skills.lock" | while read -r name repo commit path license; 
     echo "synced $name ($license) from $repo@${commit:0:7}"; continue
   fi
   dest="$root/.claude/skills/$name"
+  [ "$repo" != coreyhaines31/marketingskills ] || dest="$root/launch-skills/$name"
   rm -rf "$dest"; mkdir -p "$dest"
   IFS=, read -r dir extras <<<"$path"
   skip=""; case "$dir" in *^*) skip="${dir#*^}"; dir="${dir%%^*}";; esac
@@ -41,6 +45,7 @@ grep -v '^#' "$root/skills.lock" | while read -r name repo commit path license; 
   for extra in ${extras//,/ }; do mkdir -p "$dest/$(dirname "$extra")"; cp "$src/$extra" "$dest/$extra"; done
   for f in LICENSE LICENSE.md LICENSE.txt NOTICE.md; do [ -f "$src/$f" ] && [ ! -f "$dest/$f" ] && cp "$src/$f" "$dest/$f"; done
   [ "$repo" != michael-denyer/pstack-claude ] || plain_agent_names "$dest"
+  [ "$name" != ui-diff ] || on_request_only "$dest/SKILL.md"
   printf '%s %s %s\n' "$repo" "$(git -C "$src" rev-parse HEAD)" "$path" > "$dest/UPSTREAM"
   echo "synced $name ($license) from $repo@${commit:0:7}"
 done

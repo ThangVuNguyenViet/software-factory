@@ -56,9 +56,9 @@ Small and obvious (a string, a contained fix in one file): fix it, verify it on 
 | A feature or journey added or changed | The repo's `verify` skill drives the real app through it. No such skill: `create-verification-skill`. The journey changed: update its entry in the same PR. After a run of merges, `maintain-verification-skill`. |
 | Money, credits, trials, sync, retries, state machines | `create-formal-verification-skill`, or `maintain-formal-verification-skill` when a model exists. |
 | Any screen, copy or layout change | Screenshots of every state, then the three UI skills (below). Copy goes through `humanizer`. |
-| Any non-trivial diff | A fresh read-only reviewer with none of the build history, plus `thermo-nuclear-code-quality-review`. `blast-radius` when a small diff touches something shared. Fix what holds up, then have the fixes checked. |
+| Any non-trivial diff | `thermos`: fresh reviewers with none of the build history, for faults and for code quality. `blast-radius` when a small diff touches something shared. Fix what holds up, then have the fixes checked. |
 
-**The three UI skills** read the screenshots (`visual-review` has the commands):
+**The three UI skills** read the screenshots (commands: `../visual-review/SKILL.md`):
 - `impeccable`: critique and audit of any interface, app screens included.
 - `design-os`: its audit gates (type, spacing, contrast) judged on the pictures.
 - `design-taste-frontend` (the owner calls it /taste): built for web pages. On a landing page it runs in full, with its checker in a real browser. On an app screen its checker cannot run and its page rules (heroes, one section per screen) do not apply, so it is not required there; say "taste: web pages only, not run".

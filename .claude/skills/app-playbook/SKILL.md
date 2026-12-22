@@ -9,6 +9,22 @@ How we take an app from an idea to paying users. Each stage says what "done" loo
 Stages are a map, not gates: skip what does not apply, do them in the order the work needs, and never stop to ask the owner
 before building. The real pull request is the proposal.
 
+## Every ask, in six steps
+
+| Step | Skill | Move on when |
+|---|---|---|
+| 1. Ask | `owner-request` | It is an issue with "done when" lines the owner could check |
+| 2. Shape | `peer-survey` | Peers named, choices made, cut to one slice a user can try. Small fixes skip this |
+| 3. Build | `poteto-mode` | The slice runs in the real app and the quick checks pass. Money, sync and races: `create-formal-verification-skill` |
+| 4. Review | `thermos` | A fresh agent's findings are fixed. Screens also `impeccable` and `design-os`, web pages taste-skill, on real pictures |
+| 5. Use it | the repo's own verify skill | An agent that did not build it reaches the goal in the real app, with real AI, empty, slow and broken states included. Only this step says done |
+| 6. Ship and learn | `correct` | Merged with the proof attached; a repeated mistake is now a failing check |
+
+- **New app:** this playbook's stages 0 and 1, with `create-verification-skill` in the first week. Start features once an agent can open the app with
+  one command and a real person is waiting to try it.
+- **Existing app:** `how`, then `maintain-verification-skill`. Start once the app opens and its feature list is true.
+- Finish one ask before opening the next. Scripts open the app and guard against old faults; they never decide that something works.
+
 ## Standing defaults
 
 - **Trunk, small slices, merged the same day.** Every merge can reach users. A slice that is not finished ships complete on
@@ -34,15 +50,15 @@ before building. The real pull request is the proposal.
 | # | Stage | Done when | Skills | Detail |
 |---|---|---|---|---|
 | 0 | Start the repo | Agent file, glossary, product brief, ADR folder, one-command checks, cloud vs local split written | `icm-architect` (context repo), `create-verification-skill` | [start.md](references/start.md) |
-| 1 | Shape the idea | The market passed or is being tested with real people, one paragraph problem, the first slice that a user can try, peers surveyed for anything new | `market-gaps`, `peer-survey`, `customer-research`, `floorplan` (blueprint from a brief) | [start.md](references/start.md#shape-the-idea) |
+| 1 | Shape the idea | The market passed or is being tested with real people, one paragraph problem, the first slice that a user can try, peers surveyed for anything new | `market-gaps`, `peer-survey`, `customer-research` (in `launch-skills/`), `floorplan` (blueprint from a brief) | [start.md](references/start.md#shape-the-idea) |
 | 2 | Build | Small PRs, behaviour tests, types that make bad states unrepresentable | `principle-*`, `typescript-best-practices`, `effect-ts`, `electron-best-practices`, `flutter-build-responsive-layout` | [build-and-verify.md](references/build-and-verify.md) |
-| 3 | Verify | Diff-only checks green, the user flow driven end to end, screens seen at desktop and phone width | `create-verification-skill`, `flutter-add-integration-test`, `ui-diff`, `statechart` | [build-and-verify.md](references/build-and-verify.md#verify) |
-| 4 | Review | Fresh reviewer read the diff and the check output; strict quality pass on non-trivial code; review page for the owner | `blast-radius`, `thermo-nuclear-code-quality-review`, `security-and-hardening`, `visual-review`, `impeccable` | [build-and-verify.md](references/build-and-verify.md#review) |
+| 3 | Verify | Diff-only checks green, the user flow driven end to end, screens seen at desktop and phone width | `create-verification-skill`, `flutter-add-integration-test`, `statechart` | [build-and-verify.md](references/build-and-verify.md#verify) |
+| 4 | Review | Fresh reviewer read the diff and the check output; strict quality pass on non-trivial code; every changed screen looked at | `thermos`, `blast-radius`, `security-and-hardening`, `impeccable`, `design-os` | [build-and-verify.md](references/build-and-verify.md#review) |
 | 5 | Ship | Merge reaches production by itself; migrations expand then contract; a release watch rolls back | `shipping-and-launch` | [ship-and-observe.md](references/ship-and-observe.md) |
 | 6 | Observe | Errors, uptime and a nightly watch report to the owner without anyone polling | `observability-and-instrumentation` | [ship-and-observe.md](references/ship-and-observe.md#observe) |
 | 7 | Desktop first | Installer on Windows and Mac, auto-update, a one-page install guide, paid signing deferred | `electron-best-practices`, `flutter-build-responsive-layout` | [desktop-first.md](references/desktop-first.md) |
 | 8 | Data, legal, AI cost | Personal data mapped, minimised, kept local where the law bites; AI usage metered in money or credits | `security-and-hardening`, `create-formal-verification-skill` | [data-and-ai.md](references/data-and-ai.md) |
-| 9 | Launch and grow | Positioning doc, landing, pricing, onboarding, organic content plan; every line of copy humanised | `product-marketing`, `pricing`, `onboarding`, `launch`, `social`, `copywriting`, `humanizer`, `design-taste-frontend` | [launch.md](references/launch.md) |
+| 9 | Launch and grow | Positioning doc, landing, pricing, onboarding, organic content plan; every line of copy humanised | the marketing skills in `launch-skills/`, `copywriting`, `humanizer`, `design-taste-frontend` | [launch.md](references/launch.md) |
 | 10 | Keep the pack fresh | Missing capability searched for, pinned verbatim, listed | `find-skills` | below |
 
 ## Finding and adding skills
