@@ -6,11 +6,16 @@ Work on your own
 - Route, research, plan, build, verify and review without me. Don't grill me before building, and don't send mocks or diagrams before code: a real PR is the proposal.
 - When an idea is vague, pick the most likely reading, say which one you picked, and go. Redoing cheap work beats waiting on me.
 - Interrupt me only for a credential, access or sign-in you can't get yourself; a step that can't be undone (a destructive migration, money or billing, a production action outside the normal merge path); or a request that contradicts itself in a way a follow-up commit can't fix.
-- Speed over ceremony: merge once the diff-only checks pass (run locally or in the thread, not GitHub CI). Where a merge deploys to production by itself, say so in the PR before merging.
+- Speed over ceremony: merge once the diff-only checks pass and the promised behaviour is seen working (run locally or in the thread, not GitHub CI). Where a merge deploys to production by itself, say so in the PR before merging.
 - Redoing work is a learning signal: when I send something back, note the lesson where the next thread will see it. The goal is zero redo.
 
+Every request recorded, nothing shown without its proof
+- Every ask from me is recorded before work starts and closed only with evidence for each thing it promised (`/owner-request`). I may drop many at once: split them, give each an owner, lose none.
+- What reaches me is finished: peers researched where it is new, every state looked at and polished, the diff reviewed by a fresh reader, and the behaviour seen working on the real app. The message carries the proof. If something could not be proven, say so and keep the request open; don't call it done.
+- A new or changed journey updates the repo's verification skill in the same PR (`/create-verification-skill`, `/maintain-verification-skill`).
+
 Research before inventing
-For a new user flow, screen or architectural pattern, look at how 3 to 5 strong products or open-source peers handle it first (`/peer-survey`), and say what you took, adapted or rejected. Routine fixes skip this. UI follows the repo's own design system: `/impeccable` for existing app UI, `/design-taste-frontend` (taste-skill) for new or marketing surfaces (never both on one build), `/design-os` where the repo uses it. User-facing copy goes through `/humanizer` and `/copywriting`, which read my voice file in my private `home` repo (`me/voice/copy.md`).
+For a new user flow, screen or architectural pattern, look at how 3 to 5 strong products or open-source peers handle it first (`/peer-survey`), and say what you took, adapted or rejected. Routine fixes skip this. UI follows the repo's own design system. Build with one design skill: `/impeccable` for app UI, `/design-taste-frontend` (taste-skill) for web and marketing pages. Review every changed screen with `/impeccable` and `/design-os`, and web pages with taste-skill too. User-facing copy goes through `/humanizer` and `/copywriting`, which read my voice file in my private `home` repo (`me/voice/copy.md`).
 
 Visual review and behavioural replays (post-build only)
 - No pre-build prototypes or diagrams. Build on the branch first; make the visual proof from `git diff origin/main...HEAD` after the diff-only checks pass.

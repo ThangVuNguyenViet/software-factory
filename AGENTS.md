@@ -6,6 +6,7 @@ The owner's skill pack, templates and stack defaults. No orchestrator, daemon or
 | Path | What it is |
 | --- | --- |
 | `.claude/skills/<name>/` | The skills. Upstream ones are pinned copies (`skills.lock`, each folder's `UPSTREAM` file); never edit them, re-sync instead. |
+| `.claude/agents/` | pstack's agents, copied by the same script; a session with this repo attached loads them too. |
 | `skills.lock`, `scripts/sync-skills.sh` | Upstream repo, commit and path of each copied skill; the script re-copies them. |
 | `projections/<repo>/<id>/` | Projection definitions for each product repo, copied into the checkout's `.github/projections/` for a run and removed after (`--root` outside the product repo does not work). |
 | `ui-diff/<repo>.json` | ui-diff config for each product repo's screenshot atlas (`run.sh --config`). CareHub's runs the main checkout's harness on both worktrees, so an old base still starts. |
@@ -23,7 +24,7 @@ History: the custom factory is at the tag `archive/v1-custom-factory`; the Orca 
 | `visual-review` | own | Post-build review page in one command (`scripts/review.sh`): screen atlas, screen graph, structure diffs, then verdict and fresh reviewer. |
 | `ui-diff` | davidamunga/ui-diff | Before/after screenshots, pixel and style diffs of affected routes. |
 | `impeccable` | pbakaus/impeccable | Critique and audit of existing app UI (skill only, no hook). |
-| `design-taste-frontend` (taste-skill) | Leonxlnx/taste-skill | New or marketing surfaces, and UI review of pictures. The pack holds it without its 38 MB of assets (`^assets` in `skills.lock`); `cloud-setup.sh` installs the full copy as a user skill. |
+| `design-taste-frontend` (taste-skill) | Leonxlnx/taste-skill | New or marketing surfaces, and UI review of pictures of web pages (its checker needs a page in a browser, so app screens are not its job). The pack holds it without its 38 MB of assets (`^assets` in `skills.lock`); `cloud-setup.sh` installs the full copy as a user skill. |
 | `visual-explainer` | nicobailon/visual-explainer | Animated replays of async or stateful flows. |
 | `floorplan` | haydenschmitty/floorplan | Whole-app or cross-repo map. |
 | `icm-architect` | RinDig/icm-architect | Folder-as-architecture workspaces (Context map, Record library); the owner's context repo is built with it. |
@@ -38,13 +39,14 @@ History: the custom factory is at the tag `archive/v1-custom-factory`; the Orca 
 | `shipping-and-launch`, `observability-and-instrumentation`, `security-and-hardening` | addyosmani/agent-skills | Pre-launch checklist and rollout, logs/metrics/alerts, OWASP and dependency hardening. Its spec, idea and interview skills are left out (they stop for human approval before building), and so is its CI skill (assumes hosted CI with required reviews). |
 | `electron-best-practices` | jwynia/agent-skills | Secure Electron + React: context isolation, typed IPC, packaging, signing, Playwright tests. Licence is MIT in its frontmatter (the repo has no LICENSE file). Its analysis scripts need Deno. |
 | `flutter-build-responsive-layout`, `flutter-add-integration-test` | flutter/skills | Official Flutter skills for adaptive layouts and user-flow integration tests. Its architecture skill is left out: product repos keep their own layer rules. |
-| `statechart`, `no-comments`, `unslop`, `maintain-verification-skill`, `correct` | pstack | Verification and writing helpers. |
-| `blast-radius`, `thermo-nuclear-code-quality-review`, `create-verification-skill`, `create-formal-verification-skill`, `maintain-formal-verification-skill` | michael-denyer/pstack-claude | Error-proofing: what a change breaks beyond the diff (one safety fact proven by running code), a strict maintainability review so one bad pattern is cut before it gets copied, generating a repo's own verification skill (drive the app as a user does) or formal check (TLA+ or similar where tests reach least), and keeping those models in step with the code. |
-| `typescript-best-practices`, `principle-type-system-discipline`, `principle-boundary-discipline`, `principle-test-behavior-not-implementation`, `principle-subtract-before-you-add`, `principle-migrate-callers-then-delete-legacy-apis`, `principle-prove-it-works` | michael-denyer/pstack-claude | Best-practice baseline that loads by itself: the TypeScript one on any `.ts`/`.tsx` file, the principles when their situation comes up (not invocable by name). |
+| `owner-request` | own | Every ask from the owner, from message to proven result: `scripts/requests.py` records it as an issue in the (private) product repo, shows who owns what, and closes it only with evidence per "Done when" item. Names which skill runs at each step. |
+| pstack: `poteto-mode` and its playbooks, `architect`, `how`, `why`, `interrogate`, `thermos`, `blast-radius`, `create-verification-skill`, `maintain-verification-skill` and their formal twins, `statechart`, `unslop`, `typescript-best-practices`, the 25 `principle-*` skills and the rest | michael-denyer/pstack-claude | The whole stack at one commit, with its four agents in `.claude/agents/`. `poteto-mode` routes a build to its playbook. Its SessionStart hook is left out: `owner-request` does the routing. The principles and the TypeScript baseline load by themselves. |
+| `correct`, `no-comments` | adapted from pstack | Turn a repeated mistake into a failing check; strip narration comments. |
 
 ## Checks (diff-only)
 ```sh
 (cd .claude/skills/humanizer/scripts && python3 -m unittest test_add_pair)   # when humanizer's script changes
+(cd .claude/skills/owner-request/scripts && python3 -m unittest test_requests)   # when its script changes
 bash -n templates/*.sh scripts/*.sh .claude/skills/visual-review/scripts/*.sh   # when a shell script changes
 scripts/sync-skills.sh <name> && git diff --stat           # after bumping a commit in skills.lock
 ```

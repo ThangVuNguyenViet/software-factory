@@ -26,18 +26,6 @@ referrals         coreyhaines31/marketingskills 913b9028f33948979784d5fe012f604d
 marketing-loops   coreyhaines31/marketingskills 913b9028f33948979784d5fe012f604d42eb9b7c  skills/marketing-loops            MIT
 community-marketing coreyhaines31/marketingskills 913b9028f33948979784d5fe012f604d42eb9b7c  skills/community-marketing        MIT
 sales-enablement  coreyhaines31/marketingskills 913b9028f33948979784d5fe012f604d42eb9b7c  skills/sales-enablement           MIT
-blast-radius      michael-denyer/pstack-claude  843f044e93e711ab78a4dbbf617570ca0873f676  plugins/pstack/skills/blast-radius  MIT
-thermo-nuclear-code-quality-review michael-denyer/pstack-claude  843f044e93e711ab78a4dbbf617570ca0873f676  plugins/pstack/skills/thermo-nuclear-code-quality-review,LICENSE-thermos  MIT (Cursor)
-typescript-best-practices michael-denyer/pstack-claude  843f044e93e711ab78a4dbbf617570ca0873f676  plugins/pstack/skills/typescript-best-practices  MIT
-principle-type-system-discipline michael-denyer/pstack-claude  843f044e93e711ab78a4dbbf617570ca0873f676  plugins/pstack/skills/principle-type-system-discipline  MIT
-principle-boundary-discipline michael-denyer/pstack-claude  843f044e93e711ab78a4dbbf617570ca0873f676  plugins/pstack/skills/principle-boundary-discipline  MIT
-principle-test-behavior-not-implementation michael-denyer/pstack-claude  843f044e93e711ab78a4dbbf617570ca0873f676  plugins/pstack/skills/principle-test-behavior-not-implementation  MIT
-principle-subtract-before-you-add michael-denyer/pstack-claude  843f044e93e711ab78a4dbbf617570ca0873f676  plugins/pstack/skills/principle-subtract-before-you-add  MIT
-principle-migrate-callers-then-delete-legacy-apis michael-denyer/pstack-claude  843f044e93e711ab78a4dbbf617570ca0873f676  plugins/pstack/skills/principle-migrate-callers-then-delete-legacy-apis  MIT
-principle-prove-it-works michael-denyer/pstack-claude  843f044e93e711ab78a4dbbf617570ca0873f676  plugins/pstack/skills/principle-prove-it-works  MIT
-maintain-formal-verification-skill michael-denyer/pstack-claude  843f044e93e711ab78a4dbbf617570ca0873f676  plugins/pstack/skills/maintain-formal-verification-skill  MIT
-create-verification-skill michael-denyer/pstack-claude  843f044e93e711ab78a4dbbf617570ca0873f676  plugins/pstack/skills/create-verification-skill  MIT
-create-formal-verification-skill michael-denyer/pstack-claude  843f044e93e711ab78a4dbbf617570ca0873f676  plugins/pstack/skills/create-formal-verification-skill  MIT
 effect-ts         Effect-TS/skills              155c50c911f9c99c294ef8a4461981c5bbe6453e  skills/effect-ts                  MIT
 find-skills       vercel-labs/skills            aa68c188ed117887708f51c7cc051a837e2f955f  skills/find-skills                MIT
 shipping-and-launch addyosmani/agent-skills     57d90c8b288b6d87787e6451f24af6e095ef4488  skills/shipping-and-launch        MIT
@@ -46,3 +34,75 @@ security-and-hardening addyosmani/agent-skills  57d90c8b288b6d87787e6451f24af6e0
 electron-best-practices jwynia/agent-skills     e02ec7e226a6e4f8419fd3b88a1d8e472d421b32  skills/tech/development/tooling/electron-best-practices  MIT (in SKILL.md frontmatter; repo has no LICENSE file)
 flutter-build-responsive-layout flutter/skills  0ffe36981289c0c551426036efe4b0c72cd8717d  skills/flutter-build-responsive-layout  BSD-3-Clause
 flutter-add-integration-test flutter/skills     0ffe36981289c0c551426036efe4b0c72cd8717d  skills/flutter-add-integration-test     BSD-3-Clause
+# pstack, whole stack at one commit. correct and no-comments are left out: ours are adapted (see NOTICE). The agents/ lines go to .claude/agents/.
+architect michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/architect MIT
+arena michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/arena MIT
+automate-me michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/automate-me MIT
+babysit michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/babysit MIT
+benchmark-checklist michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/benchmark-checklist MIT
+blast-radius michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/blast-radius MIT
+bro michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/bro MIT
+create-formal-verification-skill michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/create-formal-verification-skill MIT
+create-verification-skill michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/create-verification-skill MIT
+deslop michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/deslop,LICENSE-cursor-team-kit MIT (Cursor)
+figure-it-out michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/figure-it-out MIT
+fix-ci michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/fix-ci,LICENSE-cursor-team-kit MIT (Cursor)
+fix-merge-conflicts michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/fix-merge-conflicts,LICENSE-cursor-team-kit MIT (Cursor)
+get-pr-comments michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/get-pr-comments,LICENSE-cursor-team-kit MIT (Cursor)
+how michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/how MIT
+in-your-own-words michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/in-your-own-words MIT
+interrogate michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/interrogate MIT
+ketchup michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/ketchup MIT
+ketchup-video michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/ketchup-video MIT
+maintain-formal-verification-skill michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/maintain-formal-verification-skill MIT
+maintain-verification-skill michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/maintain-verification-skill MIT
+make-pr-easy-to-review michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/make-pr-easy-to-review,LICENSE-cursor-team-kit MIT (Cursor)
+no-prose michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/no-prose MIT
+poteto-help michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/poteto-help MIT
+poteto-mode michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/poteto-mode MIT
+principle-attack-the-premise michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/principle-attack-the-premise MIT
+principle-boundary-discipline michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/principle-boundary-discipline MIT
+principle-build-the-lever michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/principle-build-the-lever MIT
+principle-encode-lessons-in-structure michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/principle-encode-lessons-in-structure MIT
+principle-exhaust-the-design-space michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/principle-exhaust-the-design-space MIT
+principle-experience-first michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/principle-experience-first MIT
+principle-explain-the-number michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/principle-explain-the-number MIT
+principle-fix-root-causes michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/principle-fix-root-causes MIT
+principle-foundational-thinking michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/principle-foundational-thinking MIT
+principle-guard-the-context-window michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/principle-guard-the-context-window MIT
+principle-laziness-protocol michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/principle-laziness-protocol MIT
+principle-make-operations-idempotent michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/principle-make-operations-idempotent MIT
+principle-migrate-callers-then-delete-legacy-apis michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/principle-migrate-callers-then-delete-legacy-apis MIT
+principle-minimize-reader-load michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/principle-minimize-reader-load MIT
+principle-model-the-domain michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/principle-model-the-domain MIT
+principle-never-block-on-the-human michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/principle-never-block-on-the-human MIT
+principle-outcome-oriented-execution michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/principle-outcome-oriented-execution MIT
+principle-prove-it-works michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/principle-prove-it-works MIT
+principle-redesign-from-first-principles michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/principle-redesign-from-first-principles MIT
+principle-separate-before-serializing-shared-state michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/principle-separate-before-serializing-shared-state MIT
+principle-sequence-verifiable-units michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/principle-sequence-verifiable-units MIT
+principle-subtract-before-you-add michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/principle-subtract-before-you-add MIT
+principle-test-behavior-not-implementation michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/principle-test-behavior-not-implementation MIT
+principle-type-system-discipline michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/principle-type-system-discipline MIT
+recall michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/recall MIT
+reflect michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/reflect MIT
+reframe michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/reframe MIT
+setup-pstack michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/setup-pstack MIT
+sharpen michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/sharpen MIT
+show-me-your-work michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/show-me-your-work MIT
+statechart michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/statechart^scripts/test MIT
+swarm michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/swarm MIT
+tdd michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/tdd MIT
+teach michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/teach MIT
+technical-writing michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/technical-writing MIT
+thermo-nuclear-code-quality-review michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/thermo-nuclear-code-quality-review,LICENSE-thermos MIT (Cursor)
+thermo-nuclear-review michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/thermo-nuclear-review,LICENSE-thermos MIT (Cursor)
+thermos michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/thermos,LICENSE-thermos MIT (Cursor)
+typescript-best-practices michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/typescript-best-practices MIT
+unslop michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/unslop MIT
+what-did-i-get-done michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/what-did-i-get-done,LICENSE-cursor-team-kit MIT (Cursor)
+why michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/skills/why MIT
+agents/comment-sicko michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/agents/comment-sicko.md MIT
+agents/poteto-agent michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/agents/poteto-agent.md MIT
+agents/thermo-nuclear-code-quality-review-subagent michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/agents/thermo-nuclear-code-quality-review-subagent.md MIT
+agents/thermo-nuclear-review-subagent michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/agents/thermo-nuclear-review-subagent.md MIT
