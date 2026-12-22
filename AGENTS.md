@@ -49,6 +49,7 @@ History: the custom factory is at the tag `archive/v1-custom-factory`; the Orca 
 (cd .claude/skills/humanizer/scripts && python3 -m unittest test_add_pair)   # when humanizer's script changes
 (cd .claude/skills/owner-request/scripts && python3 -m unittest test_requests)   # when its script changes
 bash -n templates/*.sh scripts/*.sh .claude/skills/visual-review/scripts/*.sh   # when a shell script changes
+(cd .claude/skills/visual-review/scripts && python3 -m unittest test_github_page)   # when github_page.py changes (needs Pillow)
 scripts/sync-skills.sh <name> && git diff --stat           # after bumping a commit in skills.lock
 ```
 
