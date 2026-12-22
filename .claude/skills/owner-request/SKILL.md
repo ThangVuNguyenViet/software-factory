@@ -27,7 +27,7 @@ Triage in the same step: find the thread that owns the topic, or start one, and 
 
 The owner does not want to be grilled. Grill yourself, decide, and hand back the decisions already made.
 
-1. **Research** what the request turns on: the current state of the art (primary docs, papers, release notes, with dates) and how 3 to 5 strong peers do it (`peer-survey`). Match the depth to the request: a contained fix needs only a look at how the repo already does it. Read project memory and the repo's decision records first, so nothing settled is reopened.
+1. **Research** what the request turns on: the current state of the art (primary docs, papers, release notes, with dates) and how 3 to 5 strong peers do it (`peer-survey`). For each peer, note what you take from it and what you leave. Match the depth to the request: a routine fix needs only a look at how the repo already does it. Read project memory and the repo's decision records first, so nothing settled is reopened.
 2. **Grill the plan.** List every choice the owner would be asked about: scope, behaviour, wording, data, cost, what happens when it fails. For each, name the real options, the strongest case against your pick, and what would prove it wrong. A choice you can settle by running something, run. Use `interrogate` on a contested design that is costly to undo.
 3. **Decide** and record it before building:
 
@@ -35,7 +35,14 @@ The owner does not want to be grilled. Grill yourself, decide, and hand back the
 python3 $S decide <owner/repo>#<n> decisions.md
 ```
 
-One line each, most important first: `- <decision>, because <reason and source>. Not <the option you dropped>: <why>.` A contained fix has one line. Record again when a decision changes. `prove` refuses a request with no decisions on record.
+One line each, most important first: `- <decision>, because <reason and source>. Not <the option you dropped>: <why>.` A contained fix has one line. In the same file, name the peers, one line each:
+
+```
+P1: Linear https://linear.app/docs/triage: took the single inbox. Left the rotation, because one person triages.
+P2: GitHub Projects https://docs.github.com/en/issues/planning-and-tracking-with-projects: took nothing, because issues already hold the state.
+```
+
+The link opens the page or product you looked at, not a search. A routine fix has the line `No peers: <why none was needed>` instead; a new screen, flow, product, plan or design always has peers. Record again when a decision changes. `prove` refuses a request with no decisions or no peers on record.
 
 Ask the owner only for what is theirs: money, a credential, a step that cannot be undone, or a contradiction in what they asked. One question, with your recommendation.
 

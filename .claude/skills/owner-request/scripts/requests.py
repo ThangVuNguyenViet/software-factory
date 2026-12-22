@@ -3,7 +3,8 @@
 
   requests.py add batch.json        record a batch: [{"repo","title","words","done_when":[...], "message"?, "reading"?, "thread"?, "thread_title"?}]
   requests.py own repo#12 --thread <link> --title "<thread title>" [--force]
-  requests.py decide repo#12 decisions.md   what was decided, one `- decision, because reason` per line; replaces the link to an earlier list
+  requests.py decide repo#12 decisions.md   what was decided, one `- decision, because reason` per line, and the peers studied, one
+                                     `P1: <peer> <link>: took <what>` per line (or `No peers: <reason>`); replaces the link to an earlier list
   requests.py prove repo#12 proof.md   proof.md has one line per "Done when" item: `D1: <evidence>`
   requests.py reopen repo#12 --missed "<what the owner found missing>" [--missed ...]
   requests.py list [--days 7]       what has no owner, what is open, what closed without proof, what is proven
@@ -18,6 +19,9 @@ NO_OWNER = "**Owner:** nobody yet"
 ITEM = re.compile(r"^- \[( |x)\] (D\d+): (.+)$", re.M)
 CHECKBOX = re.compile(r"^\s*[-*+] \[.\].*$", re.M)
 DECIDED_LINE = re.compile(r"^\*\*Decided:\*\* .*\n\n", re.M)
+PEERS_NOTED = re.compile(r"^\*\*Decided:\*\* .*\((\d+ peers? studied|no peers needed)\)$", re.M)
+PEER = re.compile(r"^P\d+: .*https?://\S+.*\btook\b.+$", re.M | re.I)
+NO_PEERS = re.compile(r"^No peers: \S.+$", re.M)
 PROOF_LINE = re.compile(r"^\*\*Proof:\*\* .*\n\n", re.M)
 EVIDENCE = re.compile(r"https?://|`[^`]+`|/mnt/project-files/")
 NEGATIVE = re.compile(r"\b(not (yet )?(verified|proven|run|tested|checked|done)|unverified|unproven|untested|blocked|could ?n[o']t|cannot|can't)\b", re.I)
@@ -170,9 +174,14 @@ def decide(args):
     lines = re.findall(r"^- .+$", text, re.M)
     if not lines or not all(re.search(r"\bbecause\b", line, re.I) for line in lines):
         raise Refused("nothing written: each decision is one line, `- <decision>, because <reason>`")
+    listed = re.findall(r"^P\d+:.*$", text, re.M)
+    peers = PEER.findall(text)
+    if len(peers) != len(listed) or bool(peers) == bool(NO_PEERS.search(text)):
+        raise Refused("nothing written: name the peers studied, one per line, `P1: <peer> <link>: took <what>` (`took nothing, because <reason>` counts), or for a routine fix one line `No peers: <reason>`")
+    noted = f"{len(peers)} peer{'s' if len(peers) > 1 else ''} studied" if peers else "no peers needed"
     bare = before_done_when(DECIDED_LINE.sub("", before), "**Decided:** link")
     comment = gh(f"{path}/comments", "POST", body=f"## Decided\n\n{text}{FOOTER}")
-    save(path, before, body=bare.replace("**Decided:** link", f"**Decided:** {comment['html_url']}", 1))
+    save(path, before, body=bare.replace("**Decided:** link", f"**Decided:** {comment['html_url']} ({noted})", 1))
     print(f"decisions recorded: {comment['html_url']}")
 
 
@@ -198,6 +207,8 @@ def prove(args):
         raise Refused(f"{args.ref} is already proven; `reopen` it first")
     if not DECIDED_LINE.search(before):
         raise Refused(f"{args.ref} has no decisions on record: run `decide` first")
+    if not PEERS_NOTED.search(before):
+        raise Refused(f"{args.ref} does not say which peers were studied: run `decide` again with the peers")
     items = items_of(args.ref, before)
     proof = pathlib.Path(args.proof).read_text().strip()
     given = dict(re.findall(r"^(D\d+): *(.+)$", proof, re.M))

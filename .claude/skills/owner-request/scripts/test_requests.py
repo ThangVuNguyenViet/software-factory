@@ -50,7 +50,7 @@ class RequestsTest(unittest.TestCase):
     def add(self, *asks):
         rq.add(types.SimpleNamespace(batch=self.file(json.dumps(asks))))
 
-    def decide(self, text="- Fix it in place, because one caller uses it"):
+    def decide(self, text="- Fix it in place, because one caller uses it\nNo peers: routine fix"):
         rq.decide(types.SimpleNamespace(ref=f"{REPO}#1", decisions=self.file(text)))
 
     def prove(self, text):
@@ -109,9 +109,27 @@ class RequestsTest(unittest.TestCase):
         with self.assertRaises(rq.Refused):
             self.decide("- Fix it in place")
         self.decide()
-        self.decide("- Rewrite it, because two callers need it")
+        self.decide("- Rewrite it, because two callers need it\nNo peers: routine fix")
         self.assertEqual(1, self.gh.issues[0]["body"].count("**Decided:**"))
         self.prove("D1: https://x\nD2: https://x")
+
+    def test_needs_the_peers_studied_or_why_none(self):
+        self.add(ASK)
+        why = "- One inbox, because it is where people look\n"
+        for missing in ("", "P1: Linear, took the inbox", "P1: Linear https://x", "No peers:", "P1: A https://x: took a\nP2: B", "P1: A https://x: took a\nNo peers: small"):
+            with self.assertRaisesRegex(rq.Refused, "peers"):
+                self.decide(why + missing)
+        self.assertEqual([], self.gh.comments)
+        self.decide(why + "P1: Linear https://x: took the inbox\nP2: Height https://y: took nothing, because it needs a team")
+        self.assertIn("(2 peers studied)", self.gh.issues[0]["body"])
+        self.prove("D1: https://x\nD2: https://x")
+
+    def test_decisions_recorded_before_the_peers_rule_do_not_close(self):
+        self.add(ASK)
+        self.decide()
+        self.gh.issues[0]["body"] = self.gh.issues[0]["body"].replace(" (no peers needed)", "")
+        with self.assertRaisesRegex(rq.Refused, "peers"):
+            self.prove("D1: https://x\nD2: https://x")
 
     def test_an_owner_is_not_replaced_silently(self):
         self.add(ASK)
