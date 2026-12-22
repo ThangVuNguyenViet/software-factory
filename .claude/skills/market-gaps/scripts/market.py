@@ -77,14 +77,18 @@ def appstore(app, country="us"):
 
 def shopify(slug):
     """One- to three-star reviews of a Shopify app."""
+    found = False
     for stars in (1, 2, 3):
         url = f"https://apps.shopify.com/{slug}/reviews?ratings%5B%5D={stars}&sort_by=newest"
         for block in re.split(r"data-merchant-review(?!-)", get(url))[1:]:
             t = clean(block.split("data-merchant-review-reply")[0].split(">", 1)[1].rsplit("<", 1)[0])
             d = re.search(r"([A-Z][a-z]+ \d{1,2}, \d{4})", t)
             if d:
+                found = True
                 yield dict(source="review", place=f"Shopify: {slug}", stars=stars, text=t[d.end():][:900].strip(), title="",
                            date=datetime.strptime(d[1], "%B %d, %Y").date().isoformat(), link=url)
+    if not found:
+        raise RuntimeError("no low-star review read: none exist, or the page changed")
 
 
 def suggest(phrase, site="", country="us", lang="en"):
@@ -113,7 +117,7 @@ def search(query):
 def rank(domain):
     """Tranco popularity rank, latest and 30 days back. No entry means outside the top million."""
     ranks = js(f"https://tranco-list.eu/api/ranks/domain/{domain}")["ranks"]
-    yield dict(source="rank", place="Tranco", date=ranks[0]["date"] if ranks else "", title=domain, link=f"https://tranco-list.eu/query",
+    yield dict(source="rank", place="Tranco", date=ranks[0]["date"] if ranks else "", title=domain, link="https://tranco-list.eu/query",
                text=f"{ranks[0]['rank']} now, {ranks[-1]['rank']} on {ranks[-1]['date']}" if ranks else "outside the top million")
 
 
@@ -124,18 +128,25 @@ def collect(spec, out):
     """spec: {"freelance": ["bid proposal"], "appstore": [["Name", "vn"]], ...}; a list item is one call's arguments."""
     os.makedirs(out, exist_ok=True)
     jobs = [(n, a if isinstance(a, list) else [a]) for n, calls in json.load(open(spec)).items() for a in calls]
+    unknown = {n for n, _ in jobs} - SOURCES.keys()
+    if unknown:
+        sys.exit(f"no source called {', '.join(sorted(unknown))}; there are {', '.join(SOURCES)}")
 
     def run(job):
         name, args = job
+        best, err = [], ""
         for wait in (0, 65):
             time.sleep(wait)
+            got = []
             try:
-                return job, list(SOURCES[name](*args)), ""
-            except Exception as e:
-                err = f"{type(e).__name__} {e}"
+                for r in SOURCES[name](*args):
+                    got.append(r)
+                return job, got, ""
+            except Exception as e:  # keep the pages read before the failure
+                best, err = max(best, got, key=len), f"{type(e).__name__} {e}"
                 if "HTTP Error 4" in err and "429" not in err:
                     break
-        return job, [], err
+        return job, best, err
 
     seen, rows, log = set(), [], []
     with ThreadPoolExecutor(5) as pool:
@@ -154,36 +165,68 @@ def collect(spec, out):
     print("\n".join(log))
 
 
-def score(path):
-    """Evidence rows: market, mark, kind, place, date, who, link, note.
+MARKS = {"pain", "pay", "gap", "blocker", "searched", "reach", "visitor", "signup", "call", "call-no", "paid"}
 
-    mark: pain | pay | gap | blocker | reach | signup | visitor | call | paid.  who: person | seller | unclear.
-    For gap rows, place is the rival. signup and visitor rows carry the count in note.
-    """
+
+def read(path):
+    """Evidence rows, cleaned. Every bad row is named and nothing is scored until all are right."""
+    rows, bad = [], []
+    for i, r in enumerate(csv.DictReader(open(path, encoding="utf-8-sig")), 2):
+        r = {k: (v or "").strip() for k, v in r.items() if k}
+        r["mark"], r["who"], r["kind"] = r["mark"].lower(), r["who"].lower(), r["kind"].lower()
+        if r["mark"] not in MARKS:
+            bad.append(f"line {i}: mark '{r['mark']}' is not one of {', '.join(sorted(MARKS))}")
+        if r["who"] not in ("person", "seller"):
+            bad.append(f"line {i}: who '{r['who']}' must be person or seller")
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", r["date"]):
+            bad.append(f"line {i}: date '{r['date']}' must be YYYY-MM-DD")
+        if not r["market"] or not r["place"]:
+            bad.append(f"line {i}: market and place are needed")
+        if r["mark"] in ("visitor", "signup") and not re.match(r"\d+( |$)", r["note"]):
+            bad.append(f"line {i}: the note of a {r['mark']} row starts with the count, as in '120 from one group'")
+        rows.append(r)
+    if bad:
+        sys.exit("\n".join(bad))
+    return rows
+
+
+def score(path):
+    """Apply the pass marks in SKILL.md to tagged rows and print a verdict per market."""
     markets = defaultdict(list)
-    for r in csv.DictReader(open(path)):
+    for r in read(path):
         markets[r["market"]].append(r)
     fresh = (datetime.now(timezone.utc) - timedelta(days=548)).date().isoformat()
     for name, rows in markets.items():
-        uniq = lambda m: list({(r["link"], r["note"]): r for r in rows if r["mark"] == m and r["who"] != "seller"}.values())
-        pain, pay, gap = uniq("pain"), uniq("pay"), uniq("gap")
-        people = [r for r in pain if r["who"] == "person" and r["date"] >= fresh]
+        def pick(mark):  # one row per person: the same post tagged twice is one; reviews sharing a page differ by date
+            return list({(r["link"], r["place"], r["date"]): r for r in rows
+                         if r["mark"] == mark and r["who"] == "person" and r["date"] >= fresh}.values())
         total = lambda m: sum(int(r["note"].split()[0]) for r in rows if r["mark"] == m)
         n = lambda rs, k: len({r[k] for r in rs})
-        blockers = [r for r in rows if r["mark"] == "blocker"]
-        calls, paid = len(uniq("call")), len(uniq("paid"))
+        pain, pay, gap, reach = map(pick, ("pain", "pay", "gap", "reach"))
+        calls, no, paid = (len(pick(m)) for m in ("call", "call-no", "paid"))
+        blockers = [r["place"] for r in rows if r["mark"] == "blocker"]
+        searched = any(r["mark"] == "searched" for r in rows)
+        visitors, signups = total("visitor"), total("signup")
         marks = {
-            "pain": (len(people) >= 5 and n(people, "place") >= 3 and n(people, "kind") >= 2,
-                     f"{len(people)} people in 18 months, {n(people, 'place')} places, {n(people, 'kind')} kinds of source"),
+            "pain": (len(pain) >= 5 and n(pain, "place") >= 3 and n(pain, "kind") >= 2,
+                     f"{len(pain)} people, {n(pain, 'place')} places, {n(pain, 'kind')} kinds of source"),
             "pay": (len(pay) >= 3 and n(pay, "kind") >= 2, f"{len(pay)} proofs of spending, {n(pay, 'kind')} kinds"),
-            "gap": (len(gap) >= 5 and n(gap, "place") >= 2 and not blockers,
-                    f"{len(gap)} complaints about {n(gap, 'place')} rivals, {len(blockers)} blockers"),
-            "reach": (n(uniq("reach"), "place") >= 2, f"{n(uniq('reach'), 'place')} open ways to reach buyers"),
-            "real people": (paid >= 3 or (calls >= 5 and total("visitor") >= 100 and total("signup") * 10 >= total("visitor")),
-                            f"{total('visitor')} visitors, {total('signup')} sign-ups, {calls} calls, {paid} paid"),
+            "gap": (len(gap) >= 5 and n(gap, "place") >= 2 and searched and not blockers,
+                    f"{len(gap)} complaints about {n(gap, 'place')} rivals; free rivals doing the whole job: "
+                    + (", ".join(blockers) or ("none found" if searched else "NOT SEARCHED"))),
+            "reach": (n(reach, "place") >= 2, f"{n(reach, 'place')} open ways to reach buyers"),
+            "real people": (paid >= 3 or (calls >= 5 and calls > no and visitors >= 100 and signups * 10 >= visitors),
+                            f"{visitors} visitors, {signups} sign-ups, {calls} calls with the problem, {no} without, {paid} paid"),
         }
         ok = {k: v[0] for k, v in marks.items()}
-        verdict = ("DROP" if blockers or not (ok["pain"] and ok["pay"]) else "BUILD" if all(ok.values()) else "TEST FURTHER")
+        if paid >= 3 and ok["reach"]:
+            verdict = "BUILD (people paid)"
+        elif blockers:
+            verdict = "DROP (a free rival does the job)"
+        elif not (ok["pain"] and ok["pay"]):
+            verdict = "DROP (" + " and ".join(k for k in ("pain", "pay") if not ok[k]) + " not shown)"
+        else:
+            verdict = "BUILD" if all(ok.values()) else "TEST FURTHER"
         print(f"\n{name}: {verdict}")
         for k, (passed, why) in marks.items():
             print(f"  {'pass' if passed else 'FAIL'}  {k:12} {why}")
