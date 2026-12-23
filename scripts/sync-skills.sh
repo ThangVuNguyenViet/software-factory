@@ -6,6 +6,7 @@
 # An agents/<name> entry is one agent file, copied to .claude/agents/<name>.md.
 # Marketing skills go to launch-skills/<name>/, which no session loads by itself; app-playbook sends launch work there.
 # ui-diff and projections get disable-model-invocation, so they cost no context until visual-review or the owner asks for them.
+# pr, diagnosing-bugs and wizard (mattpocock) get it too: left alone they would step into every pull request and bug fix, which our own steps cover.
 # pstack names its agents pstack:<name>, which only exists when it is installed as a plugin; the copy uses the plain name.
 #   scripts/sync-skills.sh            # every entry
 #   scripts/sync-skills.sh ui-diff    # one entry
@@ -45,7 +46,7 @@ grep -v '^#' "$root/skills.lock" | while read -r name repo commit path license; 
   for extra in ${extras//,/ }; do mkdir -p "$dest/$(dirname "$extra")"; cp "$src/$extra" "$dest/$extra"; done
   for f in LICENSE LICENSE.md LICENSE.txt NOTICE.md; do [ -f "$src/$f" ] && [ ! -f "$dest/$f" ] && cp "$src/$f" "$dest/$f"; done
   [ "$repo" != michael-denyer/pstack-claude ] || plain_agent_names "$dest"
-  [ "$name" != ui-diff ] || on_request_only "$dest/SKILL.md"
+  case "$name" in ui-diff|pr|diagnosing-bugs|wizard) on_request_only "$dest/SKILL.md";; esac
   printf '%s %s %s\n' "$repo" "$(git -C "$src" rev-parse HEAD)" "$path" > "$dest/UPSTREAM"
   echo "synced $name ($license) from $repo@${commit:0:7}"
 done
