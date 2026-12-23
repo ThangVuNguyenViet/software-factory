@@ -1,4 +1,4 @@
-# Build, verify, review
+# Build, check, use, review
 
 ## Build
 
@@ -11,20 +11,21 @@
 - Database changes expand then contract: no drop, rename or new NOT NULL column in one step (run as its own step, see [ship](ship-and-observe.md#ship)).
 - Push over polling: wake on the event; keep a timed check only for retries and what a restart left behind.
 - UI: one owner screen per concept; check the whole screen flow still has no dead ends when a screen is added.
-- Commit only after reading each check's exit code; never pipe a check into `tail` and chain the commit behind it.
+- Merge main, run the checks, commit, push and open the pull request as separate steps, each one's result read. Before merging, `git diff --stat origin/main...HEAD` shows what you expect; name the head commit in the merge (`--match-head-commit`, or `sha` in the API); read "merged" back.
+- Read the open pull requests and fetch main before building and again before pushing: with several threads, somebody may have done it.
 
 ## Verify
 
-Run the checks for what the diff reaches, in this order of cost:
+Checks keep old faults away. They never show that something works for a person. Run what the diff reaches, in this order of cost:
 
 1. Lint of changed files only (new findings fail; old ones are counted, never re-suppressed wholesale).
 2. Typecheck and the tests the change reaches (`vitest --changed`, `flutter test` of touched packages).
 3. Migration check (expand then contract).
-4. The user flow, driven end to end on a throwaway database with recorded model calls, no network.
-5. Screens at desktop (1440), tablet (820) and phone (375) width; look at the screenshots before calling it done.
+4. One short smoke run: the app opens and its main screens load.
 
 Test rules that held up:
 
+- No new test is a normal result. Keep one for money, private data, security, lost work, or a likely fault nothing else would catch.
 - Test at the cheapest layer that can catch the bug; assert what users observe, not copy, prompts or constants
   (`principle-test-behavior-not-implementation`).
 - Tests that assert a time budget under 10 s are tagged `perf` and run alone in a slow tier; hang guards may stay in the fast tier.
@@ -34,6 +35,20 @@ Test rules that held up:
   replay tests on a real database.
 - A failure that is red on main too is not this change's: say so in the PR and move on.
 
+## Use it
+
+An agent that did not build it opens the app from the commit that ships and is the person it is for.
+
+- It is told who it is and what it wants, not where to press. By hand, with real AI; test accounts where a message goes out.
+- It looks at the screen at full size each time it changes, before the next press. Text read from the page helps it press; it is not looking.
+- It also tries empty, slow, failed, closed halfway, the way back (undo, an old button), and a narrow window.
+- A real person who has never seen the app counts for more than any agent. Get one as early as you can.
+
+The report, one line per goal: who and what for, reached or not, **the picture opened that shows it**, and what looked odd. "Nothing odd" is a claim too. It ends with how many pictures were opened, what was made up
+(a stand-in, a replayed answer) and what was not tried. The one who passes it on opens every picture, then repeats one goal of their own choosing in the app. If it differs, the report is void.
+
+Keep what `create-verification-skill` makes for opening, health check, pressing, evidence and cleanup, and leave out any script that says a feature works. The run gets the goal only; the map's steps are for getting unstuck, and the report says when they were used.
+
 ## Review
 
 - Non-trivial work gets a fresh read-only reviewer with none of the build history, given the diff and the check output.
@@ -42,4 +57,5 @@ Test rules that held up:
   cannot spread.
 - Unsure what a small diff breaks elsewhere: `blast-radius`. Input handling, auth, secrets, new dependencies:
   `security-and-hardening`.
+- For an action that cannot be undone, list every way into it: undo, retry, restart, an old button, two at once.
 - Real pictures of what changed go in the reply. `visual-review` builds a full page only when the owner asks for one.

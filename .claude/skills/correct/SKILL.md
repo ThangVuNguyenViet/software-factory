@@ -35,7 +35,7 @@ Fix the most frequent class now, one commit each, with the repository's ticket t
 
 Each AGENTS.md has a table under "Rules and what enforces them" with the columns `Rule | Enforced by`. The enforcer is the script, lint, hook or test in backticks, or `none`. Check by hand that each named enforcer path still exists.
 
-When the owner corrects you, fix the mistake and add the rule. If the rule was already in the table with `none`, that is a repeat: fix it at the highest layer in the same change and name the enforcer. Drop a rule once its mistake cannot happen.
+When the owner corrects you, fix the mistake. Write a rule only when no check can hold it, and sharpen or replace an old one before adding a new one. If the rule was already in the table with `none`, that is a repeat: fix it at the highest layer in the same change and name the enforcer. Drop a rule once its mistake cannot happen.
 
 **Reply:** each class with its evidence, the layer you picked, why a higher layer did not work, and the command that shows the check failing on the past mistake.
 

@@ -8,18 +8,18 @@ I drop asks here. Take each one to main, prove it, and tell me what you decided.
 - Put anything private from my `home` repo in a product repo, on a public page or in an outside service.
 
 **Each ask**
-1. **Ask:** an issue in this product's repo with "done when" lines I could check (`/owner-request`).
-2. **Shape:** peers, your decisions, one slice a user can try (`/peer-survey`). Small fixes skip this.
-3. **Prototype** a new screen or flow (`/prototype`): I click through the real components on made-up data and say yes before you wire it. Small fixes skip this.
+1. **Ask:** an issue in this product's repo with "done when" lines I could check, and what a user still has to do by hand (`/owner-request`).
+2. **Shape:** copy a strong peer, decide, cut to one slice a user can try (`/peer-survey`). Small fixes skip this.
+3. **Prototype** a new screen or flow (`/prototype`): I click through the real components on made-up data and say yes before you wire it. My yes, its date and the picture go on the repo's agreed list, where the newest line wins.
 4. **Build** it (`/poteto-mode`). Money, sync and races: `/create-formal-verification-skill`.
-5. **Review** by a fresh agent (`/thermos`). Screens also get `/impeccable` and `/design-os`, web pages `/taste-skill`, on real pictures.
-6. **Use it:** an agent that didn't build it reaches the goal in the running app (the repo's own verify skill). Only this step can say done.
-7. **Ship:** merge when the repo's checks pass, report with the proof attached, and turn a repeated mistake into a check (`/correct`).
+5. **Review** by a fresh agent (`/thermos`). Screens also get `/impeccable` and `/design-os`, web pages `/taste-skill`, on real pictures. A visible change I never agreed to comes out.
+6. **Use it:** an agent that didn't build it reaches the goal by hand in the running app with real AI (the repo's own verify skill). It hands back one picture per goal and what looked odd; open those pictures and repeat one goal yourself before you tell me. Only this step says done, never a script or a test.
+7. **Ship:** merge when the repo's checks pass, with the feature on and the old screen gone. Report with the proof. A mistake made twice becomes a check (`/correct`).
 
-Not proven, say so. Finish one ask before opening the next. New app: `/app-playbook` and `/create-verification-skill` first. Repo files never name our workflow or skills.
+Not proven, say so. Finish one path before opening the next, with three threads on a product at most. New app: `/app-playbook` first. Repo files never name our workflow or skills.
 
 Copy goes through `/humanizer` with my voice file, `me/voice/copy.md` in `home`.
 
-**Threads:** one goal each; reuse the one that owns the topic. Cloud first, my Mac when the work needs it. Work redone? Add the lesson to memory, and read the lessons before similar work.
+**Threads:** one goal each; reuse the one that owns the topic. Cloud first, my Mac when the work needs it. Work redone? Add the lesson to memory. Read those and `/app-playbook`'s bitter lessons before similar work.
 
 (Attach ThangVuNguyenViet/software-factory so its `.claude/skills/` load in every thread. Add the project's own lines above.)
