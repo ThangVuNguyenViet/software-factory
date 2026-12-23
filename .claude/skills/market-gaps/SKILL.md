@@ -30,10 +30,11 @@ Commands run from this skill's folder.
    {"freelance": ["bank reconciliation"], "appstore": ["Dext"], "shopify": ["stock-sync"],
     "search": ["site:reddit.com bookkeeper chasing clients receipts"], "suggest": ["bookkeeping software for"], "rank": ["dext.com"]}
    ```
-3. **Read and tag.** Open every post before counting it: search extracts are cut and often from sellers. Write one row per
-   piece of evidence to `evidence.csv`, in the columns below.
-4. **Look for the free rival.** Search "free <job> tool", the platforms the trade already uses, and the big AI assistants. Open
-   the rival's own pricing page and read what the free plan leaves out. Add a `searched` row even when nothing turns up;
+3. **Read and tag.** Open every post before counting it: search extracts are cut and often from sellers. `web-fetcher` agents
+   (Haiku) open them and quote what they say; you tag from the quotes, one row per piece of evidence in `evidence.csv`, in the
+   columns below.
+4. **Look for the free rival.** Search "free <job> tool", the platforms the trade already uses, and the big AI assistants. Have
+   `web-fetcher` open the rival's own pricing page and quote what the free plan leaves out. Add a `searched` row even when nothing turns up;
    without one the gap cannot pass.
 5. **Score**: `python3 scripts/market.py score evidence.csv`.
 6. **Hand the rows, not your conclusion, to a fresh reader.** Ask which rows are sellers, repeats or off the job, and

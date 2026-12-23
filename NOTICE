@@ -3,7 +3,7 @@ software-factory
 skills in .claude/skills/ (correct, no-comments) are adapted from skills in pstack
 (https://github.com/michael-denyer/pstack-claude, plugins/pstack/skills/ and agents/comment-sicko.md; correct at commit
 91ab921ab92d9ccfe503c93c3524410277f012e1, no-comments at 843f044e93e711ab78a4dbbf617570ca0873f676), used under the MIT License below.
-The other pstack skills, and the agents in .claude/agents/, are copies pinned in skills.lock; the only change is that the agents
+The other pstack skills, and the agents in .claude/agents/ except web-fetcher (our own), are copies pinned in skills.lock; the only change is that the agents
 lose their "pstack:" name prefix and poteto-agent looks for its skill in this pack first (plain_agent_names in scripts/sync-skills.sh). The agents are under the same license.
 
 MIT License below.

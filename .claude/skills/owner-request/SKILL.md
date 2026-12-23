@@ -27,7 +27,7 @@ Triage in the same step: find the thread that owns the topic, or start one, and 
 
 The owner does not want to be grilled. Grill yourself, decide, and hand back the decisions already made.
 
-1. **Research** what the request turns on: the current state of the art (primary docs, papers, release notes, with dates) and how 3 to 5 strong peers do it (`peer-survey`). For each peer, note what you take from it and what you leave. Match the depth to the request: a routine fix needs only a look at how the repo already does it. Read project memory and the repo's decision records first, so nothing settled is reopened.
+1. **Research** what the request turns on: the current state of the art (primary docs, papers, release notes, with dates) and how 3 to 5 strong peers do it (`peer-survey`). `web-fetcher` agents (Haiku) read the pages; you decide from their extracts. For each peer, note what you take from it and what you leave. Match the depth to the request: a routine fix needs only a look at how the repo already does it. Read project memory and the repo's decision records first, so nothing settled is reopened.
 2. **Grill the plan.** List every choice the owner would be asked about: scope, behaviour, wording, data, cost, what happens when it fails. For each, name the real options, the strongest case against your pick, and what would prove it wrong. A choice you can settle by running something, run. Use `interrogate` on a contested design that is costly to undo.
 3. **Decide** and record it before building:
 

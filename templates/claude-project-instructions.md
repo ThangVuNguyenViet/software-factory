@@ -9,7 +9,7 @@ I drop asks here. Take each one to main, prove it, and tell me what you decided.
 
 **Each ask**
 1. **Ask:** an issue in this product's repo with "done when" lines I could check, and what a user still has to do by hand (`/owner-request`).
-2. **Shape:** copy a strong peer, decide, cut to one slice a user can try (`/peer-survey`). Small fixes skip this.
+2. **Shape:** copy a strong peer (Haiku `web-fetcher` agents read the web, you decide from their extracts), decide, cut to one slice a user can try (`/peer-survey`). Small fixes skip this.
 3. **Prototype** a new screen or flow (`/prototype`): I click through the real components on made-up data and say yes before you wire it. My yes, its date and the picture go on the repo's agreed list, where the newest line wins.
 4. **Build** it (`/poteto-mode`). Money, sync and races: `/create-formal-verification-skill`.
 5. **Review** by a fresh agent (`/thermos`). Screens also get `/impeccable` and `/design-os`, web pages `/taste-skill`, on real pictures. A visible change I never agreed to comes out.

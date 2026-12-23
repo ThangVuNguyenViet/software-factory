@@ -7,7 +7,7 @@ The owner's skill pack, templates and stack defaults. No orchestrator, daemon or
 | --- | --- |
 | `.claude/skills/<name>/` | The skills. Upstream ones are pinned copies (`skills.lock`, each folder's `UPSTREAM` file); never edit them, re-sync instead. |
 | `launch-skills/<name>/` | The marketing skills. No session loads them by itself; for launch work read `launch-skills/<name>/SKILL.md`. Same pinning as above. |
-| `.claude/agents/` | pstack's agents, copied by the same script; a session with this repo attached loads them too. |
+| `.claude/agents/` | pstack's agents, copied by the same script, and our own `web-fetcher` (Haiku reads web pages and hands back quoted extracts). A session with this repo attached loads them; on the Mac `~/.claude/agents/` links to them. |
 | `skills.lock`, `scripts/sync-skills.sh` | Upstream repo, commit and path of each copied skill; the script re-copies them. |
 | `projections/<repo>/<id>/` | Projection definitions for each product repo, copied into the checkout's `.github/projections/` for a run and removed after (`--root` outside the product repo does not work). |
 | `contracts/<repo>/*.prose.md` | Standing promises about our own work on a product repo, each with what counts as kept and its proof. Say `prose run contracts/carehub/features-used.prose.md`. State goes in the folder the caller names, never in a repo. `scripts/features_changed.py` does the first one's comparing without a model. |
@@ -60,6 +60,7 @@ scripts/sync-skills.sh <name> && git diff --stat           # after bumping a com
 ```
 
 ## Rules
+- Research, in every repo: the main model decides, cheap ones read (owner, 23 Dec 2026). Send web searches and pages to `web-fetcher` agents, several at once, and work from their extracts; TinyFish and Parallel do the searching where a session has them. A skill that starts another kind of agent to read gets `model: haiku` on that call, because an agent with no model set runs on the main one. Without `web-fetcher`, a Haiku agent with the same brief does it. Open a page yourself only when a decision hangs on its exact wording or the reader could not open it, and say which.
 - Prefer an upstream skill to writing one. Own skills are markdown, except glue that saves every run tokens (owner, 16 Dec 2026): `visual-review/scripts/` and `templates/` wire upstream tools together and draw nothing themselves, except the interactive screen flow page in `projections/<repo>/screens/` (`flow_page.py`, owner asked for it 16 Dec 2026: no upstream tool shows real screenshots in a clickable flow inside an Artifact), and the screen atlas page (`visual-review/scripts/atlas.py`, owner asked 17 Dec 2026 for one kept-current page of every screen and detail state), `prototype/scripts/bundle.mjs` (owner asked 22 Dec 2026 for a prototype to click before wiring), and `market-gaps/scripts/market.py` (owner asked 22 Dec 2026 for a repeatable market check: it collects public rows and counts tagged ones, the reading stays with the agent). Lifecycle scripts live in `scripts/` and `templates/`.
 - Keep skills portable: no paths into one machine. A skill that needs a local-only tool says so in its `SKILL.md`.
 - No blocking hooks (`{"decision": "block"}`), no daemons, no polling loops. Safety checks are advisory.
