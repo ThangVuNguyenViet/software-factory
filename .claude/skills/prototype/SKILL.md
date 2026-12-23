@@ -21,8 +21,9 @@ prototype is the real screen on made-up data, so none of it is drawn twice.
    Fix what they find. Words go through `humanizer`.
 6. **Hand over a link.** Publish it as a private Claude artifact and click it through there first. Say in two lines what to
    try and what is still open.
-7. **Change it until the owner says yes.** Update the same link. Drop the versions that lost, code included.
-8. **Then build.** Replace the made-up data with the real source and leave the screen alone. Keep the made-up page: it is the
+7. **Change it until the owner says yes.** Update the same link. Drop the versions that lost, code included. Put the yes, its date and the
+   picture on the repo's agreed list.
+8. **Then build.** Replace the made-up data with the real source and leave the screen alone. It is finished when users see it and the old screen is gone. Keep the made-up page: it is the
    picture the finished screen is compared with.
 
 ## The link

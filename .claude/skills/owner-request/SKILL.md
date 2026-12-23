@@ -21,7 +21,7 @@ Each entry in `batch.json`: `repo` (the product it changes; a workflow ask goes 
 
 Triage in the same step: find the thread that owns the topic, or start one, and set it with `requests.py own`. If an open issue already covers the ask, give that issue number to the owner in `reading` and let both close together. A capability the owner names in passing is an ask too: check that it exists, and record it if it does not.
 
-`done_when` is the bar. Write what a user sees or can do ("a guest's songs are there after signing in"), not steps ("add a test"). Add the states that apply: empty, error, slow, offline, each language, phone width.
+`done_when` is the bar. Write what a user sees or can do ("a guest's songs are there after signing in"), not steps ("add a test"). Add the states that apply: empty, error, slow, offline, each language, phone width. Add one line for what the user still has to do by hand and why the product can't.
 
 ## 2. Research and decide
 
@@ -73,9 +73,9 @@ D1: [recording of the journey](https://…), run on commit abc1234
 D2: `flutter test test/account` exit 0; [error state](https://…/error.png)
 ```
 
-Good evidence is the behaviour seen on the running app at the commit that ships: a screenshot or recording, a database row, a command with its exit code. "It compiles", "tests pass" for something a person sees, and another agent's say-so are not evidence. For a fix, show it failing before.
+Good evidence is the behaviour seen on the running app at the commit that ships. For anything a person sees, that is a picture somebody opened and looked at, with real AI where there is AI. For the rest, a database row or a command with its exit code. "It compiles", "tests pass" for something a person sees, a screen read as text, and another agent's say-so are not evidence. For a fix, show it failing before.
 
-`python3 $S prove <owner/repo>#<n> proof.md` posts the proof and closes the issue. It refuses while an item has no evidence, but it reads only the form of a line, not whether it is true: that is yours to check. Prove on the merged commit, and use `Refs #<n>` rather than `Closes #<n>` in the PR, so the merge does not close it early.
+`python3 $S prove <owner/repo>#<n> proof.md` posts the proof and closes the issue. It refuses while an item has no evidence, but it reads only the form of a line, not whether it is true: that is yours to check. Do step 6 on the pull request's head, open the app once more after the merge, name both commits, and use `Refs #<n>` rather than `Closes #<n>` in the PR, so the merge does not close it early.
 
 Look at every picture yourself before the owner does. Then send one message: the result, the evidence, the decisions made (the few that matter, each with its reason), the reviews that ran, and anything that could not be checked and why. If an item cannot be proven here (it needs the Mac, a real shop, a payment), the request stays open and the message says so. Never present it as done.
 

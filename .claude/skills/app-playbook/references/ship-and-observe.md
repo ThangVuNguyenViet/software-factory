@@ -17,7 +17,7 @@
 - **Owner-only:** manual deploys and rollbacks, the release kill switch, production freezes, destructive migrations, billing.
   An agent prepares the PR; the owner merges or applies.
 - **Feature switches** per tenant with owner, expiry and reason; an off switch closes every way in (screens, API routes with 404,
-  jobs, bot behaviour), each with a test. Before launch every switch ships on.
+  jobs, bot behaviour), each with a test. A switch goes on in the change that finishes an agreed screen; what the owner has not agreed to stays off.
 
 ## Observe
 
