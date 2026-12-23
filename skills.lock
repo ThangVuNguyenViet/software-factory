@@ -130,3 +130,4 @@ agents/comment-sicko michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c
 agents/poteto-agent michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/agents/poteto-agent.md MIT
 agents/thermo-nuclear-code-quality-review-subagent michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/agents/thermo-nuclear-code-quality-review-subagent.md MIT
 agents/thermo-nuclear-review-subagent michael-denyer/pstack-claude b18b90ceb580ab7e5360630157b42c5aa4cee080 plugins/pstack/agents/thermo-nuclear-review-subagent.md MIT
+open-prose openprose/prose 0ab7237ced4ac29ca002c94878e69c5cbf6b1ea6 skills/open-prose^examples MIT
