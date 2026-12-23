@@ -40,6 +40,7 @@ Test rules that held up:
 Everyday checks and a full pass are different jobs:
 
 - **After each change:** use only what the change touches, in the app run from main, starting from a saved state at that step. Do not repeat setup or build an installer.
+  Add one try to break it. A smaller model presses, never the builder, and a fresh one judges about ten pictures. First measured run: 12 minutes and 0.35 million tokens, against 45 minutes and 1.78 million for a whole path.
 - **Before a release or before sharing a build:** the whole path from an empty start, on the installer people will get.
 - **As soon as a change lands and is checked:** have it ready for the owner to try, with one line on what is new and where to press. Do not wait for a batch.
 
