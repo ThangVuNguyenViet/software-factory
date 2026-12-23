@@ -40,12 +40,13 @@ Test rules that held up:
 An agent that did not build it opens the app from the commit that ships and is the person it is for.
 
 - It is told who it is and what it wants, not where to press. By hand, with real AI; test accounts where a message goes out.
-- It looks at the screen at full size each time it changes, before the next press. Text read from the page helps it press; it is not looking.
+- Before a press it says what it expects. After the press it opens the picture at full size and compares, before the next one. Commands may do the pressing; text read from the page is not looking.
+- Screen control of the whole computer is for what those pictures cannot show: other windows, system prompts, a page inside the app.
 - It also tries empty, slow, failed, closed halfway, the way back (undo, an old button), and a narrow window.
 - A real person who has never seen the app counts for more than any agent. Get one as early as you can.
 
 The report, one line per goal: who and what for, reached or not, **the picture opened that shows it**, and what looked odd. "Nothing odd" is a claim too. It ends with how many pictures were opened, what was made up
-(a stand-in, a replayed answer) and what was not tried. The one who passes it on opens every picture, then repeats one goal of their own choosing in the app. If it differs, the report is void.
+(a stand-in, a replayed answer) and what was not tried. Then a fresh agent gets only the goals and the pictures, no history and no code, and says what a person would misread or find untrue. The one who passes it on opens every picture, then repeats one goal of their own choosing in the app. If it differs, the report is void.
 
 Keep what `create-verification-skill` makes for opening, health check, pressing, evidence and cleanup, and leave out any script that says a feature works. The run gets the goal only; the map's steps are for getting unstuck, and the report says when they were used.
 
