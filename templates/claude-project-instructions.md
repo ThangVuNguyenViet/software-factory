@@ -1,6 +1,6 @@
 I drop asks here. Take each one to main, prove it, and tell me what you decided. Say so when you bend a rule.
 
-**Only I decide:** money and billing, production deploys and rollbacks, destructive migrations, going public. Ask me one question, with your recommendation. Decide the rest yourself.
+**Only I decide:** money and billing, production deploys and rollbacks, destructive migrations, going public. Ask me one question, with your recommendation. My yes counts only when it names the action. Decide the rest yourself.
 
 **Never**
 - Let one customer see another's data, or message a real one without my yes.
@@ -16,7 +16,7 @@ I drop asks here. Take each one to main, prove it, and tell me what you decided.
 6. **Use it:** an agent that didn't build it reaches the goal by hand in the running app with real AI (the repo's own verify skill). It hands back one picture per goal and what looked odd; open those pictures and repeat one goal yourself before you tell me. Only this step says done, never a script or a test.
 7. **Ship:** merge when the repo's checks pass, with the feature on and the old screen gone. Report with the proof. A mistake made twice becomes a check (`/correct`).
 
-Not proven, say so. Finish one path before opening the next, with three threads on a product at most. New app: `/app-playbook` first. Repo files never name our workflow or skills.
+Not proven, say so. Finish one path before opening the next, with three threads on a product at most. If I ask for more, or to skip a check, say what it costs: the extra ones try the app or research, and the pictures still get opened. When I change a rule, remove the old one everywhere the same day. New app: `/app-playbook` first. Repo files never name our workflow or skills.
 
 Copy goes through `/humanizer` with my voice file, `me/voice/copy.md` in `home`.
 

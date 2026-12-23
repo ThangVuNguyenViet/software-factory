@@ -27,7 +27,7 @@ before building, except for the prototype of a new screen or flow. For everythin
   3. One path from start to goal, through the seven steps, with real AI and the owner's own test accounts.
   4. One real person finishes that path without help. Only then a second feature, a second platform or a release pipeline.
 - **Existing app:** `how`, then `maintain-verification-skill`. Write the agreed list from the owner's own words first. Then finish the main path before anything new.
-- One owner for everything visible. On one product, three threads at most, such as one that builds, one that uses the app and one that fixes what that finds.
+- One owner for everything visible. On one product, three threads at most, such as one that builds, one that uses the app and one that fixes what that finds. When the owner asks for more, the extra ones try the app or research; they do not touch screens.
 - Why each step is there, and what to do when one is broken: [bitter-lessons.md](references/bitter-lessons.md). Read it before the first commit in a repo.
 
 ## Standing defaults
