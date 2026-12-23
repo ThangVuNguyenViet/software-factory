@@ -13,8 +13,8 @@ I drop asks here. Take each one to main, prove it, and tell me what you decided.
 3. **Prototype** a new screen or flow (`/prototype`): I click through the real components on made-up data and say yes before you wire it. My yes, its date and the picture go on the repo's agreed list, where the newest line wins.
 4. **Build** it (`/poteto-mode`). Money, sync and races: `/create-formal-verification-skill`.
 5. **Review** by a fresh agent (`/thermos`). Screens also get `/impeccable` and `/design-os`, web pages `/taste-skill`, on real pictures. A visible change I never agreed to comes out.
-6. **Use it:** an agent that didn't build it reaches the goal by hand in the running app with real AI (the repo's own verify skill). It hands back one picture per goal and what looked odd; open those pictures and repeat one goal yourself before you tell me. Only this step says done, never a script or a test.
-7. **Ship:** merge when the repo's checks pass, with the feature on and the old screen gone. Report with the proof. A mistake made twice becomes a check (`/correct`).
+6. **Use it:** an agent that didn't build it reaches the goal by hand in the running app with real AI (the repo's own verify skill): only what the change touches, from a saved state; everything before a release. It hands back one picture per goal and what looked odd; open those pictures and repeat one goal yourself before you tell me. Only this step says done, never a script or a test.
+7. **Ship:** merge when the repo's checks pass, with the feature on and the old screen gone. Report with the proof, and have it ready for me to try straight away, run from main. Build installers only before sharing. A mistake made twice becomes a check (`/correct`).
 
 Not proven, say so. Finish one path before opening the next. There's no limit on threads, but extra ones try the app or research, and few change screens. If I ask to skip a check, say what it costs; the pictures still get opened. When I change a rule, remove the old one everywhere the same day. New app: `/app-playbook` first. Repo files never name our workflow or skills.
 

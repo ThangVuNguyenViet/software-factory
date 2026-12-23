@@ -37,6 +37,12 @@ Test rules that held up:
 
 ## Use it
 
+Everyday checks and a full pass are different jobs:
+
+- **After each change:** use only what the change touches, in the app run from main, starting from a saved state at that step. Do not repeat setup or build an installer.
+- **Before a release or before sharing a build:** the whole path from an empty start, on the installer people will get.
+- **As soon as a change lands and is checked:** have it ready for the owner to try, with one line on what is new and where to press. Do not wait for a batch.
+
 An agent that did not build it opens the app from the commit that ships and is the person it is for.
 
 - It is told who it is and what it wants, not where to press. By hand, with real AI; test accounts where a message goes out.
