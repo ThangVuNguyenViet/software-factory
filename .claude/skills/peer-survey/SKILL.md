@@ -7,6 +7,11 @@ description: "Cheap peer and state-of-the-art survey before building a new scree
 
 A short, cited survey that goes before the build, so the choices rest on what the best products and papers already do. It is not `research` (primary sources for facts).
 
+## The pattern list comes first
+For a screen, open the repo's list of proven patterns by place (`docs/design/patterns.md` or `docs/ui/patterns.md`). When the
+place is on it, apply that pattern and skip the survey. When it isn't, survey, then add the row: place, pattern, who does it
+well, link. No new pattern of our own. A repo without the list gets one with its first survey.
+
 ## Do
 1. State the problem in one line and whether it is UI, backend, or both.
 2. Pick 3 to 5 peers: direct competitors, best-in-class products from other domains, and for backend the current standard or paper. Go wide first (do not only look at the obvious rivals).
